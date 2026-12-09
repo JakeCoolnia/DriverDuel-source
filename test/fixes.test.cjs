@@ -503,8 +503,8 @@ test('updater: off in the development copy and in an installed copy with no upda
 
 test('desktop shortcut runs the installed exe, or Electron with the app folder while developing', () => {
   const { launchTarget } = require('../main/shortcut.cjs');
-  assert.deepEqual(launchTarget({ execPath: 'C:/Apps/GDT/GPUDriverTester.exe', isPackaged: true, appPath: 'x' }),
-    { target: 'C:/Apps/GDT/GPUDriverTester.exe', args: '', workDir: 'C:/Apps/GDT' });
+  assert.deepEqual(launchTarget({ execPath: 'C:/Apps/DriverDuel/DriverDuel.exe', isPackaged: true, appPath: 'x' }),
+    { target: 'C:/Apps/DriverDuel/DriverDuel.exe', args: '', workDir: 'C:/Apps/DriverDuel' });
   assert.deepEqual(launchTarget({ execPath: 'C:/dev/electron.exe', isPackaged: false, appPath: 'C:/dev/app' }),
     { target: 'C:/dev/electron.exe', args: '"C:/dev/app"', workDir: 'C:/dev/app' });
 });

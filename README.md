@@ -1,12 +1,12 @@
 # DriverDuel
 
-(Called GPU Driver Tester until 1.0.3; it still keeps its results in the same folder.) Made by JC Labs. Licence: GPL-3.0-or-later.
+(Called GPU Driver Tester until 1.0.3. From 1.0.4 its results move by themselves from `%APPDATA%\GPU Driver Tester` to `%APPDATA%\DriverDuel`.) Made by JC Labs. Licence: GPL-3.0-or-later.
 
 Test the NVIDIA drivers you install yourself and rank them, with 1% lows weighted most. The app never installs, removes or rolls back drivers.
 
 ## Install it
 
-Download `DriverDuel-Setup-<version>.exe` from the [releases](https://github.com/JakeCoolnia/DriverDuel/releases) (or build it, below) and run it. It installs for your Windows account only (in a folder under `%LOCALAPPDATA%\Programs` unless you pick another) and adds Start menu and desktop shortcuts. The installed app **always opens as admin**, because frame capture (PresentMon) needs it, so Windows asks (UAC) every time you open it. Results live in `%APPDATA%\GPU Driver Tester`, shared with the development copy, and are kept when you update or uninstall. The installer isn't code-signed, so Windows SmartScreen may warn the first time: **More info → Run anyway**.
+Download `DriverDuel-Setup-<version>.exe` from the [releases](https://github.com/JakeCoolnia/DriverDuel/releases) (or build it, below) and run it. It installs for your Windows account only (in a folder under `%LOCALAPPDATA%\Programs` unless you pick another) and adds Start menu and desktop shortcuts. The installed app **always opens as admin**, because frame capture (PresentMon) needs it, so Windows asks (UAC) every time you open it. Results live in `%APPDATA%\DriverDuel`, shared with the development copy, and are kept when you update or uninstall. The installer isn't code-signed, so Windows SmartScreen may warn the first time: **More info → Run anyway**.
 
 ### Updates
 
@@ -189,7 +189,7 @@ Add `--stability quick|standard|long` or `--stability <seconds per leg>` to run 
 
 Screenshot mode: `npx electron . --screenshot shot.png --page test` (also `--expand <version>` and `--data-dir`).
 
-Results are stored in `%APPDATA%\GPU Driver Tester\results.db` (SQLite).
+Results are stored in `%APPDATA%\DriverDuel\results.db` (SQLite).
 
 ## Roadmap
 

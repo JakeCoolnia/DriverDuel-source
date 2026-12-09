@@ -8,6 +8,7 @@ const { powershell, psQuote } = require('./proc.cjs');
 const { downloadUrl, setProgramFiles } = require('./tools.cjs');
 const shortcut = require('./shortcut.cjs');
 const { createUpdater } = require('./updater.cjs');
+const { pickDataDir } = require('./datadir.cjs');
 let updater = null;
 
 const isCli = process.argv.includes('--cli');
@@ -20,9 +21,8 @@ function argValue(name) {
 // A separate data folder (tests, screenshots) also gets its own browser data
 // and single-instance lock, so it never touches or blocks your real copy.
 if (argValue('--data-dir')) app.setPath('userData', path.resolve(argValue('--data-dir')));
-// The app was called GPU Driver Tester until 1.0.3, and Electron names the data
-// folder after the app: keep using that folder so every result stays.
-else app.setPath('userData', path.join(app.getPath('appData'), 'GPU Driver Tester'));
+// %APPDATA%\DriverDuel, moved across from the old name on first start (datadir.cjs).
+else app.setPath('userData', pickDataDir(app.getPath('appData'), { log: (m) => console.log(m) }));
 
 function primaryResolution() {
   const d = screen.getPrimaryDisplay();

@@ -648,7 +648,7 @@ class Runner extends EventEmitter {
       child.on('exit', (code) => { clearTimeout(timer); exitedAt = Date.now(); resolve({ code }); });
     });
     const rec = this.startStream({
-      pid: child.pid, session: 'GpuDriverTesterRun',
+      pid: child.pid, session: 'DriverDuelRun',
       onFrame: (ft, sc, how) => { const t = Date.now(); ctx.frames.push(t, ft, sc, how); ctx.lastFrameAt = t; },
     });
     this.monitor.focus(exeName, (r) => this.logFocus(bench.name, r));

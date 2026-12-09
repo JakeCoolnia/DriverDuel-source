@@ -3,9 +3,10 @@
 const { spawn } = require('node:child_process');
 const { run } = require('./proc.cjs');
 
-const SESSION = 'GpuDriverTester';
-// Every trace session name the app uses (older versions used the first two).
-const SESSIONS = [SESSION, `${SESSION}Stress`, `${SESSION}Run`];
+const SESSION = 'DriverDuel';
+// Every trace session name the app uses, and the ones it used as GPU Driver
+// Tester, so a session left over from an older version is still cleaned up.
+const SESSIONS = [SESSION, `${SESSION}Stress`, `${SESSION}Run`, 'GpuDriverTester', 'GpuDriverTesterStress', 'GpuDriverTesterRun'];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

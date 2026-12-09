@@ -1,0 +1,130 @@
+// Screenshot comparisons of every page and the step 4 charts, on fixed demo
+// data, so a layout break shows up as a failed test with a diff image.
+//
+//   node test/visual/visual.mjs            compare (fails if a shot changed by more than 0.6%)
+//   node test/visual/visual.mjs --update   save new reference shots after a deliberate change
+// Reference shots: test/visual/baseline/ · this run and diffs: test/visual/output/
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, copyFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { launch, until, screenshot, wait, electronPath } from '../e2e/cdp.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const UPDATE = process.argv.includes('--update');
+const LIMIT = 0.006;
+const baseDir = path.join(here, 'baseline');
+const outDir = path.join(here, 'output');
+const { seed } = createRequire(import.meta.url)('../tools/seed.cjs');
+
+export async function visual({ update = UPDATE } = {}) {
+  mkdirSync(baseDir, { recursive: true });
+  rmSync(outDir, { recursive: true, force: true });
+  mkdirSync(outDir, { recursive: true });
+  const data = mkdtempSync(path.join(os.tmpdir(), 'gdt-visual-'));
+  seed(data);
+  const app = await launch(data, { port: 9343 });
+  const { page } = app;
+  const shots = [];
+  const shoot = async (name) => {
+    await wait(250);
+    const file = path.join(outDir, `${name}.png`);
+    writeFileSync(file, await screenshot(page));
+    shots.push(name);
+  };
+  const go = (p) => page.eval(`document.querySelector('[data-page="${p}"]').click(); document.querySelector('main').scrollTop = 0; return true;`);
+  const scrollTo = (sel) => page.eval(`document.querySelector(${JSON.stringify(sel)}).scrollIntoView({ block: 'start' }); return true;`);
+  try {
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 840, deviceScaleFactor: 1, mobile: false });
+    await page.eval("const s = document.createElement('style'); s.textContent = '*{transition:none!important;animation:none!important;caret-color:transparent!important}'; document.head.appendChild(s); return true;");
+    await until(page, "return document.querySelector('#page-leaderboard .best')", 20000);
+    await shoot('leaderboard');
+    await scrollTo('.bench-charts');
+    await shoot('by-benchmark');
+    await page.eval("document.querySelector('[data-expand=\"614.09\"]').click(); return true;");
+    await until(page, "return document.querySelector('[data-graph-open=\"614.09\"][data-bench=\"heaven@2560x1440\"]')");
+    await page.eval("document.querySelector('[data-graph-open=\"614.09\"][data-bench=\"heaven@2560x1440\"]').click(); return true;");
+    await until(page, "return document.querySelector('[data-graph=\"614.09\"] .graph-card')");
+    await until(page, "return document.querySelector('[data-stability=\"614.09\"] h2')");
+    await scrollTo('[data-expand="614.09"] + tr.detail');
+    await shoot('driver-detail');
+    await scrollTo('[data-graph="614.09"] .graph-card');
+    await shoot('frame-times');
+    const r = await page.eval("const b = document.querySelector('[data-graph=\"614.09\"] svg.chart-line').getBoundingClientRect(); return [b.left + b.width * 0.42, b.top + b.height * 0.6];");
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: r[0], y: r[1] });
+    await shoot('frame-times-hover');
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
+    await go('test');
+    await shoot('run-test');
+    await go('drivers');
+    await shoot('driver-folder');
+    await go('settings');
+    await shoot('settings');
+    await scrollTo('#w-p1Low');
+    await page.eval("document.querySelector('main').scrollBy(0, -60); return true;");
+    await shoot('settings-score');
+    // Each theme, picked the way you would (Settings → Appearance).
+    for (const [theme, accent] of [['light', 'blue'], ['midnight', 'teal'], ['graphite', 'violet']]) {
+      await go('settings');
+      await page.eval(`document.querySelector('[data-theme-pick="${theme}"]').click(); return true;`);
+      await until(page, `return document.documentElement.dataset.theme === '${theme}'`, 5000);
+      await page.eval(`document.querySelector('[data-accent-pick="${accent}"]').click(); return true;`);
+      await until(page, `return document.documentElement.dataset.accent === '${accent}'`, 5000);
+      await go('leaderboard');
+      await shoot(`theme-${theme}`);
+      await scrollTo('.bench-charts');
+      await shoot(`theme-${theme}-charts`);
+      if (theme === 'light') { await go('test'); await shoot('theme-light-run-test'); }
+    }
+  } finally {
+    await app.close();
+    try { rmSync(data, { recursive: true, force: true }); } catch { /* in use */ }
+  }
+
+  // A PC with none of the tools installed: Download and Choose… on both pages.
+  const bare = mkdtempSync(path.join(os.tmpdir(), 'gdt-visual-bare-'));
+  mkdirSync(path.join(bare, 'pf', 'x86'), { recursive: true });
+  const app2 = await launch(path.join(bare, 'app'), { port: 9343, args: ['--program-files', path.join(bare, 'pf')] });
+  try {
+    const p2 = app2.page;
+    await p2.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 840, deviceScaleFactor: 1, mobile: false });
+    await p2.eval("const s = document.createElement('style'); s.textContent = '*{transition:none!important;animation:none!important;caret-color:transparent!important}'; document.head.appendChild(s); return true;");
+    await until(p2, "return document.querySelector('#page-settings [data-download]')", 20000);
+    const shoot2 = async (name) => { await wait(250); writeFileSync(path.join(outDir, `${name}.png`), await screenshot(p2)); shots.push(name); };
+    await p2.eval("document.querySelector('[data-page=\"test\"]').click(); document.querySelector('main').scrollTop = 0; return true;");
+    await shoot2('run-test-missing-tools');
+    await p2.eval("document.querySelector('[data-page=\"settings\"]').click(); document.querySelector('main').scrollTop = 0; return true;");
+    await shoot2('settings-missing-tools');
+  } finally {
+    await app2.close();
+    try { rmSync(bare, { recursive: true, force: true }); } catch { /* in use */ }
+  }
+
+  if (update) {
+    for (const n of shots) copyFileSync(path.join(outDir, `${n}.png`), path.join(baseDir, `${n}.png`));
+    console.log(`visual: saved ${shots.length} reference screenshots`);
+    return 0;
+  }
+  const pairs = shots.filter((n) => existsSync(path.join(baseDir, `${n}.png`)))
+    .map((n) => ({ name: n, a: path.join(baseDir, `${n}.png`), b: path.join(outDir, `${n}.png`), diff: path.join(outDir, `${n}.diff.png`) }));
+  const missing = shots.filter((n) => !existsSync(path.join(baseDir, `${n}.png`)));
+  const list = path.join(outDir, 'pairs.json');
+  writeFileSync(list, JSON.stringify(pairs));
+  spawnSync(electronPath, [path.join(here, 'imgdiff.cjs'), list], { stdio: 'ignore' });
+  const res = JSON.parse(readFileSync(`${list}.out`, 'utf8'));
+  let failed = 0;
+  for (const x of res) {
+    const ok = x.share <= LIMIT;
+    if (!ok) failed++;
+    console.log(`  ${ok ? '✓' : '✕'} ${x.name}: ${(x.share * 100).toFixed(2)}% of pixels changed${ok ? '' : ` (see output/${x.name}.diff.png)`}`);
+  }
+  for (const n of missing) { failed++; console.log(`  ✕ ${n}: no reference shot (run with --update)`); }
+  console.log(`visual: ${res.length - failed + missing.length} of ${shots.length} match`);
+  return failed;
+}
+
+if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}`) {
+  process.exit(await visual() ? 1 : 0);
+}

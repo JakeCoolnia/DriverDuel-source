@@ -1,0 +1,106 @@
+{
+  "name": "gpu-driver-tester",
+  "productName": "DriverDuel",
+  "version": "1.0.3",
+  "description": "Benchmark and compare the GPU drivers you install, ranked by 1% lows",
+  "main": "main/main.cjs",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.cjs",
+    "lint": "oxlint main shared renderer test",
+    "audit:app": "npm audit --omit=dev --audit-level=low",
+    "test:e2e": "node test/e2e/run.mjs",
+    "test:fake": "node test/fake/run.mjs",
+    "test:visual": "node test/visual/visual.mjs",
+    "test:budgets": "node test/budgets.mjs",
+    "test:soak": "node test/soak/soak.mjs --minutes 120",
+    "check": "npm run lint && npm test && npm run test:e2e && npm run test:visual && npm run test:budgets && npm run test:fake",
+    "cli": "electron . --cli",
+    "dist": "electron-builder --win --publish never",
+    "dist:next": "npm version patch --no-git-tag-version && npm run dist",
+    "icon": "electron build/make-icon.cjs"
+  },
+  "devDependencies": {
+    "electron": "45.5.0",
+    "electron-builder": "^26.18.0",
+    "oxlint": "^1.96.0"
+  },
+  "allowScripts": {
+    "electron@45.5.0": true,
+    "electron-winstaller": false
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "author": "JakeCoolnia",
+  "build": {
+    "appId": "com.gpudrivertester.app",
+    "productName": "DriverDuel",
+    "executableName": "DriverDuel",
+    "copyright": "Copyright © 2026 JakeCoolnia",
+    "artifactName": "DriverDuel-Setup-${version}.${ext}",
+    "npmRebuild": false,
+    "asar": true,
+    "asarUnpack": [
+      "resources/**"
+    ],
+    "files": [
+      "main/**",
+      "shared/**",
+      "renderer/**",
+      "resources/**",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        "nsis"
+      ],
+      "requestedExecutionLevel": "requireAdministrator"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "DriverDuel",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
+      "uninstallDisplayName": "DriverDuel",
+      "deleteAppDataOnUninstall": false,
+      "runAfterFinish": true
+    },
+    "electronLanguages": [
+      "en-US"
+    ],
+    "electronFuses": {
+      "runAsNode": false,
+      "enableCookieEncryption": true,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "JakeCoolnia",
+        "repo": "DriverDuel",
+        "releaseType": "release"
+      }
+    ]
+  },
+  "homepage": "https://jclabs.pages.dev/driverduel",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/JakeCoolnia/DriverDuel-source.git"
+  }
+}

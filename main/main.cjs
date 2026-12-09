@@ -1,0 +1,273 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { app, BrowserWindow, ipcMain, dialog, screen, shell } = require('electron');
+const { Service } = require('./service.cjs');
+const { powershell, psQuote } = require('./proc.cjs');
+const { downloadUrl, setProgramFiles } = require('./tools.cjs');
+const shortcut = require('./shortcut.cjs');
+const { createUpdater } = require('./updater.cjs');
+let updater = null;
+
+const isCli = process.argv.includes('--cli');
+
+function argValue(name) {
+  const i = process.argv.indexOf(name);
+  return i >= 0 ? process.argv[i + 1] : undefined;
+}
+
+// A separate data folder (tests, screenshots) also gets its own browser data
+// and single-instance lock, so it never touches or blocks your real copy.
+if (argValue('--data-dir')) app.setPath('userData', path.resolve(argValue('--data-dir')));
+// The app was called GPU Driver Tester until 1.0.3, and Electron names the data
+// folder after the app: keep using that folder so every result stays.
+else app.setPath('userData', path.join(app.getPath('appData'), 'GPU Driver Tester'));
+
+function primaryResolution() {
+  const d = screen.getPrimaryDisplay();
+  return { width: Math.round(d.size.width * d.scaleFactor), height: Math.round(d.size.height * d.scaleFactor), refreshHz: d.displayFrequency || null };
+}
+
+function makeService() {
+  if (argValue('--program-files')) setProgramFiles(path.resolve(argValue('--program-files')));
+  const svc = new Service({
+    dataDir: argValue('--data-dir') || app.getPath('userData'),
+    appToolsDir: path.join(app.isPackaged ? process.resourcesPath : path.join(__dirname, '..'), 'tools'),
+    defaultResolution: primaryResolution(),
+  });
+  svc.packaged = app.isPackaged;
+  svc.version = app.getVersion();
+  // Test hooks (command-line arguments only). Which program has the active
+  // window and which use the GPU, from a file (see foreground.cjs
+  // fakeMonitor), so tests never move the real focus; and starting tests
+  // without admin rights (fake tools only).
+  const fakeForeground = argValue('--fake-foreground');
+  if (fakeForeground) {
+    const schedule = JSON.parse(fs.readFileSync(fakeForeground, 'utf8'));
+    svc.runner.startMonitor = () => require('./foreground.cjs').fakeMonitor(schedule);
+  }
+  if (process.argv.includes('--pretend-admin')) svc.elevated = true;
+  return svc;
+}
+
+// --- Command-line mode (used for testing; output goes to a file because a
+// GUI app on Windows has no console) ------------------------------------------
+async function runCli() {
+  const out = argValue('--out') || path.join(app.getPath('userData'), 'cli-output.jsonl');
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  fs.writeFileSync(out, '');
+  const write = (type, data) => fs.appendFileSync(out, JSON.stringify({ type, at: new Date().toISOString(), ...data }) + '\n');
+  let code = 0;
+  try {
+    const svc = makeService();
+    svc.recovered = await svc.recoverUnfinished();
+    if (svc.recovered.length) write('recovered', { legs: svc.recovered });
+    const st = await svc.state();
+    write('state', { driver: st.driver, elevated: st.elevated, tools: st.tools, settings: st.settings });
+    if (argValue('--scan')) {
+      svc.updateSettings({ driverFolder: argValue('--scan') });
+      const res = await svc.scanDrivers((e) => write('driver-sig', e));
+      write('scan', res);
+      // Wait for the slow driver-file checks.
+      const waitMs = Number(argValue('--scan-wait') || 0) * 1000;
+      if (waitMs) await new Promise((r) => setTimeout(r, waitMs));
+    }
+    const bench = argValue('--bench');
+    const stability = argValue('--stability'); // a preset name, or seconds per leg
+    if (bench || stability) {
+      const patch = {};
+      if (argValue('--debug-freeze')) patch.debugFreezeAfterS = Number(argValue('--debug-freeze'));
+      if (argValue('--no-draw-s')) patch.noDrawS = Number(argValue('--no-draw-s'));
+      if (argValue('--retry-s')) patch.screenRetryS = Number(argValue('--retry-s'));
+      if (stability && /^\d+$/.test(stability)) patch.stabilityLegS = Number(stability);
+      else if (stability) patch.stabilityPreset = stability;
+      if (argValue('--duration')) patch.runDurationS = Number(argValue('--duration'));
+      if (argValue('--warmup')) patch.warmupDurationS = Number(argValue('--warmup'));
+      if (argValue('--runs')) patch.minRuns = Number(argValue('--runs'));
+      if (argValue('--width')) patch.width = Number(argValue('--width'));
+      if (argValue('--height')) patch.height = Number(argValue('--height'));
+      if (process.argv.includes('--stress-heaven')) patch.stressHeaven = true;
+      const s = { ...svc.testSettings(), stabilityPreset: null, ...patch };
+      // Test hooks (command-line only): Event Log entries from a file instead
+      // of Windows (each [{ afterS, kind, severity, message }] is reported once,
+      // by the first check after it's due), and pressing Stop after some seconds.
+      const fakeEvents = argValue('--fake-events');
+      if (fakeEvents) {
+        const t0 = Date.now();
+        const pending = JSON.parse(fs.readFileSync(fakeEvents, 'utf8'));
+        svc.runner.readEvents = async (fromMs, toMs) => {
+          const due = pending.filter((e) => !e.sent && t0 + e.afterS * 1000 <= toMs);
+          for (const e of due) e.sent = true;
+          return due.map(({ afterS, sent: _sent, ...e }) => ({ source: 'test', eventId: 0, ...e, at: Math.max(fromMs + 1, Math.min(toMs - 1, t0 + afterS * 1000)) }));
+        };
+      }
+      if (argValue('--cancel-after')) setTimeout(() => svc.runner.cancel(), Number(argValue('--cancel-after')) * 1000);
+      svc.runner.on('log', (l) => write('log', l));
+      // Live FPS every few seconds (every tick would flood the file).
+      let lastLive = 0;
+      svc.runner.on('progress', (p) => {
+        if (p.phase !== 'live') return write('progress', p);
+        if (p.at - lastLive >= 5000) { lastLive = p.at; write('live', p); }
+      });
+      svc.runner.on('run', (r) => write('run', r));
+      svc.runner.on('stability', (r) => write('stability', r));
+      const res = await svc.runner.start(bench ? bench.split(',') : [], s);
+      write('session', res);
+      if (stability) {
+        const v = st.driver && st.driver.version;
+        if (v) write('stability-summary', svc.stabilityFor(v));
+      }
+    }
+    if (process.argv.includes('--leaderboard')) write('leaderboard', svc.leaderboard());
+  } catch (err) {
+    write('error', { message: err.message, stack: err.stack });
+    code = 1;
+  }
+  write('exit', { code });
+  app.exit(code);
+}
+
+// --- Window -------------------------------------------------------------------
+let win = null;
+let svc = null;
+
+function send(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1280,
+    height: 840,
+    minWidth: 980,
+    minHeight: 640,
+    backgroundColor: '#111315',
+    title: 'DriverDuel',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://')) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+
+  // Development aid: --screenshot <file.png> [--page name] saves the window and quits.
+  const shot = argValue('--screenshot');
+  if (shot) {
+    win.webContents.once('did-finish-load', async () => {
+      await new Promise((r) => setTimeout(r, 2500));
+      const page = argValue('--page');
+      if (page) {
+        await win.webContents.executeJavaScript(`document.querySelector('[data-page="${page.replace(/[^a-z]/g, '')}"]').click()`);
+        await new Promise((r) => setTimeout(r, 800));
+      }
+      const expand = argValue('--expand');
+      if (expand) {
+        await win.webContents.executeJavaScript(`(document.querySelector('[data-expand="${expand.replace(/[^0-9.]/g, '')}"]') || {click(){}}).click()`);
+        await new Promise((r) => setTimeout(r, 1200));
+      }
+      const img = await win.webContents.capturePage();
+      fs.writeFileSync(shot, img.toPNG());
+      app.quit();
+    });
+  }
+}
+
+function registerIpc() {
+  svc.runner.on('log', (l) => send('run:log', l));
+  svc.runner.on('progress', (p) => send('run:progress', p));
+  svc.runner.on('run', (r) => send('run:result', r));
+  svc.runner.on('stability', (r) => send('run:stability', r));
+  svc.gpuPath.then((p) => send('app:gpuPath', p));
+
+  ipcMain.handle('state:get', () => svc.state());
+  ipcMain.handle('settings:update', (_e, patch) => svc.updateSettings(patch));
+  ipcMain.handle('leaderboard:get', () => svc.leaderboard());
+  ipcMain.handle('runs:forDriver', (_e, version) => svc.runsFor(String(version)));
+  ipcMain.handle('tests:forDriver', (_e, version) => svc.testsFor(String(version)));
+  ipcMain.handle('tests:setExcluded', (_e, id, excluded) => (svc.runner.active ? false : svc.setTestExcluded(Number(id), !!excluded)));
+  ipcMain.handle('stability:forDriver', (_e, version) => svc.stabilityFor(String(version)));
+  ipcMain.handle('runs:frameGraph', (_e, q) => svc.frameGraph({ version: String(q && q.version), benchKey: String(q && q.benchKey), runId: q && q.runId != null ? Number(q.runId) : null }));
+  ipcMain.handle('drivers:scan', () => svc.scanDrivers((e) => send('drivers:sig', e)));
+  ipcMain.handle('drivers:chooseFolder', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Choose your driver folder', properties: ['openDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    svc.updateSettings({ driverFolder: r.filePaths[0] });
+    return svc.scanDrivers((e) => send('drivers:sig', e));
+  });
+  ipcMain.handle('tools:choose', async (_e, which) => {
+    const keys = { presentmon: 'presentmonPath', furmark: 'furmarkPath', sevenZip: 'sevenZipPath', heaven: 'heavenPath', superposition: 'superpositionPath' };
+    if (!keys[which]) return null;
+    const r = await dialog.showOpenDialog(win, { title: 'Choose the program', properties: ['openFile'], filters: [{ name: 'Programs', extensions: ['exe'] }] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    svc.updateSettings({ [keys[which]]: r.filePaths[0] });
+    return svc.state();
+  });
+  ipcMain.handle('tools:rescan', () => svc.rescanTools());
+  // Only the fixed official pages in tools.cjs, never a URL from the window.
+  ipcMain.handle('tools:openDownload', (_e, which) => {
+    const url = downloadUrl(String(which));
+    if (!url) return false;
+    shell.openExternal(url);
+    return true;
+  });
+  ipcMain.handle('run:start', async (_e, ids) => {
+    if (!svc.elevated) throw new Error('Frame capture needs admin rights. Use "Restart as admin" first.');
+    svc.startTest(Array.isArray(ids) ? ids.map(String) : []).catch((err) => send('run:log', { at: Date.now(), message: err.message }));
+    return true;
+  });
+  ipcMain.handle('run:retest', async () => {
+    if (!svc.elevated) throw new Error('Frame capture needs admin rights. Use "Restart as admin" first.');
+    svc.startRetest().catch((err) => send('run:log', { at: Date.now(), message: err.message }));
+    return true;
+  });
+  ipcMain.handle('run:readyCheck', () => (svc.runner.active ? { gpuUsers: [], checked: false } : svc.readyCheck()));
+  ipcMain.handle('run:cancel', () => svc.runner.cancel());
+  updater = createUpdater({ app, isBusy: () => svc.runner.active, send: (s) => send('updater:event', s) });
+  ipcMain.handle('updater:state', () => updater.state());
+  ipcMain.handle('updater:check', () => updater.check());
+  ipcMain.handle('updater:install', () => updater.install());
+  // Desktop shortcut that opens the app as admin. --desktop-dir (tests) puts it elsewhere.
+  const desktopDir = argValue('--desktop-dir') ? path.resolve(argValue('--desktop-dir')) : null;
+  const launch = { execPath: process.execPath, isPackaged: app.isPackaged, appPath: app.getAppPath() };
+  ipcMain.handle('app:shortcutStatus', () => shortcut.shortcutStatus(desktopDir));
+  ipcMain.handle('app:addShortcut', () => shortcut.createShortcut(launch, desktopDir));
+  ipcMain.handle('app:restartAsAdmin', async () => {
+    const args = app.isPackaged ? [] : [app.getAppPath()];
+    const argList = args.length ? ` -ArgumentList ${args.map((a) => psQuote(`"${a}"`)).join(',')}` : '';
+    const r = await powershell(`Start-Process -FilePath ${psQuote(process.execPath)}${argList} -Verb RunAs`, { timeoutMs: 120000 });
+    if (r.code === 0) {
+      app.releaseSingleInstanceLock();
+      app.quit();
+      return true;
+    }
+    return false; // You said no to the admin prompt.
+  });
+}
+
+if (isCli) {
+  app.whenReady().then(runCli);
+} else if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
+  });
+  app.whenReady().then(async () => {
+    svc = makeService();
+    svc.recovered = await svc.recoverUnfinished().catch(() => []);
+    registerIpc();
+    createWindow();
+    updater.start();
+  });
+  app.on('before-quit', () => { if (svc) svc.runner.cancel(); });
+  app.on('window-all-closed', () => app.quit());
+}

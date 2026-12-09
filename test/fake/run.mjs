@@ -1,0 +1,403 @@
+// Fake-tools tests: the app's real test code (launching, PresentMon streaming,
+// hang and dropout handling, Event Log checks, recovery) against fake
+// PresentMon / FurMark / Heaven / Superposition / nvidia-smi programs with
+// faults injected. Needs no admin rights and no GPU load.
+//
+//   node test/fake/run.mjs [scenario ...]     (default: all)
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { electronPath, root, wait } from '../e2e/cdp.mjs';
+import { buildBin, leftovers, fakeDataDir, fakeEnv } from './harness.mjs';
+
+function readDb(dir) {
+  const db = new DatabaseSync(path.join(dir, 'results.db'), { readOnly: true });
+  const q = (sql) => db.prepare(sql).all();
+  const out = {
+    sessions: q('SELECT * FROM sessions ORDER BY id'),
+    runs: q('SELECT id, bench_key, run_index, is_warmup, valid, error, warning, tool_result, avg_fps, p1_low, frames, util_avg, gpu_clock_avg, capped, present_mode, runtime, length(frame_times) AS ft FROM runs ORDER BY id'),
+    legs: q('SELECT * FROM stability_legs ORDER BY id'),
+    events: q('SELECT * FROM stability_events ORDER BY id'),
+  };
+  db.close();
+  return out;
+}
+
+function readOut(file) {
+  if (!existsSync(file)) return [];
+  return readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+}
+
+const BENCH = ['--warmup', '0', '--duration', '10'];
+const SCENARIOS = {
+  normal: {
+    args: ['--bench', 'furmark-gl,heaven,superposition', ...BENCH, '--runs', '2', '--stability', '15', '--stress-heaven'],
+    check({ db, out }) {
+      assert.equal(db.sessions[0].status, 'done', db.sessions[0].note);
+      assert.ok(db.sessions[0].os_build, 'session has the Windows build');
+      for (const k of ['furmark-gl', 'heaven', 'superposition']) {
+        const rs = db.runs.filter((r) => r.bench_key.startsWith(k));
+        assert.ok(rs.length >= 2, `${k}: ${rs.length} runs`);
+        assert.ok(rs.every((r) => r.valid), `${k}: ${rs.map((r) => r.error).join(' / ')}`);
+        assert.ok(rs.every((r) => r.ft > 400 && r.frames > 100), `${k}: frame times saved`);
+        assert.ok(rs.every((r) => !r.warning), `${k}: ${rs.map((r) => r.warning).join(' / ')}`);
+      }
+      assert.ok(db.runs.filter((r) => r.bench_key.startsWith('heaven')).every((r) => /Heaven's own result/.test(r.tool_result)));
+      assert.ok(db.runs.filter((r) => r.bench_key.startsWith('superposition')).every((r) => /Superposition's own result/.test(r.tool_result)));
+      assert.deepEqual(db.legs.map((l) => l.result), ['pass', 'pass', 'pass']);
+      // Stress FPS per second, counted by the frames' own timing: no empty or doubled seconds.
+      for (const l of db.legs) {
+        assert.equal(l.series_exact, 1);
+        const series = JSON.parse(l.fps_series).slice(3, -1);
+        assert.ok(series.every((v) => v > 200 && v < 400), `${l.bench_key}: ${JSON.stringify(series)}`);
+        // Heaven's first 30 s are loading, longer than this 15 s leg.
+        if (!l.bench_key.startsWith('heaven')) assert.ok(l.min_second_fps > 200, `${l.bench_key}: worst second ${l.min_second_fps}`);
+      }
+      assert.ok(out.some((o) => o.type === 'live' && o.recording), 'live FPS was reported');
+      // How frames reached the screen, per run and per stress leg.
+      assert.ok(db.runs.every((r) => r.present_mode === 'Hardware: Independent Flip (DXGI, sync interval 0, tearing allowed)' && r.runtime === 'DXGI'), db.runs.map((r) => r.present_mode).join(' / '));
+      assert.ok(out.some((o) => o.type === 'log' && /: frames reached the screen as Hardware: Independent Flip/.test(o.message)), 'present mode logged');
+      assert.ok(out.some((o) => o.type === 'log' && o.message.startsWith('Stress 1/3: frames reached the screen as Hardware: Independent Flip')), 'stress present mode logged');
+      // Timing is only logged when a step is slow; nothing is slow here.
+      const slow = out.filter((o) => o.type === 'log' && /took longer than usual/.test(o.message));
+      assert.deepEqual(slow.map((o) => o.message), [], 'no slow steps');
+      const counted = db.runs.filter((r) => r.valid && !r.is_warmup).length;
+      const last = out.filter((o) => o.type === 'log').at(-1).message;
+      assert.match(last, new RegExp(`^Test finished · \\d+ min( \\d+ s)? · ${counted} counted runs · stress test passed$`), last);
+      // The whole test's time left: every update during the test carries it,
+      // and once every benchmark's real timing is known (the second stress
+      // leg's turn) it lands within 20 s of the real end.
+      const prog = out.filter((o) => o.type === 'progress' && o.phase !== 'end');
+      assert.ok(prog.length > 10 && prog.every((o) => o.eta && o.eta.startedAt <= o.at && o.eta.endAt >= o.at - 1000), 'progress carries the estimate');
+      const end = out.find((o) => o.type === 'progress' && o.phase === 'end');
+      assert.equal(end.eta, undefined);
+      const stress2 = out.find((o) => o.type === 'log' && o.message.startsWith('Stress 2/3:')).at;
+      const before = prog.filter((o) => o.phase === 'eta' && o.at <= stress2).at(-1);
+      assert.ok(Math.abs(before.eta.endAt - end.at) < 20000, `estimated end ${((before.eta.endAt - end.at) / 1000).toFixed(1)} s off`);
+    },
+  },
+  dropout: {
+    args: ['--bench', 'furmark-gl', '--warmup', '0', '--duration', '30', '--runs', '1'],
+    check({ db, out }) {
+      assert.ok(out.some((o) => o.type === 'log' && /frame recording dropped out\. Restarting it/.test(o.message)), 'restart logged');
+      assert.equal(db.runs[0].valid, 1, db.runs[0].error);
+      assert.match(db.runs[0].warning || '', /dropped out for about/);
+    },
+  },
+  hang: {
+    args: ['--stability', '30'],
+    check({ db }) {
+      assert.equal(db.legs.length, 1, 'stops after the failed leg');
+      assert.equal(db.legs[0].result, 'fail');
+      assert.equal(db.legs[0].hangs, 1);
+      assert.ok(db.events.some((e) => e.kind === 'hang' && /GPU went idle/.test(e.message)));
+      assert.equal(db.sessions[0].status, 'failed');
+    },
+  },
+  crash: {
+    args: ['--bench', 'furmark-gl', ...BENCH, '--runs', '2'],
+    check({ db, out }) {
+      assert.equal(db.runs.length, 2, 'gives up after two failures in a row');
+      assert.ok(db.runs.every((r) => !r.valid && /error code 3/.test(r.error)));
+      assert.equal(db.sessions[0].status, 'failed');
+      assert.ok(out.some((o) => o.type === 'log' && /failed twice in a row/.test(o.message)));
+    },
+  },
+  'sp-unfinished': {
+    args: ['--bench', 'superposition', '--warmup', '0', '--runs', '1'],
+    check({ db }) {
+      assert.ok(db.runs.length >= 1 && db.runs.every((r) => !r.valid && /closed before its benchmark finished/.test(r.error)));
+    },
+  },
+  'driver-change': {
+    args: ['--bench', 'furmark-gl', ...BENCH, '--runs', '2'],
+    check({ db }) {
+      assert.equal(db.sessions[0].status, 'invalid');
+      assert.match(db.sessions[0].note, /driver changed from 617\.14 to 621\.24/);
+      assert.ok(db.runs.length >= 1 && db.runs.every((r) => !r.valid), 'earlier runs no longer count');
+    },
+  },
+  'no-admin': {
+    args: ['--bench', 'furmark-gl', ...BENCH, '--runs', '1'],
+    check({ db }) {
+      assert.ok(db.runs.every((r) => !r.valid && /admin rights/.test(r.error)), db.runs.map((r) => r.error).join(' / '));
+    },
+  },
+  'garbage-smi': {
+    args: ['--bench', 'furmark-gl', ...BENCH, '--runs', '1'],
+    check({ db }) {
+      assert.equal(db.runs[0].valid, 1, db.runs[0].error);
+      assert.equal(db.runs[0].gpu_clock_avg, null);
+      assert.equal(db.runs[0].warning, null);
+    },
+  },
+  capped: {
+    args: ['--bench', 'furmark-gl', ...BENCH, '--runs', '1'],
+    check({ db }) {
+      assert.equal(db.runs[0].valid, 1, db.runs[0].error);
+      assert.match(db.runs[0].warning || '', /capped \(GPU load was only 70%/);
+    },
+  },
+  'no-draw': {
+    // Heaven can't open full screen, every time, and logs why: caught from its
+    // log in seconds (not the never-drew limit of 5 + 30 s here), tried once
+    // more after a pause (2 s here), then skipped. The next benchmark still
+    // runs, and gets the test's one warm-up Heaven never finished.
+    args: ['--bench', 'heaven,superposition', '--warmup', '5', '--runs', '1', '--no-draw-s', '5', '--retry-s', '2'],
+    check({ db, out, ms }) {
+      const heaven = db.runs.filter((r) => r.bench_key.startsWith('heaven'));
+      assert.equal(heaven.length, 2, 'tried once more, and only once');
+      assert.ok(heaven.every((r) => r.is_warmup), 'both tries were the warm-up');
+      for (const r of heaven) {
+        assert.equal(r.valid, 0);
+        const after = Number((/stopped after (\d+) s/.exec(r.error) || [])[1]);
+        assert.ok(after >= 1 && after <= 8, `caught early: ${r.error}`);
+        assert.match(r.error, /Its log says: “Engine::video_restart\(\): can't set 2560x1440 fullscreen video mode/);
+      }
+      const logs = out.filter((o) => o.type === 'log').map((o) => o.message);
+      assert.ok(logs.some((m) => /couldn't open the screen \(its log says so\)/.test(m)), 'says it read the log');
+      assert.ok(logs.some((m) => /Heaven 4\.0 · 2560×1440: couldn't open full screen .*Waiting 2 s, then trying once more/.test(m)), 'says it tries again');
+      assert.ok(logs.some((m) => /Unigine Heaven 4\.0 · 2560×1440: skipped, because it never started drawing/.test(m)));
+      const sp = db.runs.filter((r) => r.bench_key.startsWith('superposition'));
+      assert.ok(sp.length >= 2 && sp.every((r) => r.valid), sp.map((r) => r.error).join(' / '));
+      assert.deepEqual(sp.map((r) => r.is_warmup).slice(0, 2), [1, 0], 'Superposition warms up instead');
+      assert.equal(db.sessions[0].status, 'done', db.sessions[0].note);
+      assert.ok(ms < 140000, `took ${Math.round(ms / 1000)} s`);
+    },
+  },
+  'one-warmup': {
+    // One warm-up per test: before the first benchmark only.
+    args: ['--bench', 'furmark-gl,furmark-vk,superposition', '--warmup', '5', '--duration', '8', '--runs', '1'],
+    check({ db, out }) {
+      assert.equal(db.sessions[0].status, 'done', db.sessions[0].note);
+      assert.deepEqual(db.runs.filter((r) => r.is_warmup).map((r) => r.bench_key), ['furmark-gl@2560x1440']);
+      for (const k of ['furmark-gl', 'furmark-vk', 'superposition']) assert.equal(db.runs.filter((r) => !r.is_warmup && r.valid && r.bench_key.startsWith(k)).length, 1, k);
+      const logs = out.filter((o) => o.type === 'log').map((o) => o.message);
+      assert.equal(logs.filter((m) => /no warm-up, the graphics card is already warm/.test(m)).length, 2);
+      // The estimate plans the one warm-up only.
+      const start = out.find((o) => o.type === 'progress' && o.phase === 'start');
+      assert.ok(start.eta && start.eta.endAt > start.at);
+    },
+  },
+  'no-draw-quiet': {
+    // Never draws and logs nothing: stopped at the never-drew limit (5 s, plus
+    // its 30 s of loading), not its 10-minute limit, and not tried again.
+    args: ['--bench', 'heaven', '--warmup', '0', '--runs', '1', '--no-draw-s', '5', '--retry-s', '2'],
+    check({ db, out, ms }) {
+      const heaven = db.runs.filter((r) => r.bench_key.startsWith('heaven'));
+      assert.equal(heaven.length, 1, 'not tried again');
+      assert.equal(heaven[0].valid, 0);
+      assert.match(heaven[0].error, /never started drawing, so it was stopped after 35 s/);
+      assert.doesNotMatch(heaven[0].error, /Its log says/);
+      assert.ok(out.some((o) => o.type === 'log' && /skipped, because it never started drawing/.test(o.message)));
+      assert.ok(ms < 90000, `took ${Math.round(ms / 1000)} s`);
+    },
+  },
+  'in-use': {
+    // Someone is using another program when Heaven is due to start (as on
+    // 2026-12-09, typing in another app): it waits until the PC is left
+    // alone, says so, then runs and counts.
+    args: ['--bench', 'heaven', '--warmup', '0', '--runs', '1'],
+    foreground: [{ inUse: 1, label: 'Claude', forS: 4 }],
+    check({ db, out }) {
+      const logs = out.filter((o) => o.type === 'log').map((o) => o.message);
+      const waitAt = logs.findIndex((m) => /Heaven 4\.0 · 2560×1440: waiting for the PC to be left alone \(Claude is in use\)/.test(m));
+      const goAt = logs.findIndex((m) => /Heaven 4\.0 · 2560×1440: the PC was left alone, starting/.test(m));
+      assert.ok(waitAt >= 0, 'says it waits, and for whom');
+      assert.ok(goAt > waitAt, 'then starts');
+      const when = (m) => new Date(out.find((o) => o.message === m).at).getTime();
+      const waited = (when(logs[goAt]) - when(logs[waitAt])) / 1000;
+      assert.ok(waited >= 12 && waited < 20, `waited ${waited} s (4 s in use + 10 s left alone)`);
+      const heaven = db.runs.filter((r) => r.bench_key.startsWith('heaven'));
+      assert.equal(heaven.length, 1);
+      assert.equal(heaven[0].valid, 1, heaven[0].error);
+    },
+  },
+  'busy-once': {
+    // As on 2026-12-09: the first launch can't open full screen (still
+    // switching), the try after the pause works and counts.
+    args: ['--bench', 'heaven', '--warmup', '0', '--runs', '1', '--no-draw-s', '5', '--retry-s', '2'],
+    check({ db, out }) {
+      const heaven = db.runs.filter((r) => r.bench_key.startsWith('heaven'));
+      assert.equal(heaven.length, 2, heaven.map((r) => r.error).join(' / '));
+      assert.equal(heaven[0].valid, 0);
+      assert.equal(heaven[1].valid, 1, heaven[1].error);
+      assert.equal(heaven[1].run_index, heaven[0].run_index, 'the same run, tried again');
+      assert.ok(out.some((o) => o.type === 'log' && /trying once more/.test(o.message)));
+      assert.ok(!out.some((o) => o.type === 'log' && /skipped, because it never started drawing/.test(o.message)));
+      assert.equal(db.sessions[0].status, 'done', db.sessions[0].note);
+    },
+  },
+  'becomes-capped': {
+    // Uncapped for two runs, then capped (seen on the real PC when another
+    // window became active): that run doesn't count and the test stops,
+    // stress test included. The note says which program had the active
+    // window and how the capped frames reached the screen.
+    args: ['--bench', 'furmark-gl,furmark-vk', ...BENCH, '--runs', '2', '--stability', '15'],
+    foreground: [{ watch: 3, label: 'Brave Browser' }],
+    check({ db, out }) {
+      assert.equal(db.sessions[0].status, 'stopped');
+      assert.match(db.sessions[0].note, /^FPS became capped at .+ \(GPU load was only 70%.*\), part-way through the test, so it stopped there\./);
+      assert.equal(db.runs.length, 3);
+      assert.deepEqual(db.runs.map((r) => r.valid), [1, 1, 0]);
+      assert.deepEqual(db.runs.map((r) => r.capped), [0, 0, 1]);
+      assert.match(db.runs[2].error, /FPS became capped/);
+      assert.match(db.sessions[0].note, /Frames reached the screen as Composed: Flip \(DXGI, sync interval 0, no tearing\)\. That path goes through Windows’ desktop compositor/);
+      assert.match(db.runs[2].warning, /Frames reached the screen as Composed: Flip/);
+      assert.match(db.runs[2].present_mode, /^Composed: Flip/);
+      assert.match(db.sessions[0].note, /Brave Browser was the active window for \d+ s of this run, not the benchmark\. A full-screen benchmark loses the screen while another window is active\. Frames reached the screen as Composed/);
+      assert.ok(out.some((o) => o.type === 'log' && /Couldn't bring FurMark 2 \(Vulkan\) to the front; Brave Browser stayed active/.test(o.message)), 'focus failure logged');
+      assert.equal(db.legs.length, 0, 'no stress test after the cap');
+    },
+  },
+  'focus-lost': {
+    // Another program had the active window for a whole uncapped run: it
+    // still counts, with a warning (from 5 s on, so the run is longer here).
+    args: ['--bench', 'furmark-gl', '--warmup', '0', '--duration', '20', '--runs', '1'],
+    scenario: 'normal',
+    foreground: [{ watch: 1, label: 'Brave Browser' }],
+    check({ db }) {
+      assert.equal(db.runs[0].valid, 1, db.runs[0].error);
+      assert.equal(db.runs[0].capped, 0);
+      assert.match(db.runs[0].warning || '', /^Brave Browser was the active window for \d+ s of this run, not the benchmark\. A full-screen benchmark loses the screen while another window is active\. Don’t click or type anything until the test ends\.$/);
+    },
+  },
+  'gpu-busy': {
+    // Another program used the GPU during a run and a stress leg (a video
+    // playing in a browser): the run counts, with a warning naming it; the
+    // leg's log line names it too.
+    args: ['--bench', 'furmark-gl', '--warmup', '0', '--duration', '20', '--runs', '1', '--stability', '15'],
+    scenario: 'normal',
+    foreground: [
+      { gpu: 1, label: 'Brave Browser', proc: 'brave', engine: 'videodecode', ms: 8000 },
+      { gpu: 2, label: 'OBS Studio', proc: 'obs64', engine: 'videoencode', ms: 5000 },
+    ],
+    check({ db, out }) {
+      assert.equal(db.runs[0].valid, 1, db.runs[0].error);
+      assert.equal(db.runs[0].warning, 'Brave Browser used the GPU for 8 s (video playback) during this run, besides the benchmark. That takes GPU time from the benchmark and can lower its results; close it before testing.');
+      assert.ok(out.some((o) => o.type === 'log' && o.message.startsWith('⚠ Stress 1/2: OBS Studio used the GPU for 5 s (video recording) during this leg')), 'stress leg names it');
+      assert.ok(!out.some((o) => o.type === 'log' && o.message.startsWith('⚠ Stress 2/2')), 'only the leg it happened in');
+    },
+  },
+  tdr: {
+    args: ['--bench', 'furmark-gl', ...BENCH, '--runs', '2'],
+    events: [{ afterS: 9, kind: 'tdr', severity: 'fail', message: 'Display driver nvlddmkm stopped responding and has successfully recovered.' }],
+    check({ db }) {
+      const bad = db.runs.find((r) => !r.valid);
+      assert.ok(bad, 'the run with the driver reset doesn’t count');
+      assert.match(bad.error, /Driver stopped responding/);
+      assert.ok(db.events.some((e) => e.kind === 'tdr' && e.perf_run_id === bad.id));
+      assert.ok(db.runs.some((r) => r.valid), 'later runs still count');
+    },
+  },
+  'slow-start': {
+    args: ['--bench', 'furmark-gl', '--warmup', '0', '--duration', '12', '--runs', '1'],
+    check({ db }) {
+      assert.equal(db.runs[0].valid, 1, db.runs[0].error);
+    },
+  },
+  cancel: {
+    scenario: 'normal',
+    args: ['--stability', '60', '--cancel-after', '12'],
+    check({ db, ms, out }) {
+      assert.equal(db.sessions[0].status, 'cancelled');
+      assert.equal(db.legs[0].result, 'cancelled');
+      assert.ok(ms < 45000, `stopped in ${Math.round(ms / 1000)} s`);
+      const last = out.filter((o) => o.type === 'log').at(-1).message;
+      assert.match(last, /^Test stopped by you · \d+ s$/, last);
+    },
+  },
+  restart: {
+    scenario: 'normal',
+    args: ['--stability', '60'],
+    killAfterS: 12, // the app is killed mid stress test, then started again
+    check({ db, out2 }) {
+      const rec = out2.find((o) => o.type === 'recovered');
+      assert.ok(rec, 'next start finds the unfinished test');
+      assert.equal(db.legs[0].result, 'interrupted');
+      assert.match(db.legs[0].note, /app closed before/);
+    },
+  },
+};
+
+function cli(dir, args, env) {
+  const out = path.join(dir, 'out.jsonl');
+  const p = spawn(electronPath, ['.', '--cli', '--data-dir', dir, '--out', out, ...args], { cwd: root, env, stdio: 'ignore' });
+  const done = new Promise((r) => p.on('exit', (code) => r(code)));
+  return { p, out, done };
+}
+
+async function runScenario(name, bin) {
+  const sc = SCENARIOS[name];
+  const dir = fakeDataDir(bin, name);
+  const args = [...sc.args];
+  if (sc.events) {
+    writeFileSync(path.join(dir, 'events.json'), JSON.stringify(sc.events));
+    args.push('--fake-events', path.join(dir, 'events.json'));
+  }
+  // Always: the real watcher would read (and move) the focus on this PC.
+  writeFileSync(path.join(dir, 'foreground.json'), JSON.stringify(sc.foreground || []));
+  args.push('--fake-foreground', path.join(dir, 'foreground.json'));
+  const env = fakeEnv(bin, dir, sc.scenario || name);
+  const t0 = Date.now();
+  const run = cli(dir, args, env);
+  let out2 = [];
+  if (sc.killAfterS) {
+    await wait(sc.killAfterS * 1000);
+    spawnSync('taskkill.exe', ['/PID', String(run.p.pid), '/T', '/F'], { stdio: 'ignore' });
+    await run.done;
+    await wait(1000);
+    const again = cli(dir, ['--leaderboard'], env);
+    await again.done;
+    out2 = readOut(again.out);
+  } else {
+    const timer = setTimeout(() => spawnSync('taskkill.exe', ['/PID', String(run.p.pid), '/T', '/F'], { stdio: 'ignore' }), 8 * 60 * 1000);
+    await run.done;
+    clearTimeout(timer);
+  }
+  const ms = Date.now() - t0;
+  const out = readOut(run.out);
+  let error = null;
+  try {
+    const errs = [...out, ...out2].filter((o) => o.type === 'error');
+    assert.equal(errs.length, 0, errs.map((e) => e.message).join(' / '));
+    sc.check({ db: readDb(dir), out, out2, ms });
+  } catch (e) {
+    error = e.message.split('\n')[0];
+  }
+  await wait(1500);
+  return { name, ms, error, dir };
+}
+
+const wanted = process.argv.slice(2).filter((a) => !a.startsWith('--'));
+const names = wanted.length ? wanted : Object.keys(SCENARIOS);
+const bin = buildBin();
+console.log(`Fake tools built in ${bin}`);
+let failed = 0;
+const results = [];
+// A few at a time: each has its own data folder and fake state.
+const queue = [...names];
+await Promise.all(Array.from({ length: 4 }, async () => {
+  while (queue.length) {
+    const n = queue.shift();
+    const r = await runScenario(n, bin);
+    results.push(r);
+    console.log(`  ${r.error ? '✕' : '✓'} ${n} (${Math.round(r.ms / 1000)} s)${r.error ? `: ${r.error}\n      data: ${r.dir}` : ''}`);
+    if (!r.error) rmSync(r.dir, { recursive: true, force: true });
+  }
+}));
+failed = results.filter((r) => r.error).length;
+const left = leftovers(bin);
+if (left.length) {
+  failed++;
+  console.log(`  ✕ ${left.length} fake process(es) were left running:`);
+  for (const x of left) console.log(`      ${x.pid} ${x.cmd}`);
+  for (const { pid } of left) spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
+} else {
+  console.log('  ✓ no fake processes left running');
+}
+try { rmSync(bin, { recursive: true, force: true }); } catch { /* in use */ }
+console.log(`fake tools: ${results.length - results.filter((r) => r.error).length} of ${results.length} scenarios passed`);
+process.exit(failed ? 1 : 0);

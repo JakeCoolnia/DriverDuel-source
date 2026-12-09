@@ -1,0 +1,168 @@
+'use strict';
+
+// The fake tools. Run by stub.exe as: node fake.cjs <role> <tool args...>
+// Behaviour is picked by FAKE_SCENARIO; FAKE_STATE is a folder the fakes use
+// to talk to each other (e.g. PresentMon tells nvidia-smi the GPU went idle).
+//
+// Scenarios: normal, dropout, hang, crash, sp-unfinished, driver-change,
+//            no-admin, garbage-smi, capped, slow-start, no-draw,
+//            no-draw-quiet, busy-once,
+//            becomes-capped
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+const role = process.argv[2];
+const args = process.argv.slice(3);
+const scenario = process.env.FAKE_SCENARIO || 'normal';
+const state = process.env.FAKE_STATE || path.join(__dirname, 'state');
+fs.mkdirSync(state, { recursive: true });
+const FPS = Number(process.env.FAKE_FPS || 300);
+const arg = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const flag = (name) => path.join(state, name);
+const has = (name) => fs.existsSync(flag(name));
+const touch = (name) => fs.writeFileSync(flag(name), String(Date.now()));
+const log = (m) => fs.appendFileSync(flag('fake.log'), `${new Date().toISOString()} ${role} ${m}\n`);
+
+function counter(name) {
+  const f = flag(name);
+  const n = (fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0) + 1;
+  fs.writeFileSync(f, String(n));
+  return n;
+}
+
+// --- nvidia-smi -------------------------------------------------------------
+async function nvidiaSmi() {
+  if (args.some((a) => a.startsWith('--query-gpu=name,driver_version'))) {
+    const n = counter('smi-version-calls');
+    // driver-change: the driver "changes" after the session has started.
+    const v = scenario === 'driver-change' && n > 3 ? '621.24' : '617.14';
+    process.stdout.write(`NVIDIA GeForce RTX 5080, ${v}\n`);
+    return 0;
+  }
+  if (args.includes('-lms')) {
+    for (;;) {
+      const idle = has('gpu-idle');
+      if (scenario === 'garbage-smi') process.stdout.write('[Not Supported], ERR!, , ??, zz\n');
+      else process.stdout.write(`2790, 66, 341.2, ${idle ? 0 : scenario === 'capped' || has('capped-now') ? 70 : 99}, 0x0000000000000004\n`);
+      await sleep(500);
+    }
+  }
+  process.stdout.write('fake nvidia-smi\n');
+  return 0;
+}
+
+// --- PresentMon -------------------------------------------------------------
+async function presentMon() {
+  const session = arg('--session_name') || 'PresentMon';
+  if (args.includes('--terminate_existing_session')) {
+    touch(`term-${session}`);
+    return 0;
+  }
+  try { fs.rmSync(flag(`term-${session}`)); } catch { /* none */ }
+  const pid = Number(arg('--process_id'));
+  if (scenario === 'no-admin') {
+    process.stderr.write('error: failed to start trace session (access denied). PresentMon requires administrator privilege.\n');
+    return 4;
+  }
+  const instance = counter('pm-instances');
+  log(`start #${instance} following ${pid} session ${session}`);
+  if (scenario === 'slow-start') await sleep(3000);
+  process.stdout.write('Application,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,msBetweenPresents,AllowsTearing,PresentMode\n');
+  const started = Date.now();
+  const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  let rng = instance * 7919;
+  const rand = () => { rng = (rng * 1664525 + 1013904223) >>> 0; return rng / 4294967296; };
+  // becomes-capped: from the third recording on, FPS sits at 240 Hz and GPU load drops.
+  const capped = scenario === 'capped' || (scenario === 'becomes-capped' && instance >= 3);
+  if (capped && scenario === 'becomes-capped') touch('capped-now');
+  let carry = 0;
+  let last = Date.now();
+  for (;;) {
+    await sleep(50);
+    if (has(`term-${session}`)) { log(`#${instance} terminated cleanly`); return 0; }
+    if (!alive()) { log(`#${instance} target exited`); return 0; }
+    const now = Date.now();
+    const el = (now - started) / 1000;
+    // dropout: the first recording goes quiet after 4 s while the GPU stays busy.
+    if (scenario === 'dropout' && instance === 1 && el > 4) { last = now; continue; }
+    // no-draw: the program never draws (it couldn't open full screen).
+    if (has(`no-frames-${pid}`)) { last = now; continue; }
+    // hang: frames stop after 6 s and the GPU goes idle.
+    if (scenario === 'hang' && el > 6) { if (!has('gpu-idle')) { touch('gpu-idle'); log('hang: frames stopped'); } last = now; continue; }
+    carry += ((now - last) / 1000) * FPS;
+    last = now;
+    let out = '';
+    while (carry >= 1) {
+      carry -= 1;
+      let ft = capped ? 1000 / 240 + (rand() - 0.5) * 0.05 : (1000 / FPS) * (0.9 + rand() * 0.2);
+      if (!capped && rand() < 0.01) ft *= 1.6;
+      // Capped frames go through the desktop compositor, as a covered window's do.
+      out += `bench.exe,${pid},0x1F2A0000,DXGI,0,512,${ft.toFixed(4)},${capped ? '0,Composed: Flip' : '1,Hardware: Independent Flip'}\n`;
+    }
+    if (out) process.stdout.write(out);
+  }
+}
+
+// --- benchmarks ---------------------------------------------------------------
+async function furmark() {
+  const maxS = Number(arg('--max-time') || 10);
+  log(`furmark ${arg('--demo')} for ${maxS}s at ${arg('--width')}x${arg('--height')}${arg('--msaa') ? ` msaa ${arg('--msaa')}` : ''}`);
+  if (scenario === 'crash') { await sleep(4000); log('crash: exit 3'); return 3; }
+  await sleep(maxS * 1000);
+  return 1; // FurMark 2 exits with 1 after a normal timed run.
+}
+
+async function heaven() {
+  const timed = (arg('-extern_define') || '').includes('PHORONIX');
+  const runS = Number(process.env.FAKE_HEAVEN_S || 12);
+  // no-draw: as on 2026-12-08 with the screen off: full screen fails every
+  // time, Heaven logs why and sits there. busy-once: as on 2026-12-09, only
+  // the first launch fails (the screen was still switching). no-draw-quiet:
+  // never draws and logs nothing.
+  const fails = scenario === 'no-draw' || scenario === 'no-draw-quiet' || (scenario === 'busy-once' && counter('heaven-launches') === 1);
+  if (fails && scenario === 'no-draw-quiet') {
+    touch(`no-frames-${process.ppid}`);
+    log('heaven: never draws, logs nothing');
+    for (;;) await sleep(1000);
+  }
+  if (fails) {
+    touch(`no-frames-${process.ppid}`);
+    const at = new Date().toTimeString().slice(0, 8);
+    fs.writeFileSync(path.join(__dirname, 'log.html'), `<html><head><style>.e { color: #1a242a; }</style></head><body>
+<div class="m">${at} Set 2560x1440 fullscreen video mode</div>
+<div class="e">${at} Direct3D11 error: 0x087A0001</div>
+<div class="e">${at} Engine::video_restart(): can't set 2560x1440 fullscreen video mode</div>
+</body></html>`);
+    log('heaven: never draws');
+    for (;;) await sleep(1000);
+  }
+  if (!timed) { log('heaven looping'); for (;;) await sleep(1000); }
+  await sleep(2000); // loading
+  const t0 = Date.now();
+  await sleep(runS * 1000);
+  const secs = (Date.now() - t0) / 1000;
+  // Heaven holds its output back until it quits.
+  process.stdout.write(`Phoronix running\nPhoronix finished\nTime: ${secs.toFixed(3)}\nFrames: ${Math.round(secs * FPS)}\nFPS: ${(FPS * 0.998).toFixed(1)}\n`);
+  return 0;
+}
+
+async function superposition() {
+  const runS = Number(process.env.FAKE_SP_S || 10);
+  await sleep(2000);
+  process.stdout.write('Benchmark running\n');
+  if (scenario === 'sp-unfinished') { await sleep(3000); return 0; }
+  await sleep(runS * 1000);
+  const buf = Buffer.alloc(12);
+  buf.writeFloatLE(FPS * 0.8, 0);
+  buf.writeFloatLE(FPS * 1.2, 4);
+  buf.writeFloatLE(FPS * 1.003, 8);
+  process.stdout.write(`Benchmark stopped\nBenchmark results:\n${Math.round(FPS * 30)}\n${buf.toString('base64')}\n`);
+  return 0;
+}
+
+const ROLES = { 'nvidia-smi': nvidiaSmi, presentmon: presentMon, furmark: furmark, heaven: heaven, superposition: superposition };
+const fn = ROLES[role];
+if (!fn) { process.stderr.write(`unknown fake role ${role}\n`); process.exit(9); }
+fn().then((code) => process.exit(code || 0), (err) => { log(`error ${err.stack}`); process.exit(8); });

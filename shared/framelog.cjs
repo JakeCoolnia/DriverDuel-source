@@ -1,0 +1,104 @@
+'use strict';
+
+// Every frame PresentMon streams, with the time it arrived. A run records
+// continuously and cuts out the benchmark part afterwards, using markers the
+// benchmark gives (its own log, its results file, or a fixed length).
+
+class FrameLog {
+  constructor() {
+    this.t = [];
+    this.ft = [];
+    this.sc = [];
+    this.how = [];
+  }
+
+  // `how`: how the frame reached the screen (presentmon.cjs presentKey).
+  push(at, frameMs, swapChain = '', how = '') {
+    this.t.push(at);
+    this.ft.push(frameMs);
+    this.sc.push(swapChain);
+    this.how.push(how);
+  }
+
+  get count() {
+    return this.t.length;
+  }
+
+  get lastAt() {
+    return this.t.length ? this.t[this.t.length - 1] : null;
+  }
+
+  // Index of the first frame at or after time `at`.
+  indexAt(at) {
+    let lo = 0;
+    let hi = this.t.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.t[mid] < at) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  /**
+   * Frame times between two moments. Only the swap chain with the most frames
+   * counts: overlays and launchers can present too, and mixing them in would
+   * wreck the lows.
+   */
+  window(from, to) {
+    const a = this.indexAt(from);
+    const b = this.indexAt(to);
+    const counts = new Map();
+    for (let i = a; i < b; i++) counts.set(this.sc[i], (counts.get(this.sc[i]) || 0) + 1);
+    let main = null;
+    let best = -1;
+    for (const [sc, n] of counts) if (n > best) { best = n; main = sc; }
+    const out = [];
+    const hows = new Map();
+    for (let i = a; i < b; i++) {
+      if (this.sc[i] !== main) continue;
+      out.push(this.ft[i]);
+      if (this.how[i]) hows.set(this.how[i], (hows.get(this.how[i]) || 0) + 1);
+    }
+    return { frameTimes: out, others: (b - a) - out.length, hows };
+  }
+
+  // Frames in the second up to `now` (the live FPS number).
+  fpsAt(now) {
+    return this.indexAt(now + 1e-6) - this.indexAt(now - 1000 + 1e-6);
+  }
+
+  /**
+   * Min / average / max FPS over a stretch, by whole seconds, for the live
+   * view. Called every second with the same start: it carries on from the
+   * last call instead of going over the whole run again (Heaven's runs reach
+   * 80 000 frames).
+   */
+  liveStats(from, now) {
+    // Before the start there's nothing yet, and its first frame isn't known.
+    if (!(now > from)) return null;
+    let c = this.live;
+    const b = this.indexAt(now);
+    if (!c || c.from !== from || b < c.i) {
+      c = this.live = { from, i: this.indexAt(from), bySc: new Map(), sec: from, min: Infinity, max: 0 };
+    }
+    for (; c.i < b; c.i++) {
+      let e = c.bySc.get(this.sc[c.i]);
+      if (!e) c.bySc.set(this.sc[c.i], (e = { n: 0, total: 0 }));
+      e.n++;
+      e.total += this.ft[c.i];
+    }
+    for (; c.sec + 1000 <= now; c.sec += 1000) {
+      const n = this.indexAt(c.sec + 1000) - this.indexAt(c.sec);
+      if (n < c.min) c.min = n;
+      if (n > c.max) c.max = n;
+    }
+    // Only the window with the most frames counts, as in window().
+    let main = null;
+    for (const e of c.bySc.values()) if (!main || e.n > main.n) main = e;
+    if (!main) return null;
+    return { avg: (main.n * 1000) / main.total, min: Number.isFinite(c.min) ? c.min : null, max: c.max || null };
+  }
+}
+
+module.exports = { FrameLog };

@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+  <title>DriverDuel</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo"><svg viewBox="0 0 120 120" aria-hidden="true"><g fill="none" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><polyline points="22,30 40,46 56,38 76,74 98,92" stroke="#f47230"/><polyline points="22,90 42,68 58,76 78,42 98,28" stroke="#10151b" stroke-width="19"/><polyline points="22,90 42,68 58,76 78,42 98,28" stroke="#4fb3ff"/></g><circle cx="98" cy="28" r="8.5" fill="#4fb3ff"/><circle cx="98" cy="92" r="8.5" fill="#f47230"/></svg></div>
+      <div>
+        <div class="brand-name">DriverDuel</div>
+        <div class="brand-sub" id="gpu-name">Detecting GPU…</div>
+      </div>
+    </div>
+    <nav>
+      <button class="nav active" data-page="leaderboard">Leaderboard</button>
+      <button class="nav" data-page="test">Run test</button>
+      <button class="nav" data-page="drivers">Driver folder</button>
+      <button class="nav" data-page="settings">Settings</button>
+    </nav>
+    <div class="sidebar-foot">
+      <div class="driver-pill" id="driver-pill">Driver: …</div>
+      <div class="admin-pill" id="admin-pill"></div>
+      <button class="update-pill" id="update-pill" data-goto="settings" hidden></button>
+    </div>
+  </aside>
+
+  <main>
+    <section class="page active" id="page-leaderboard"></section>
+    <section class="page" id="page-test"></section>
+    <section class="page" id="page-drivers"></section>
+    <section class="page" id="page-settings"></section>
+  </main>
+
+  <script src="app.js" type="module"></script>
+</body>
+</html>

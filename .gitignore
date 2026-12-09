@@ -1,0 +1,9 @@
+node_modules/
+release/
+*.log
+*.tmp
+# Test output (made by each run)
+test/visual/output/
+test/soak/output/
+# Personal test reports from real runs on the developer's PC
+test-report-*

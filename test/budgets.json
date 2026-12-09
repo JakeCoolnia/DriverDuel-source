@@ -1,0 +1,13 @@
+{
+  "rendererKB": 120,
+  "startupMs": 2000,
+  "leaderboardMs": 150,
+  "frameGraphMs": 100,
+  "frameGraphKB": 40,
+  "renderMs": 80,
+  "rendererHeapMB": 8,
+  "mainHeapMB": 20,
+  "totalPrivateMB": 350,
+  "runCpuPct": 3,
+  "runLayoutsPerS": 5
+}

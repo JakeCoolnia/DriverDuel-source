@@ -1,0 +1,24 @@
+// End-to-end suites, each on its own temporary copy of the app and demo data
+// (your real results are never touched): features, stress, leaks, tools, ready, benchsettings, fairness, retest.
+//   npm run test:e2e
+import { features } from './features.mjs';
+import { stress } from './stress.mjs';
+import { leaks } from './leaks.mjs';
+import { tools } from './tools.mjs';
+import { ready } from './ready.mjs';
+import { benchsettings } from './benchsettings.mjs';
+import { fairness } from './fairness.mjs';
+import { retest } from './retest.mjs';
+
+let failed = 0;
+for (const [name, fn] of [['features', features], ['stress', stress], ['leaks', leaks], ['tools', tools], ['ready', ready], ['benchsettings', benchsettings], ['fairness', fairness], ['retest', retest]]) {
+  console.log(`\n=== ${name} ===`);
+  try {
+    failed += await fn() ? 1 : 0;
+  } catch (e) {
+    console.log(`  ✕ ${name} crashed: ${e.message}`);
+    failed++;
+  }
+}
+console.log(failed ? `\n${failed} end-to-end suite(s) failed.` : '\nAll end-to-end suites passed.');
+process.exit(failed ? 1 : 0);

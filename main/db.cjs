@@ -1,0 +1,240 @@
+'use strict';
+
+const { DatabaseSync } = require('node:sqlite');
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS installers (
+  path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, version TEXT,
+  file_sig TEXT, file_signer TEXT, file_sig_status TEXT,
+  driver_sig TEXT, driver_signer TEXT, scanned_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, driver_version TEXT NOT NULL, gpu_name TEXT,
+  started_at INTEGER NOT NULL, ended_at INTEGER, status TEXT NOT NULL DEFAULT 'running',
+  note TEXT, os_build TEXT
+);
+CREATE TABLE IF NOT EXISTS runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL REFERENCES sessions(id),
+  driver_version TEXT NOT NULL, bench_key TEXT NOT NULL, bench_name TEXT NOT NULL,
+  run_index INTEGER NOT NULL, is_warmup INTEGER NOT NULL, valid INTEGER NOT NULL,
+  started_at INTEGER NOT NULL, error TEXT, source TEXT,
+  frames INTEGER, duration_s REAL, avg_fps REAL, min_fps REAL, max_fps REAL,
+  p1_low REAL, p01_low REAL, p1_low_avg REAL, p01_low_avg REAL,
+  spikes INTEGER, hitches INTEGER, longest_frame_ms REAL,
+  runtime TEXT, present_mode TEXT, exit_code INTEGER,
+  gpu_clock_avg REAL, gpu_clock_min REAL, temp_max REAL, power_avg REAL, util_avg REAL, throttle TEXT,
+  warning TEXT,
+  tool_result TEXT,
+  frame_times BLOB,
+  capped INTEGER
+);
+CREATE INDEX IF NOT EXISTS runs_driver ON runs(driver_version, bench_key);
+CREATE TABLE IF NOT EXISTS stability_legs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL REFERENCES sessions(id),
+  driver_version TEXT NOT NULL, bench_key TEXT NOT NULL, bench_name TEXT NOT NULL, preset TEXT,
+  planned_s REAL NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, ran_s REAL,
+  result TEXT NOT NULL DEFAULT 'running', note TEXT,
+  frames INTEGER, hitches INTEGER, hangs INTEGER, avg_fps REAL, min_second_fps REAL,
+  temp_max REAL, clock_avg REAL, power_avg REAL, throttle TEXT, fps_series TEXT, series_exact INTEGER
+);
+CREATE TABLE IF NOT EXISTS stability_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER, driver_version TEXT NOT NULL,
+  leg_id INTEGER REFERENCES stability_legs(id), perf_run_id INTEGER REFERENCES runs(id),
+  at INTEGER NOT NULL, kind TEXT NOT NULL, severity TEXT NOT NULL, source TEXT, event_id INTEGER, message TEXT
+);
+CREATE INDEX IF NOT EXISTS stability_events_driver ON stability_events(driver_version);
+`;
+
+const RUN_COLUMNS = {
+  sessionId: 'session_id', driverVersion: 'driver_version', benchKey: 'bench_key', benchName: 'bench_name',
+  runIndex: 'run_index', isWarmup: 'is_warmup', valid: 'valid', startedAt: 'started_at', error: 'error', source: 'source',
+  frames: 'frames', durationS: 'duration_s', avgFps: 'avg_fps', minFps: 'min_fps', maxFps: 'max_fps',
+  p1Low: 'p1_low', p01Low: 'p01_low', p1LowAvg: 'p1_low_avg', p01LowAvg: 'p01_low_avg',
+  spikes: 'spikes', hitches: 'hitches', longestFrameMs: 'longest_frame_ms',
+  runtime: 'runtime', presentMode: 'present_mode', exitCode: 'exit_code',
+  gpuClockAvg: 'gpu_clock_avg', gpuClockMin: 'gpu_clock_min', tempMax: 'temp_max', powerAvg: 'power_avg', utilAvg: 'util_avg', throttle: 'throttle',
+  warning: 'warning',
+  toolResult: 'tool_result',
+  frameTimes: 'frame_times',
+  capped: 'capped',
+};
+
+// Columns added after the first release of a table.
+const MIGRATIONS = [
+  ['runs', 'warning', 'TEXT'], ['runs', 'tool_result', 'TEXT'], ['sessions', 'os_build', 'TEXT'],
+  // Runs from before the flag: capped if their warning said so.
+  ['runs', 'capped', 'INTEGER', "UPDATE runs SET capped = CASE WHEN warning LIKE 'FPS looks capped%' THEN 1 ELSE 0 END"],
+  // Stress legs from before 2026-12-08 counted frames by when they were reported (see smoothSeries).
+  ['stability_legs', 'series_exact', 'INTEGER'],
+  // A test you left out of the results (Leaderboard → driver → Tests): its runs are kept but don't count.
+  ['sessions', 'excluded', 'INTEGER'],
+];
+
+function toBlob(frameTimes) {
+  if (!frameTimes || frameTimes.length === 0) return null;
+  return new Uint8Array(Float32Array.from(frameTimes).buffer);
+}
+
+class ResultsDb {
+  constructor(file) {
+    this.db = new DatabaseSync(file);
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+    this.db.exec(SCHEMA);
+    for (const [table, col, type, backfill] of MIGRATIONS) {
+      const cols = this.db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+      if (cols.includes(col)) continue;
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
+      if (backfill) this.db.exec(backfill);
+    }
+  }
+
+  close() { this.db.close(); }
+
+  getSetting(key, fallback = null) {
+    const row = this.db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+    if (!row) return fallback;
+    try { return JSON.parse(row.value); } catch { return fallback; }
+  }
+
+  setSetting(key, value) {
+    if (value === null || value === undefined) this.db.prepare('DELETE FROM settings WHERE key = ?').run(key);
+    else this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, JSON.stringify(value));
+  }
+
+  // --- installers (driver folder checklist cache) ---
+  getInstaller(path) {
+    return this.db.prepare('SELECT * FROM installers WHERE path = ?').get(path) || null;
+  }
+
+  upsertInstaller(i) {
+    this.db.prepare(`INSERT INTO installers (path, size, mtime, version, file_sig, file_signer, file_sig_status, driver_sig, driver_signer, scanned_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(path) DO UPDATE SET size = excluded.size, mtime = excluded.mtime, version = excluded.version,
+        file_sig = excluded.file_sig, file_signer = excluded.file_signer, file_sig_status = excluded.file_sig_status,
+        driver_sig = excluded.driver_sig, driver_signer = excluded.driver_signer, scanned_at = excluded.scanned_at`)
+      .run(i.path, i.size, i.mtime, i.version, i.fileSig, i.fileSigner, i.fileSigStatus, i.driverSig, i.driverSigner, Date.now());
+  }
+
+  // --- sessions ---
+  startSession(driverVersion, gpuName, osBuild = null) {
+    const r = this.db.prepare('INSERT INTO sessions (driver_version, gpu_name, started_at, os_build) VALUES (?, ?, ?, ?)').run(driverVersion, gpuName, Date.now(), osBuild);
+    return Number(r.lastInsertRowid);
+  }
+
+  listSessions() {
+    return this.db.prepare('SELECT id, driver_version AS driverVersion, gpu_name AS gpuName, started_at AS startedAt, ended_at AS endedAt, status, note, os_build AS osBuild, COALESCE(excluded, 0) AS excluded FROM sessions ORDER BY started_at').all()
+      .map((s) => ({ ...s, excluded: !!s.excluded }));
+  }
+
+  setSessionExcluded(id, excluded) {
+    return this.db.prepare('UPDATE sessions SET excluded = ? WHERE id = ?').run(excluded ? 1 : 0, id).changes > 0;
+  }
+
+  endSession(id, status, note = null) {
+    this.db.prepare('UPDATE sessions SET ended_at = ?, status = ?, note = ? WHERE id = ?').run(Date.now(), status, note, id);
+  }
+
+  // A session whose driver changed part-way: none of its runs count.
+  invalidateSession(id, reason) {
+    this.db.prepare('UPDATE runs SET valid = 0, error = COALESCE(error, ?) WHERE session_id = ?').run(reason, id);
+    this.endSession(id, 'invalid', reason);
+  }
+
+  // --- runs ---
+  insertRun(run) {
+    const cols = Object.keys(RUN_COLUMNS).filter((k) => run[k] !== undefined);
+    const values = cols.map((k) => {
+      if (k === 'frameTimes') return toBlob(run[k]);
+      if (typeof run[k] === 'boolean') return run[k] ? 1 : 0;
+      return run[k];
+    });
+    const sql = `INSERT INTO runs (${cols.map((k) => RUN_COLUMNS[k]).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`;
+    return Number(this.db.prepare(sql).run(...values).lastInsertRowid);
+  }
+
+  // All runs (or one) without raw frame times, camelCase.
+  listRuns(id = null) {
+    const cols = Object.entries(RUN_COLUMNS).filter(([k]) => k !== 'frameTimes');
+    const sql = `SELECT id, ${cols.map(([, c]) => c).join(', ')} FROM runs ${id === null ? '' : 'WHERE id = ?'} ORDER BY started_at`;
+    const rows = id === null ? this.db.prepare(sql).all() : this.db.prepare(sql).all(id);
+    return rows.map((row) => {
+      const out = { id: row.id };
+      for (const [k, c] of cols) out[k] = row[c];
+      out.isWarmup = !!out.isWarmup;
+      out.valid = !!out.valid;
+      out.capped = !!out.capped;
+      return out;
+    });
+  }
+
+  getRun(runId) {
+    return this.listRuns(runId)[0] || null;
+  }
+
+  frameTimes(runId) {
+    const row = this.db.prepare('SELECT frame_times FROM runs WHERE id = ?').get(runId);
+    if (!row || !row.frame_times) return [];
+    const buf = row.frame_times;
+    return Array.from(new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4));
+  }
+
+  // --- stability ---
+  startStabilityLeg(l) {
+    const r = this.db.prepare(`INSERT INTO stability_legs (session_id, driver_version, bench_key, bench_name, preset, planned_s, started_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(l.sessionId, l.driverVersion, l.benchKey, l.benchName, l.preset, l.plannedS, l.startedAt);
+    return Number(r.lastInsertRowid);
+  }
+
+  endStabilityLeg(id, r) {
+    const n = (v) => (v === undefined || (typeof v === 'number' && !Number.isFinite(v)) ? null : v);
+    this.db.prepare(`UPDATE stability_legs SET ended_at = ?, ran_s = ?, result = ?, note = ?, frames = ?, hitches = ?, hangs = ?,
+      avg_fps = ?, min_second_fps = ?, temp_max = ?, clock_avg = ?, power_avg = ?, throttle = ?, fps_series = ?, series_exact = ? WHERE id = ?`)
+      .run(n(r.endedAt), n(r.ranS), r.result, n(r.note), n(r.frames), n(r.hitches), n(r.hangs), n(r.avgFps), n(r.minSecondFps),
+        n(r.tempMax), n(r.clockAvg), n(r.powerAvg), n(r.throttle), r.fpsSeries ? JSON.stringify(r.fpsSeries) : null, r.seriesExact ? 1 : 0, id);
+  }
+
+  insertStabilityEvents(events) {
+    const stmt = this.db.prepare(`INSERT INTO stability_events (session_id, driver_version, leg_id, perf_run_id, at, kind, severity, source, event_id, message)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    for (const e of events) {
+      stmt.run(e.sessionId ?? null, e.driverVersion, e.legId ?? null, e.perfRunId ?? null, Math.round(e.at), e.kind, e.severity, e.source ?? null, e.eventId ?? null, e.message ?? null);
+    }
+  }
+
+  listStabilityLegs(version = null) {
+    const sql = `SELECT id, session_id AS sessionId, driver_version AS driverVersion, bench_key AS benchKey, bench_name AS benchName, preset,
+      planned_s AS plannedS, started_at AS startedAt, ended_at AS endedAt, ran_s AS ranS, result, note, frames, hitches, hangs,
+      avg_fps AS avgFps, min_second_fps AS minSecondFps, temp_max AS tempMax, clock_avg AS clockAvg, power_avg AS powerAvg, throttle,
+      series_exact AS seriesExact
+      FROM stability_legs ${version ? 'WHERE driver_version = ?' : ''} ORDER BY started_at`;
+    return version ? this.db.prepare(sql).all(version) : this.db.prepare(sql).all();
+  }
+
+  fpsSeries(legId) {
+    const row = this.db.prepare('SELECT fps_series FROM stability_legs WHERE id = ?').get(legId);
+    return row && row.fps_series ? JSON.parse(row.fps_series) : [];
+  }
+
+  listStabilityEvents(version = null) {
+    const sql = `SELECT id, session_id AS sessionId, driver_version AS driverVersion, leg_id AS legId, perf_run_id AS perfRunId, at, kind, severity,
+      source, event_id AS eventId, message FROM stability_events ${version ? 'WHERE driver_version = ?' : ''} ORDER BY at`;
+    return version ? this.db.prepare(sql).all(version) : this.db.prepare(sql).all();
+  }
+
+  // Legs and sessions left "running" by an app that closed or a PC that crashed.
+  unfinishedLegs() {
+    return this.listStabilityLegs().filter((l) => l.result === 'running');
+  }
+
+  markUnfinishedSessions() {
+    this.db.prepare("UPDATE sessions SET status = 'interrupted', ended_at = COALESCE(ended_at, started_at) WHERE status = 'running'").run();
+  }
+
+  // First time each driver version finished a counted run.
+  firstTested() {
+    return this.db.prepare('SELECT driver_version AS version, MIN(started_at) AS at FROM runs WHERE is_warmup = 0 AND valid = 1 GROUP BY driver_version').all();
+  }
+}
+
+module.exports = { ResultsDb };

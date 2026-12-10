@@ -1,0 +1,4 @@
+# Every checkout gets the same bytes as the files that were tested and shipped (LF line
+# endings). Windows checkouts would otherwise turn them into CRLF, which changes files the
+# app copies as they are, such as resources/heaven_4.0.cfg.
+* text=auto eol=lf

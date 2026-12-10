@@ -10,6 +10,10 @@ test('Windows driver version -> NVIDIA version', () => {
   assert.equal(fromWindowsDriverVersion('31.0.15.6094'), '560.94');
   assert.equal(fromWindowsDriverVersion('32.0.16.0010'), '600.10');
   assert.equal(fromWindowsDriverVersion('junk'), null);
+  // Not NVIDIA's: Windows' own basic driver (seen in Windows Sandbox, where the card isn't there).
+  assert.equal(fromWindowsDriverVersion('10.0.26100.1150'), null);
+  assert.equal(fromWindowsDriverVersion('10.0.26100.1'), null);
+  assert.equal(fromWindowsDriverVersion('31.0.101.1150'), null);
 });
 
 test('version from installer file names', () => {

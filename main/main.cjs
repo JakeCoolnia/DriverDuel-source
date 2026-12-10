@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { app, BrowserWindow, ipcMain, dialog, screen, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, screen, shell, powerMonitor, powerSaveBlocker } = require('electron');
 const { Service } = require('./service.cjs');
 const { powershell, psQuote } = require('./proc.cjs');
 const { downloadUrl, setProgramFiles } = require('./tools.cjs');
@@ -10,6 +10,16 @@ const shortcut = require('./shortcut.cjs');
 const { createUpdater } = require('./updater.cjs');
 const { pickDataDir } = require('./datadir.cjs');
 let updater = null;
+
+// The installed app refuses to start with Chromium's remote-debugging switches:
+// it runs as admin, so they would let any other program on this PC drive it with
+// admin rights. (Node's inspect switches are already off in the build's fuses.)
+// Development copies, which the tests use, still allow them.
+const DEBUG_SWITCHES = ['remote-debugging-port', 'remote-debugging-pipe', 'remote-debugging-address'];
+if (app.isPackaged && DEBUG_SWITCHES.some((s) => app.commandLine.hasSwitch(s))) {
+  console.error('[security] DriverDuel does not start with remote debugging switches.');
+  process.exit(1);
+}
 
 const isCli = process.argv.includes('--cli');
 
@@ -51,6 +61,22 @@ function makeService() {
   return svc;
 }
 
+// While a test runs, the PC and the screen are kept awake: a screen turning
+// off caps or stops a benchmark, and sleep stops it. Nothing in Windows'
+// power settings changes; the request ends with the test. Sleep forced
+// anyway is noted, and the run it interrupted doesn't count.
+function keepAwakeDuringTests(runner) {
+  let id = null;
+  runner.on('progress', (p) => {
+    if (p.phase === 'start' && id === null) id = powerSaveBlocker.start('prevent-display-sleep');
+    if (p.phase === 'end' && id !== null) { powerSaveBlocker.stop(id); id = null; }
+  });
+  powerMonitor.on('suspend', () => runner.noteSleep());
+  // Test hook: --fake-sleep-after <s> acts as if the PC slept that long into a test.
+  const fake = Number(argValue('--fake-sleep-after'));
+  if (fake > 0) runner.once('progress', () => setTimeout(() => runner.noteSleep(), fake * 1000));
+}
+
 // --- Command-line mode (used for testing; output goes to a file because a
 // GUI app on Windows has no console) ------------------------------------------
 async function runCli() {
@@ -61,6 +87,7 @@ async function runCli() {
   let code = 0;
   try {
     const svc = makeService();
+    keepAwakeDuringTests(svc.runner);
     svc.recovered = await svc.recoverUnfinished();
     if (svc.recovered.length) write('recovered', { legs: svc.recovered });
     const st = await svc.state();
@@ -179,6 +206,37 @@ function createWindow() {
       app.quit();
     });
   }
+
+  // Checking an installed copy: --smoke-test <file.json> opens every page,
+  // writes what it found (version, data folder, database, tools, errors) and quits.
+  const smoke = argValue('--smoke-test');
+  if (smoke) {
+    const errors = [];
+    win.webContents.on('console-message', (e) => { if (e.level === 'error') errors.push(String(e.message)); });
+    win.webContents.on('render-process-gone', (_e, d) => errors.push(`window process gone: ${d.reason}`));
+    win.webContents.once('did-finish-load', async () => {
+      const out = { version: app.getVersion(), packaged: app.isPackaged, dataDir: app.getPath('userData'), elevated: !!svc.elevated, pages: {} };
+      try {
+        out.runs = svc.db.listRuns().length;
+        out.tools = Object.fromEntries(Object.entries((await svc.state()).tools || {}).map(([k, t]) => [k, !!(t && t.path)]));
+        await new Promise((r) => setTimeout(r, 2000));
+        for (const page of ['leaderboard', 'test', 'drivers', 'settings']) {
+          out.pages[page] = await win.webContents.executeJavaScript(`(async () => {
+            document.querySelector('[data-page="${page}"]').click();
+            await new Promise((r) => setTimeout(r, 600));
+            const el = document.getElementById('page-${page}');
+            return !!el && el.classList.contains('active') && el.textContent.trim().length > 20;
+          })()`);
+        }
+      } catch (err) {
+        errors.push(err.message);
+      }
+      out.errors = errors;
+      out.ok = errors.length === 0 && Object.values(out.pages).every(Boolean);
+      fs.writeFileSync(smoke, JSON.stringify(out, null, 2));
+      app.quit();
+    });
+  }
 }
 
 function registerIpc() {
@@ -263,10 +321,11 @@ if (isCli) {
   });
   app.whenReady().then(async () => {
     svc = makeService();
+    keepAwakeDuringTests(svc.runner);
     svc.recovered = await svc.recoverUnfinished().catch(() => []);
     registerIpc();
     createWindow();
-    updater.start();
+    if (!argValue('--smoke-test')) updater.start();
   });
   app.on('before-quit', () => { if (svc) svc.runner.cancel(); });
   app.on('window-all-closed', () => app.quit());

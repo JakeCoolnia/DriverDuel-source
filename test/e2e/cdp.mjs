@@ -67,7 +67,10 @@ async function targets(port) {
  */
 export async function launch(dataDir, { port = 9341, inspect = 0, args = [], env = {} } = {}) {
   // Desktop shortcuts go in the test's own folder, never on your desktop.
-  const argv = ['.', `--remote-debugging-port=${port}`, '--data-dir', dataDir, '--desktop-dir', path.join(dataDir, 'desktop'), ...args];
+  // The window counts as visible even when something covers it (a video playing
+  // full screen on this PC), so timers that only run while it's shown still run.
+  const visible = ['--disable-features=CalculateNativeWinOcclusion', '--disable-renderer-backgrounding', '--disable-background-timer-throttling'];
+  const argv = ['.', `--remote-debugging-port=${port}`, ...visible, '--data-dir', dataDir, '--desktop-dir', path.join(dataDir, 'desktop'), ...args];
   if (inspect) argv.unshift(`--inspect=${inspect}`);
   const proc = spawn(electronPath, argv, { cwd: root, env: { ...process.env, ...env }, stdio: 'ignore' });
   const started = Date.now();

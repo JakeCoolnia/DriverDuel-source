@@ -3,7 +3,7 @@
 // OpenGL result and a FurMark Vulkan result made noisy by one bad test: leaving
 // that test out settles Vulkan, and Retest then reruns only OpenGL.
 import assert from 'node:assert/strict';
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { launch, until, checker, wait } from './cdp.mjs';
@@ -44,7 +44,10 @@ export async function retest() {
   const c = checker('retest');
   const data = fakeDataDir(bin, 'retest');
   const bad = seed(data);
-  const app = await launch(data, { port: 9365, args: ['--pretend-admin'], env: fakeEnv(bin, data, 'normal') });
+  // Nothing else using the GPU (a file instead of the real reading, so a video
+  // playing on this PC doesn't hold the ready check).
+  writeFileSync(path.join(data, 'foreground.json'), '[]');
+  const app = await launch(data, { port: 9365, args: ['--fake-foreground', path.join(data, 'foreground.json'), '--pretend-admin'], env: fakeEnv(bin, data, 'normal') });
   const { page } = app;
   const ev = (code) => page.eval(code);
   const text = (sel) => ev(`return document.querySelector(${JSON.stringify(sel)})?.textContent.replace(/\\s+/g, ' ').trim() ?? null`);
@@ -83,7 +86,7 @@ export async function retest() {
       await until(page, "return /Recording/i.test(document.querySelector('#live')?.textContent || '')", 30000, 'the retest to start');
       await until(page, "return !!document.querySelector('#start-test') && !document.querySelector('#start-test').disabled", 240000, 'the retest to finish');
       const log = readFileSync(path.join(data, 'state', 'fake.log'), 'utf8');
-      assert.match(log, /furmark furmark-gl for 10s at 2560x1440/);
+      assert.match(log, /furmark furmark-gl for 22s at 2560x1440/);
       assert.doesNotMatch(log, /furmark furmark-vk/);
       const db = new ResultsDb(path.join(data, 'results.db'));
       const last = Math.max(...db.listSessions().map((s) => s.id));

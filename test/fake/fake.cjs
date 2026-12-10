@@ -79,6 +79,8 @@ async function presentMon() {
   if (capped && scenario === 'becomes-capped') touch('capped-now');
   let carry = 0;
   let last = Date.now();
+  let n = 0;
+  let stuttered = false;
   for (;;) {
     await sleep(50);
     if (has(`term-${session}`)) { log(`#${instance} terminated cleanly`); return 0; }
@@ -98,8 +100,17 @@ async function presentMon() {
       carry -= 1;
       let ft = capped ? 1000 / 240 + (rand() - 0.5) * 0.05 : (1000 / FPS) * (0.9 + rand() * 0.2);
       if (!capped && rand() < 0.01) ft *= 1.6;
+      n++;
+      // How a run starts: start-loading has 4 s of loading (every third frame
+      // 40 ms, and composed for the first 2 s while it switches to full screen),
+      // start-stutter one 200 ms frame at 1.5 s, never-steady a 40 ms frame
+      // every 40 frames all the way through.
+      let composed = capped;
+      if (scenario === 'start-loading' && el < 4) { if (n % 3 === 0) ft = 40; if (el < 2) composed = true; }
+      if (scenario === 'start-stutter' && el > 1.5 && !stuttered) { stuttered = true; ft = 200; }
+      if (scenario === 'never-steady' && n % 40 === 0) ft = 40;
       // Capped frames go through the desktop compositor, as a covered window's do.
-      out += `bench.exe,${pid},0x1F2A0000,DXGI,0,512,${ft.toFixed(4)},${capped ? '0,Composed: Flip' : '1,Hardware: Independent Flip'}\n`;
+      out += `bench.exe,${pid},0x1F2A0000,DXGI,0,512,${ft.toFixed(4)},${composed ? '0,Composed: Flip' : '1,Hardware: Independent Flip'}\n`;
     }
     if (out) process.stdout.write(out);
   }
@@ -140,6 +151,11 @@ async function heaven() {
   }
   if (!timed) { log('heaven looping'); for (;;) await sleep(1000); }
   await sleep(2000); // loading
+  // Its log, written as it goes: the scene loaded (the live view's start signal).
+  const stamp = new Date().toTimeString().slice(0, 8);
+  fs.writeFileSync(path.join(__dirname, 'log.html'), `<html><body>
+<div class="m">${stamp} Loading "heaven/heaven.world" 1874ms</div>
+</body></html>`);
   const t0 = Date.now();
   await sleep(runS * 1000);
   const secs = (Date.now() - t0) / 1000;
@@ -150,7 +166,8 @@ async function heaven() {
 
 async function superposition() {
   const runS = Number(process.env.FAKE_SP_S || 10);
-  await sleep(2000);
+  // late-signal: its scene starts 7 s in (the frames before it are a menu).
+  await sleep(scenario === 'late-signal' ? 7000 : 2000);
   process.stdout.write('Benchmark running\n');
   if (scenario === 'sp-unfinished') { await sleep(3000); return 0; }
   await sleep(runS * 1000);

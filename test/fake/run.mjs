@@ -17,7 +17,7 @@ function readDb(dir) {
   const q = (sql) => db.prepare(sql).all();
   const out = {
     sessions: q('SELECT * FROM sessions ORDER BY id'),
-    runs: q('SELECT id, bench_key, run_index, is_warmup, valid, error, warning, tool_result, avg_fps, p1_low, frames, util_avg, gpu_clock_avg, capped, present_mode, runtime, length(frame_times) AS ft FROM runs ORDER BY id'),
+    runs: q('SELECT id, bench_key, run_index, is_warmup, valid, error, warning, tool_result, avg_fps, p1_low, frames, util_avg, gpu_clock_avg, capped, present_mode, runtime, start_signal_s, start_wait_s, start_how, length(frame_times) AS ft FROM runs ORDER BY id'),
     legs: q('SELECT * FROM stability_legs ORDER BY id'),
     events: q('SELECT * FROM stability_events ORDER BY id'),
   };
@@ -56,6 +56,11 @@ const SCENARIOS = {
         if (!l.bench_key.startsWith('heaven')) assert.ok(l.min_second_fps > 200, `${l.bench_key}: worst second ${l.min_second_fps}`);
       }
       assert.ok(out.some((o) => o.type === 'live' && o.recording), 'live FPS was reported');
+      // Heaven's start signal live comes from its log (its output waits until it quits).
+      assert.ok(out.some((o) => o.type === 'live' && o.recording && /Heaven/.test(o.benchName)), 'Heaven recorded live');
+      // Steady from the start: every run counted from its start signal.
+      assert.ok(db.runs.every((r) => r.start_how === 'steady' && r.start_wait_s < 1), db.runs.map((r) => `${r.bench_key} ${r.start_how} ${r.start_wait_s}`).join(' / '));
+      assert.ok(out.some((o) => o.type === 'log' && /counted from 0\.\d s after its start signal, once frames were steady/.test(o.message)), 'start logged');
       // How frames reached the screen, per run and per stress leg.
       assert.ok(db.runs.every((r) => r.present_mode === 'Hardware: Independent Flip (DXGI, sync interval 0, tearing allowed)' && r.runtime === 'DXGI'), db.runs.map((r) => r.present_mode).join(' / '));
       assert.ok(out.some((o) => o.type === 'log' && /: frames reached the screen as Hardware: Independent Flip/.test(o.message)), 'present mode logged');
@@ -179,6 +184,70 @@ const SCENARIOS = {
       // The estimate plans the one warm-up only.
       const start = out.find((o) => o.type === 'progress' && o.phase === 'start');
       assert.ok(start.eta && start.eta.endAt > start.at);
+    },
+  },
+  'start-loading': {
+    // 4 s of loading at the start of every run (long frames, composed while it
+    // switches to full screen): counting starts once frames are steady, so none
+    // of the loading reaches the lows.
+    args: ['--bench', 'furmark-gl,heaven,superposition', ...BENCH, '--runs', '1'],
+    check({ db, out }) {
+      assert.equal(db.sessions[0].status, 'done', db.sessions[0].note);
+      const runs = db.runs.filter((r) => !r.is_warmup);
+      assert.ok(runs.every((r) => r.valid && r.start_how === 'steady'), runs.map((r) => `${r.bench_key} ${r.start_how} ${r.error}`).join(' / '));
+      // FurMark's signal is its first frame: loading runs 4 s past it.
+      const fm = runs.find((r) => r.bench_key.startsWith('furmark'));
+      assert.ok(fm.start_wait_s >= 3.5 && fm.start_wait_s <= 5, `FurMark waited ${fm.start_wait_s} s`);
+      // Superposition's signal comes 2 s in, so 2 s of loading is left after it.
+      const sp = runs.find((r) => r.bench_key.startsWith('superposition'));
+      assert.ok(sp.start_wait_s >= 1.5 && sp.start_wait_s <= 3, `Superposition waited ${sp.start_wait_s} s`);
+      // 40 ms loading frames would pull the 1% low under 30 FPS (the fake's own
+      // hitches keep it around 170–270).
+      assert.ok(runs.every((r) => r.p1_low > 120), runs.map((r) => `${r.bench_key} ${r.p1_low}`).join(' / '));
+      assert.ok(runs.every((r) => /Independent Flip/.test(r.present_mode)), 'the composed loading frames were left out');
+      assert.ok(out.some((o) => o.type === 'log' && /counted from [3-5]\.\d s after its start signal, once frames were steady/.test(o.message)), 'FurMark start logged');
+    },
+  },
+  'start-stutter': {
+    // One 200 ms frame 1.5 s in: counting starts after it.
+    args: ['--bench', 'furmark-gl', ...BENCH, '--runs', '1'],
+    check({ db }) {
+      const fm = db.runs.filter((r) => !r.is_warmup);
+      assert.ok(fm.every((r) => r.valid && r.start_how === 'steady' && r.start_wait_s >= 1.4 && r.start_wait_s <= 2.6), fm.map((r) => `${r.start_how} ${r.start_wait_s}`).join(' / '));
+    },
+  },
+  'never-steady': {
+    // Hitches all the way through: no steady stretch, so the old rule (signal
+    // plus 5 s) is used and the log says why.
+    args: ['--bench', 'furmark-gl,superposition', ...BENCH, '--runs', '1'],
+    check({ db, out }) {
+      const runs = db.runs.filter((r) => !r.is_warmup);
+      assert.ok(runs.every((r) => r.valid && r.start_how === 'fallback' && r.start_wait_s === 5), runs.map((r) => `${r.bench_key} ${r.start_how} ${r.start_wait_s} ${r.error}`).join(' / '));
+      const logs = out.filter((o) => o.type === 'log').map((o) => o.message);
+      assert.ok(logs.some((m) => /FurMark.*frames never steadied within 10 s of its start signal, so counted from 5 s after it/.test(m)), 'FurMark fallback logged');
+      assert.ok(logs.some((m) => /Superposition.*frames never steadied within 20 s/.test(m)), 'Superposition fallback logged');
+    },
+  },
+  'late-signal': {
+    // Superposition's scene starts 7 s in: nothing before its signal counts.
+    args: ['--bench', 'superposition', ...BENCH, '--runs', '1'],
+    check({ db }) {
+      const sp = db.runs.filter((r) => !r.is_warmup)[0];
+      assert.ok(sp.valid, sp.error);
+      assert.ok(sp.start_signal_s >= 6.5 && sp.start_signal_s <= 9, `signal at ${sp.start_signal_s} s`);
+      assert.ok(sp.start_how === 'steady' && sp.start_wait_s < 1, `${sp.start_how} ${sp.start_wait_s}`);
+    },
+  },
+  'sleep': {
+    // The PC sleeps 6 s into the test (during the first run): that run doesn't
+    // count, the test carries on, and the next runs count.
+    args: ['--bench', 'furmark-gl', ...BENCH, '--runs', '2', '--fake-sleep-after', '6'],
+    check({ db, out }) {
+      assert.equal(db.sessions[0].status, 'done', db.sessions[0].note);
+      const runs = db.runs.filter((r) => !r.is_warmup);
+      assert.match(runs[0].error || '', /went to sleep during this run/);
+      assert.ok(runs.slice(1).filter((r) => r.valid).length >= 2, runs.map((r) => r.error).join(' / '));
+      assert.ok(out.some((o) => o.type === 'log' && /The PC went to sleep during the test/.test(o.message)));
     },
   },
   'no-draw-quiet': {

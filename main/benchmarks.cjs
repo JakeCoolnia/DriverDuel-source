@@ -248,6 +248,11 @@ const FURMARK = [
   options: FURMARK_OPTIONS(d.demo),
   // FurMark 2 exits with code 1 after a normal timed benchmark.
   okExitCodes: [0, 1],
+  // No start signal of its own (its first frame is one) and no loading screen,
+  // so steady frames are given less time to appear; it runs headroomS longer
+  // than the set length so the whole set length is counted after the start.
+  startWaitS: 10,
+  headroomS: 12,
   // Seconds a run takes besides its set length and the rest before it (start,
   // first frame, stopping the recording, the Event Log check; measured
   // 2026-12-08), for the time-left estimate.
@@ -300,6 +305,9 @@ const HEAVEN = {
   buildArgs: (o) => heavenArgs(o),
   startMarker: /^Phoronix running/m,
   endMarker: /^Phoronix finished/m,
+  // Its log line when the scene has loaded: the live view's start signal (the
+  // real one, its own run length counted back from its end, comes at exit).
+  liveStartLine: /Loading "heaven\/heaven\.world"/,
   // Heaven holds back its text output until it quits, so its markers can't be
   // seen live. It quits right after its run and says how long the run was, so
   // the measured part is that many seconds before its last frame.
@@ -396,7 +404,7 @@ function getBenchmark(id) {
 // time-left estimate starts out (runner planEta, shared/eta.cjs).
 function stepSeconds(bench, s, lengthS) {
   const restS = Math.max(s.cooldownS ?? 5, bench.relaunchS || 0);
-  return (bench.kind === 'automatic' ? lengthS : 0) + restS + (bench.etaS || 0);
+  return (bench.kind === 'automatic' ? lengthS + (bench.headroomS || 0) : 0) + restS + (bench.etaS || 0);
 }
 
 // Rough minutes for one benchmark's counted runs (the fewest), for the time estimate.

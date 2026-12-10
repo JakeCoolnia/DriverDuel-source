@@ -49,6 +49,8 @@ export async function benchsettings() {
         await until(page, "return /Custom settings/.test(document.querySelector('#page-test').textContent)", 5000, 'the badge');
         await ev(page, `const s = document.querySelector(${q('[data-bench-opt="furmark-gl"][data-key="res"]')}); s.value = '1920x1080'; s.dispatchEvent(new Event('change')); return true;`);
         await until(page, `return document.querySelector(${q('[data-bench-opt="furmark-gl"][data-key="res"]')})?.value === '1920x1080'`, 5000, 'the resolution');
+        // Short runs: the length doesn't matter here, and each FurMark run adds 12 s.
+        await ev(page, 'return window.gdt.updateSettings({ runDurationS: 10 }).then(() => true)');
         await ev(page, "document.querySelector('#start-test').click(); return true;");
         await until(page, "return /Recording/i.test(document.querySelector('#live')?.textContent || '')", 30000, 'the run to start');
         assert.equal(await ev(page, `return document.querySelector(${q('[data-bench-opt="furmark-gl"][data-key="msaa"]')})?.disabled ?? true`), true, 'choices are locked while running');
@@ -81,8 +83,8 @@ export async function benchsettings() {
         await until(page, "return /Recording/i.test(document.querySelector('#live')?.textContent || '')", 30000, 'the run to start');
         await until(page, "return !!document.querySelector('#start-test') && !document.querySelector('#start-test').disabled", 300000, 'the test to finish');
         const log = readFileSync(path.join(data, 'state', 'fake.log'), 'utf8');
-        assert.match(log, /furmark furmark-gl for 10s at 1920x1080\n/);
-        assert.match(log, /furmark furmark-gl for 10s at 1920x1080 msaa 4/);
+        assert.match(log, /furmark furmark-gl for 22s at 1920x1080\n/);
+        assert.match(log, /furmark furmark-gl for 22s at 1920x1080 msaa 4/);
         const db = new ResultsDb(path.join(data, 'results.db'));
         const keys = [...new Set(db.listRuns().filter((r) => r.sessionId === 2 && !r.isWarmup).map((r) => r.benchKey))];
         db.close();

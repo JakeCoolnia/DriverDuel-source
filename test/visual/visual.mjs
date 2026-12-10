@@ -65,7 +65,7 @@ export async function visual({ update = UPDATE } = {}) {
     await scrollTo('#w-p1Low');
     await page.eval("document.querySelector('main').scrollBy(0, -60); return true;");
     await shoot('settings-score');
-    // Each theme, picked the way you would (Settings → Appearance).
+    // Every page in each theme, picked the way you would (Settings → Appearance).
     for (const [theme, accent] of [['light', 'blue'], ['midnight', 'teal'], ['graphite', 'violet']]) {
       await go('settings');
       await page.eval(`document.querySelector('[data-theme-pick="${theme}"]').click(); return true;`);
@@ -76,7 +76,14 @@ export async function visual({ update = UPDATE } = {}) {
       await shoot(`theme-${theme}`);
       await scrollTo('.bench-charts');
       await shoot(`theme-${theme}-charts`);
-      if (theme === 'light') { await go('test'); await shoot('theme-light-run-test'); }
+      await scrollTo('[data-graph="614.09"] .graph-card');
+      await shoot(`theme-${theme}-frame-times`);
+      await go('test');
+      await shoot(`theme-${theme}-run-test`);
+      await go('drivers');
+      await shoot(`theme-${theme}-driver-folder`);
+      await go('settings');
+      await shoot(`theme-${theme}-settings`);
     }
   } finally {
     await app.close();

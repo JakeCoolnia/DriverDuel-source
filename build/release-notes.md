@@ -1,2 +1,7 @@
-- DriverDuel everywhere: your results move by themselves from the old GPU Driver Tester folder to %APPDATA%\DriverDuel the first time this version starts. Nothing is lost; if the folder is in use, the app keeps using it and moves it next time.
-- Frame capture sessions now carry the DriverDuel name too (old ones left over from GPU Driver Tester are still cleaned up).
+- Recording now starts exactly when the benchmark has started: the benchmark's own start signal, then 3 seconds of steady frames. Loading screens, the switch to full screen, a stutter as the scene appears and clocks still ramping up are no longer counted. If frames never steady, it counts from 5 seconds after the signal as before, and the log says so.
+- The log says where each run's count started, e.g. "counted from 1.3 s after its start signal, once frames were steady". "● Recording" appears from that moment.
+- FurMark runs 12 seconds longer than the set length, so the whole set length is counted after its start.
+- The PC and screen are kept awake while a test runs (nothing in Windows' power settings changes). If the PC sleeps anyway, the run it interrupted doesn't count, and a stress leg it interrupted isn't marked as a failure.
+- Fixed: clicking Start twice very quickly could start two tests at once.
+- Security: the app exits if it's started with a remote debugging switch (--remote-debugging-port and similar), which would let another program on the PC drive it with admin rights.
+- Fixed: on a PC without an NVIDIA driver, the sidebar could show another adapter's version as the installed driver. It now says No NVIDIA driver found.

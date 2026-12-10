@@ -58,6 +58,9 @@ const RUN_COLUMNS = {
   toolResult: 'tool_result',
   frameTimes: 'frame_times',
   capped: 'capped',
+  // Where the counted part started (shared/startdetect.cjs): seconds from launch
+  // to the benchmark's start signal, seconds from there to steady frames, and how.
+  startSignalS: 'start_signal_s', startWaitS: 'start_wait_s', startHow: 'start_how',
 };
 
 // Columns added after the first release of a table.
@@ -69,6 +72,7 @@ const MIGRATIONS = [
   ['stability_legs', 'series_exact', 'INTEGER'],
   // A test you left out of the results (Leaderboard → driver → Tests): its runs are kept but don't count.
   ['sessions', 'excluded', 'INTEGER'],
+  ['runs', 'start_signal_s', 'REAL'], ['runs', 'start_wait_s', 'REAL'], ['runs', 'start_how', 'TEXT'],
 ];
 
 function toBlob(frameTimes) {

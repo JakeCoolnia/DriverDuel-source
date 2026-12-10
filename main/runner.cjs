@@ -7,6 +7,7 @@ const { EventEmitter } = require('node:events');
 const { computeMetrics, spreadPct } = require('../shared/metrics.cjs');
 const { getBenchmark, runPlan, testItems, stepSeconds } = require('./benchmarks.cjs');
 const { FrameLog } = require('../shared/framelog.cjs');
+const { detectStart, describeStart } = require('../shared/startdetect.cjs');
 const { Eta } = require('../shared/eta.cjs');
 const { detectDriver } = require('./driver.cjs');
 const presentmon = require('./presentmon.cjs');
@@ -156,6 +157,25 @@ function programLogLines(bench, toolPath, sinceMs) {
   }
 }
 
+// When a line of a program's own log (hh:mm:ss stamps) said `re` during this
+// run, as a time in ms (to the second), or null.
+function programLogLineAt(bench, toolPath, sinceMs, re) {
+  if (!bench.logFile) return null;
+  try {
+    const file = path.join(path.dirname(toolPath), bench.logFile);
+    if (fs.statSync(file).mtimeMs < sinceMs) return null;
+    const day = new Date(sinceMs);
+    for (const raw of fs.readFileSync(file, 'utf8').replace(/<[^>]*>/g, '\n').split(/\r?\n/)) {
+      const m = /^\s*(\d\d):(\d\d):(\d\d)\s+(.*)$/.exec(raw);
+      if (!m || !re.test(m[4])) continue;
+      let at = new Date(day.getFullYear(), day.getMonth(), day.getDate(), Number(m[1]), Number(m[2]), Number(m[3])).getTime();
+      if (at < sinceMs - 12 * 3600 * 1000) at += 86400 * 1000; // past midnight
+      if (at >= sinceMs - 2000) return at;
+    }
+  } catch { /* no log */ }
+  return null;
+}
+
 // The useful lines of a program's own log, if it wrote one during this run.
 function programLogReason(bench, toolPath, sinceMs) {
   const lines = programLogLines(bench, toolPath, sinceMs)
@@ -222,6 +242,7 @@ class Runner extends EventEmitter {
     this.children = new Set();
     this.wakers = new Set(); // pauses in progress, ended early by Stop
     this.eta = null; // the whole test's time-left estimate, while one runs
+    this.sleeps = []; // when the PC went to sleep during this test (see noteSleep)
     this.readEvents = stabilityEvents; // swappable in tests
     this.startMonitor = foreground.startMonitor; // swappable in tests
     this.gpuPath = Promise.resolve([]); // set by the service once found
@@ -295,11 +316,19 @@ class Runner extends EventEmitter {
       if (!this.tools[b.tool]) throw new Error(`${b.name} needs ${b.tool}, which was not found. Set its location in Settings.`);
     }
 
-    const driver = await detectDriver();
-    if (!driver) throw new Error('Could not detect an NVIDIA driver.');
-
+    // Claimed before anything is awaited, so a second Start clicked meanwhile
+    // can't begin a test alongside this one (Stop during setup still counts).
     this.active = true;
     this.cancelled = false;
+    let driver;
+    try {
+      driver = await detectDriver();
+      if (!driver) throw new Error('Could not detect an NVIDIA driver.');
+    } catch (err) {
+      this.active = false;
+      throw err;
+    }
+    this.sleeps = [];
     this.uncappedSeen = false;
     this.warmedUp = false; // one warm-up per test (see runBenchmark)
     // Per benchmark: how frames reached the screen in its last uncapped run,
@@ -308,7 +337,12 @@ class Runner extends EventEmitter {
     this.loggedHow = new Map();
     const lasso = processLassoRunning();
     // Trace sessions left by a crash or an older version make recordings lose frames.
-    await presentmon.cleanupSessions(this.tools.presentmon.path);
+    try {
+      await presentmon.cleanupSessions(this.tools.presentmon.path);
+    } catch (err) {
+      this.active = false;
+      throw err;
+    }
     // Active window and other programs' GPU use, for the whole test.
     this.monitor = this.startMonitor();
     const sessionId = this.db.startSession(driver.version, driver.gpuName, this.osBuild || null);
@@ -363,6 +397,20 @@ class Runner extends EventEmitter {
       this.progress({ phase: 'end', status, note, sessionId });
     }
     return { sessionId, status, note };
+  }
+
+  // The PC is going to sleep (main.cjs keeps it awake during a test, but
+  // sleep can still be forced: the power button, closing a laptop lid). A run
+  // or stress leg it interrupted doesn't count: its frames stopped for a
+  // reason that isn't the driver's.
+  noteSleep(at = Date.now()) {
+    if (!this.active) return;
+    this.sleeps.push(at);
+    this.log('The PC went to sleep during the test. The run it interrupted won’t count.');
+  }
+
+  sleptSince(from) {
+    return this.sleeps.some((t) => t >= from);
   }
 
   // The rest between runs counts from when the benchmark closed, so the
@@ -508,9 +556,11 @@ class Runner extends EventEmitter {
     this.checkCancelled();
 
     const run = { ...base, startedAt, source: 'presentmon', exitCode: out.exitCode, ...telemetry, toolResult: out.ownResult ? out.ownResult.text : null };
+    if (out.start) Object.assign(run, { startSignalS: out.start.signalS, startWaitS: out.start.waitS, startHow: out.start.how });
     delete run.samples;
 
     let error = out.error || null;
+    if (this.sleptSince(startedAt)) error = 'The PC went to sleep during this run, so it doesn’t count.';
     let present = null;
     if (!error && ctx.start && ctx.end) {
       const { frameTimes, others, hows } = ctx.frames.window(ctx.start, ctx.end);
@@ -594,6 +644,7 @@ class Runner extends EventEmitter {
     if (error) this.log(`${base.benchName} ${label}: failed: ${error}`);
     else this.log(`${base.benchName} ${label}: avg ${run.avgFps.toFixed(1)} · 1% low ${run.p1Low.toFixed(1)} · 0.1% low ${run.p01Low.toFixed(1)} FPS`);
     if (run.toolResult) this.log(run.toolResult);
+    if (out.start && !error) this.log(`${base.benchName} ${label}: ${out.start.text}.`);
     const slow = slowTiming(out.timing);
     if (slow) this.log(`${base.benchName} ${label} ${slow}`);
     if (run.presentMode && this.loggedHow.get(base.benchName) !== run.presentMode) {
@@ -625,7 +676,10 @@ class Runner extends EventEmitter {
   async driveProgram(bench, ctx, s, durationS) {
     const toolPath = this.tools[bench.tool].path;
     const exeName = path.basename(toolPath);
-    const args = bench.buildArgs({ width: s.width, height: s.height, durationS, opts: s.opts, engineConfig: this.engineConfigFor(bench, toolPath) });
+    // FurMark runs a little longer than the set length, so the whole set length
+    // can be counted from the detected start.
+    const runS = durationS + (bench.headroomS || 0);
+    const args = bench.buildArgs({ width: s.width, height: s.height, durationS: runS, opts: s.opts, engineConfig: this.engineConfigFor(bench, toolPath) });
     const spawnedAt = Date.now();
     const child = spawn(toolPath, args, { cwd: path.dirname(toolPath), windowsHide: false });
     this.children.add(child);
@@ -640,7 +694,7 @@ class Runner extends EventEmitter {
     });
     child.stderr.on('data', () => {});
 
-    const limitS = bench.kind === 'self-timed' ? bench.maxRunS + 120 : durationS + 45;
+    const limitS = bench.kind === 'self-timed' ? bench.maxRunS + 120 : runS + 45;
     let exitedAt = null;
     const exited = new Promise((resolve) => {
       const timer = setTimeout(() => { killTree(child.pid); resolve({ code: null, timedOut: true }); }, limitS * 1000);
@@ -661,6 +715,7 @@ class Runner extends EventEmitter {
     let noDraw = false;
     let startFailed = null; // its log said it couldn't open the screen
     let logCheckedAt = spawnedAt;
+    let liveSignal = null; // Heaven: when its log said the scene loaded
     const noDrawS = (s.noDrawS || NO_DRAW_S) + (bench.loadS || 0);
     const stall = { restartedAt: null, droppedS: 0 };
     const watch = setInterval(() => {
@@ -681,13 +736,21 @@ class Runner extends EventEmitter {
         this.log(`✕ ${bench.name} hasn't drawn anything in ${noDrawS} s. Stopping it.`);
         killTree(child.pid);
       }
-      if (!ctx.start && ctx.frames.count && (bench.kind === 'automatic' || bench.markersAtExit)) {
-        // For Heaven this is only for the live view; the real start is worked out at the end.
-        const first = ctx.frames.t[0];
-        ctx.start = first + s.settleS * 1000;
-        ctx.plannedEnd = first + durationS * 1000 - 1000;
+      // The counted part starts when the benchmark's own signal and steady frames
+      // agree. For Heaven this is only for the live view (from its log); the
+      // real start is worked out at the end.
+      if (bench.liveStartLine && !liveSignal && ctx.frames.count && t - logCheckedAt >= 2000) {
+        logCheckedAt = t;
+        liveSignal = programLogLineAt(bench, toolPath, spawnedAt, bench.liveStartLine);
       }
-      if (bench.kind === 'self-timed' && !bench.markersAtExit && markStart && !ctx.start) ctx.start = markStart + s.settleS * 1000;
+      const signal = bench.kind === 'automatic' ? (ctx.frames.count ? ctx.frames.t[0] : null) : bench.markersAtExit ? liveSignal : markStart;
+      if (!ctx.start && signal) {
+        ctx.detect = detectStart(ctx.frames, signal, { now: t, resumeFrom: ctx.detect && ctx.detect.resumeFrom, maxWaitS: bench.startWaitS });
+        if (!ctx.detect.pending) {
+          ctx.start = ctx.detect.startAt;
+          if (bench.kind === 'automatic') ctx.plannedEnd = ctx.start + durationS * 1000;
+        }
+      }
       const measuring = ctx.start && t >= ctx.start && !markEnd && !exitedAt;
       if (measuring && !hang && ctx.lastFrameAt) {
         const verdict = this.checkStall(rec, ctx.sampler, ctx.lastFrameAt, t, stall);
@@ -727,24 +790,45 @@ class Runner extends EventEmitter {
     else if (!(bench.okExitCodes || [0]).includes(exit.code)) error = `${bench.name} closed with error code ${exit.code}.`;
     else if (ctx.frames.count === 0) error = (pmDone && pmDone.error) || 'PresentMon saw no frames. Is the app running as administrator?';
 
-    if (bench.kind === 'automatic' && ctx.start) ctx.end = Math.min(ctx.plannedEnd, (exitedAt || Date.now()) - 1000);
+    // The start again over all the frames (live it could only see so far).
+    let signalAt = null;
+    if (bench.kind === 'automatic' && ctx.frames.count) signalAt = ctx.frames.t[0];
+    if (bench.kind === 'automatic' && signalAt && !error) {
+      ctx.detect = detectStart(ctx.frames, signalAt, { maxWaitS: bench.startWaitS });
+      ctx.start = ctx.detect.startAt;
+      ctx.plannedEnd = ctx.start + durationS * 1000;
+      ctx.end = Math.min(ctx.plannedEnd, (exitedAt || Date.now()) - 1000);
+      const shortS = (ctx.plannedEnd - ctx.end) / 1000;
+      if (shortS >= 1) this.log(`${bench.name}: the counted part ended ${shortS.toFixed(0)} s short of the set length, because it took long to steady.`);
+    }
     if (bench.kind === 'self-timed' && !error) {
       if (!bench.startMarker.test(stdout)) error = `${bench.name} closed without starting its benchmark.`;
       else if (!bench.endMarker.test(stdout)) error = `${bench.name} closed before its benchmark finished.`;
       else if (bench.markersAtExit) {
         // Heaven quits right after its run: the run is the last N seconds of frames.
-        const runS = bench.ownDurationS(stdout);
-        if (!runS) error = `${bench.name} didn't say how long its run was.`;
+        const ownS = bench.ownDurationS(stdout);
+        if (!ownS) error = `${bench.name} didn't say how long its run was.`;
         else {
           ctx.end = ctx.frames.lastAt - 300;
-          ctx.start = ctx.end - runS * 1000 + s.settleS * 1000;
+          signalAt = ctx.end - ownS * 1000;
         }
-      } else ctx.end = markEnd;
+      } else {
+        ctx.end = markEnd;
+        signalAt = markStart;
+      }
+      if (signalAt) {
+        ctx.detect = detectStart(ctx.frames, signalAt, { maxWaitS: bench.startWaitS });
+        ctx.start = ctx.detect.startAt;
+      }
     }
+    // Launch → signal → steady, for the run log and the saved run.
+    const start = ctx.detect && Number.isFinite(ctx.detect.startAt) && signalAt
+      ? { signalS: (signalAt - spawnedAt) / 1000, waitS: ctx.detect.waitS, how: ctx.detect.how, text: describeStart(ctx.detect) }
+      : null;
     const warnings = [];
     if (stall.droppedS) warnings.push(`Frame recording dropped out for about ${Math.round(stall.droppedS)} s while the benchmark kept running, so this run measured a little less.`);
     const ownResult = bench.ownResult ? bench.ownResult(stdout) : null;
-    return { exitCode: exit.code, error, exeName, ownResult, hang, warnings, noDraw, screenBusy: !!(startFailed && startFailed.screenBusy), foreground: this.monitor.timeline, gpuBefore: await gpuBefore, gpuAfter: await gpuAfter, timing };
+    return { exitCode: exit.code, error, exeName, ownResult, hang, warnings, noDraw, screenBusy: !!(startFailed && startFailed.screenBusy), foreground: this.monitor.timeline, gpuBefore: await gpuBefore, gpuAfter: await gpuAfter, timing, start };
   }
 
   // Other programs that used the GPU between two snapshots, in words (or null).
@@ -1036,7 +1120,12 @@ class Runner extends EventEmitter {
       this.log(`Couldn't read the Event Log: ${err.message}`);
     }
     Object.assign(legTiming, { eventLogS: (Date.now() - eventsFrom) / 1000, eventWaitS: 3 });
-    const events = [...local, ...logged].sort((a, b) => a.at - b.at);
+    let events = [...local, ...logged].sort((a, b) => a.at - b.at);
+    // Asleep, frames stop and the leg ends early: not the driver's doing.
+    if (this.sleptSince(startedAt)) {
+      setupError = 'The PC went to sleep during this leg, so it doesn’t count.';
+      events = events.filter((e) => e.source !== 'app');
+    }
     const result = legResult(events, { cancelled, error: setupError });
     // Empty slots are seconds without a recording (before the first frame, or a dropout): null.
     const series = Array.from(perSecond.slice(0, Math.ceil(ranS)), (v) => (v === undefined ? null : v));

@@ -156,7 +156,7 @@ async function refreshState() {
   const { driver, elevated } = state.app;
   applyLook(state.app.settings);
   $('#gpu-name').textContent = driver ? driver.gpuName : 'No NVIDIA GPU found';
-  $('#driver-pill').innerHTML = `${icon('chip')}<span>Installed driver: ${driver ? esc(driver.version) : 'unknown'}</span>`;
+  $('#driver-pill').innerHTML = `${icon('chip')}<span>${driver ? `Installed driver: ${esc(driver.version)}` : 'No NVIDIA driver found'}</span>`;
   const admin = $('#admin-pill');
   admin.innerHTML = `${icon('shield')}<span>${elevated ? 'Running as admin' : 'Not running as admin'}</span>`;
   admin.className = `admin-pill ${elevated ? 'ok' : 'no'}`;

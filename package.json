@@ -1,7 +1,7 @@
 {
   "name": "driverduel",
   "productName": "DriverDuel",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Benchmark and compare the GPU drivers you install, ranked by 1% lows",
   "main": "main/main.cjs",
   "private": true,
@@ -20,7 +20,9 @@
     "cli": "electron . --cli",
     "dist": "electron-builder --win --publish never",
     "dist:next": "npm version patch --no-git-tag-version && npm run dist",
-    "icon": "electron build/make-icon.cjs"
+    "icon": "electron build/make-icon.cjs",
+    "test:smoke": "powershell -ExecutionPolicy Bypass -File test/smoke-installed.ps1",
+    "test:sandbox": "powershell -ExecutionPolicy Bypass -File test/sandbox/run-sandbox.ps1"
   },
   "devDependencies": {
     "electron": "45.5.0",

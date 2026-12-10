@@ -1,0 +1,117 @@
+# Runs INSIDE Windows Sandbox (a throwaway Windows that has never seen DriverDuel, and has no
+# NVIDIA card). Tests: fresh install, first start, a clean uninstall, and an upgrade from the
+# previous release that keeps your results. Results go to C:\results\results.json (a folder
+# shared with your PC).
+$ErrorActionPreference = 'Continue'
+$in = 'C:\driverduel-test'
+$out = 'C:\results'
+$log = Join-Path $out 'log.txt'
+function Say($m) { "$((Get-Date).ToString('HH:mm:ss')) $m" | Tee-Object -FilePath $log -Append | Out-Null }
+$results = [ordered]@{}
+function Check($name, $ok, $detail) { $results[$name] = [ordered]@{ ok = [bool]$ok; detail = "$detail" }; Say "$(if ($ok) { 'PASS' } else { 'FAIL' })  $name  $detail" }
+
+$cfg = Get-Content (Join-Path $in 'versions.json') -Raw | ConvertFrom-Json
+$dir = "$env:LOCALAPPDATA\Programs\DriverDuel"
+$exe = "$dir\DriverDuel.exe"
+$data = "$env:APPDATA\DriverDuel"
+$lnk = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\DriverDuel.lnk"
+$uninstallKey = { Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object DisplayName -eq 'DriverDuel' }
+# Run a local copy (Windows can refuse to start programs straight from the shared folder) and log why if it fails.
+function Install($file) {
+  try {
+    $local = Join-Path $env:TEMP $file
+    Copy-Item (Join-Path $in $file) $local -Force -ErrorAction Stop
+    Unblock-File $local -ErrorAction SilentlyContinue
+    $p = Start-Process $local -ArgumentList '/S' -PassThru -ErrorAction Stop
+    $p.WaitForExit(300000) | Out-Null
+    Start-Sleep 3
+    StopApp # the installer may open the app when it finishes
+    return $p.ExitCode
+  } catch { Say "install error ($file): $($_.Exception.Message)"; return $null }
+}
+function StartApp { Start-Process $exe; $t = Get-Date; while (((Get-Date) - $t).TotalSeconds -lt 45) { $w = Get-Process DriverDuel -ErrorAction SilentlyContinue | Where-Object MainWindowTitle; if ($w) { return $w }; Start-Sleep 1 }; return $null }
+function StopApp { Get-Process DriverDuel -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 3 }
+# The app's own check (--smoke-test): opens every page, reports version, runs and errors.
+function Smoke($name, [switch]$RealData) {
+  $file = Join-Path $out "smoke-$name.json"
+  $a = @('--smoke-test', $file)
+  if (-not $RealData) { $a += @('--data-dir', (Join-Path $env:TEMP "smoke-$name")) }
+  $p = Start-Process $exe -ArgumentList $a -PassThru
+  if (-not $p.WaitForExit(90000)) { $p.Kill() }
+  if (Test-Path $file) { return Get-Content $file -Raw | ConvertFrom-Json }
+  return $null
+}
+function Shot($name) {
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+  $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+  $bmp.Save((Join-Path $out "$name.png")); $g.Dispose(); $bmp.Dispose()
+}
+function Describe($s) { if (-not $s) { 'no result' } else { "pages: $(($s.pages.PSObject.Properties | ForEach-Object { "$($_.Name) $(if ($_.Value) { 'ok' } else { 'FAIL' })" }) -join ', '); errors: $(@($s.errors).Count) $(@($s.errors) -join ' | ')" } }
+
+# Newer Windows Sandbox images start with Smart App Control on, which blocks any unsigned program,
+# DriverDuel's installer included. Most PCs have it off (it can only be on for clean installs), so
+# the test turns it off in this throwaway Windows only.
+$ci = 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy'
+$sac = (Get-ItemProperty $ci -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState
+if ($sac) { Set-ItemProperty $ci -Name VerifiedAndReputablePolicyState -Value 0 -Type DWord; & CiTool.exe --refresh --json | Out-Null; Start-Sleep 3 }
+Say "Sandbox: Windows $([Environment]::OSVersion.Version), testing new $($cfg.new) and previous $($cfg.previous) (Smart App Control was $(if ($sac -eq 1) { 'on, turned off' } elseif ($sac -eq 2) { 'evaluating, turned off' } else { 'off' }))"
+Check 'Clean machine: no DriverDuel yet' (-not (Test-Path $exe) -and -not (Test-Path $data)) ''
+
+# 1. Fresh install of the new version.
+$code = Install $cfg.newFile
+$v = if (Test-Path $exe) { (Get-Item $exe).VersionInfo.ProductVersion } else { 'missing' }
+Check 'Fresh install: installer finishes silently' ($code -eq 0) "exit code $code"
+Check 'Fresh install: the right version is installed' ($v -like "$($cfg.new)*") "installed $v"
+Check 'Fresh install: Start menu shortcut points at DriverDuel' ((Test-Path $lnk) -and ((New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath -eq $exe)) ''
+Check 'Fresh install: listed in Installed apps' ((& $uninstallKey).DisplayVersion -eq $cfg.new) "$((& $uninstallKey).DisplayVersion)"
+$w = StartApp
+Start-Sleep 6; Shot 'fresh-first-start'
+Check 'First start: the window opens' ($null -ne $w) "$($w.MainWindowTitle)"
+Check 'First start: data folder and results database created' (Test-Path "$data\results.db") ''
+StopApp
+$s = Smoke 'fresh'
+Check 'First start: every page opens with no errors (no NVIDIA card here)' ($s -and $s.ok) (Describe $s)
+Check 'First start: it says which version it is' ($s -and $s.version -eq $cfg.new -and $s.packaged) "$($s.version), packaged $($s.packaged)"
+
+# The installed app must refuse remote debugging (another program could drive it, as admin).
+$p = Start-Process $exe -ArgumentList '--remote-debugging-port=9555', '--data-dir', (Join-Path $env:TEMP 'debug-check') -PassThru
+$exited = $p.WaitForExit(15000)
+$open = $false; try { $open = [bool](Invoke-WebRequest 'http://127.0.0.1:9555/json/version' -UseBasicParsing -TimeoutSec 3) } catch { }
+Check 'Security: refuses to start with remote debugging' ($exited -and -not $open) "exited $exited, debug port open $open"
+StopApp
+
+# 2. Clean uninstall (your results are kept on purpose, like most Windows apps).
+$un = Get-ChildItem $dir -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($un) { $p = Start-Process $un.FullName -ArgumentList '/S' -PassThru; $p.WaitForExit(120000) | Out-Null }
+# The uninstaller hands over to a copy of itself and removes the shortcut and the
+# Installed apps entry after the files, so wait for all three.
+$t = Get-Date; while (((Test-Path $exe) -or (Test-Path $lnk) -or (& $uninstallKey)) -and ((Get-Date) - $t).TotalSeconds -lt 90) { Start-Sleep 2 }
+Check 'Uninstall: program removed' (-not (Test-Path $exe)) ''
+Check 'Uninstall: Start menu shortcut removed' (-not (Test-Path $lnk)) ''
+Check 'Uninstall: removed from Installed apps' ($null -eq (& $uninstallKey)) ''
+Check 'Uninstall: results folder kept for a reinstall' (Test-Path "$data\results.db") ''
+Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue
+
+# 3. Upgrade: the previous release first, holding results, then the new version over it
+#    (exactly what Restart to update runs: the new installer, silently).
+$code = Install $cfg.previousFile
+Check "Upgrade: previous version $($cfg.previous) installed first" ((Get-Item $exe -ErrorAction SilentlyContinue).VersionInfo.ProductVersion -like "$($cfg.previous)*") "exit $code"
+$w = StartApp; Start-Sleep 5; StopApp
+# Results from earlier tests: a database with demo runs in place of the empty one it made.
+Remove-Item "$data\results.db*" -Force -ErrorAction SilentlyContinue
+Copy-Item (Join-Path $in 'seeded.db') "$data\results.db"
+$code = Install $cfg.newFile
+$v = (Get-Item $exe -ErrorAction SilentlyContinue).VersionInfo.ProductVersion
+Check 'Upgrade: installs over the old version' ($code -eq 0 -and $v -like "$($cfg.new)*") "exit $code, now $v"
+Check 'Upgrade: only one DriverDuel in Installed apps' (@(& $uninstallKey).Count -eq 1) "$(@(& $uninstallKey).Count)"
+$s = Smoke 'upgrade' -RealData
+Check 'Upgrade: your results are kept' ($s -and $s.runs -eq $cfg.seededRuns) "$($s.runs) of $($cfg.seededRuns) runs"
+Check 'Upgrade: every page opens with no errors' ($s -and $s.ok) (Describe $s)
+$w = StartApp; Start-Sleep 6; Shot 'after-upgrade'
+Check 'Upgrade: the new version starts' ($null -ne $w) ''
+StopApp
+
+$results | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $out 'results.json') -Encoding utf8
+Say 'DONE'

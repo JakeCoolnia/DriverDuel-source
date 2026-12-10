@@ -1,0 +1,31 @@
+# Install tests in Windows Sandbox
+
+Windows Sandbox is a throwaway copy of Windows built into Windows 11 Pro. Everything in it is wiped when it closes, so it's a true "PC that has never seen DriverDuel" (and has no NVIDIA card, so it also checks the app copes without one).
+
+`run-sandbox.ps1` starts it with no network, shares the installers and a results database with demo runs, and runs `inside.ps1`, which checks:
+
+- **Fresh install:** the installer finishes silently, the right version is installed, the Start menu shortcut and the Installed apps entry are right.
+- **First start:** the window opens, the results database is created, and the app's own check (`--smoke-test`) opens every page with no errors.
+- **Security:** the installed app doesn't open a remote debugging port.
+- **Uninstall:** the program, shortcut and Installed apps entry are removed (results are kept on purpose, in case you reinstall).
+- **Upgrade:** the previous release is installed and given results, then the new version is installed over it, exactly as Restart to update does. The version changes, every result is kept, there's only one DriverDuel in Installed apps, and every page opens with no errors.
+
+Screenshots of the first start and the upgraded app are saved with the results.
+
+## Switch Windows Sandbox on (once)
+
+Run this in PowerShell **as administrator**, then restart the PC:
+
+```powershell
+Enable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -All
+```
+
+## Run it
+
+In the `gpu-driver-tester` folder, after building the installer:
+
+```powershell
+.\test\sandbox\run-sandbox.ps1
+```
+
+It tests `release\DriverDuel-Setup-<version>.exe` (the version in package.json) against the newest older installer in `release\`.

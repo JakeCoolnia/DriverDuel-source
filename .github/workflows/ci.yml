@@ -1,0 +1,71 @@
+# Checks every push and pull request on Windows: lint, unit tests, a security audit of what
+# ships, then the real app: every end-to-end suite (demo data), the fake-tools suite (fake
+# PresentMon, FurMark, Heaven, Superposition and nvidia-smi, no GPU load), and screenshot
+# comparisons of every page and theme. Speed and memory budgets run on a PC only (shared
+# runners are too uneven for them). Releases are still published from a PC.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Lint, unit tests, audit
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install
+        run: npm ci
+        env:
+          # The Electron binary isn't needed for these checks.
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - name: Lint
+        run: npm run lint
+      - name: Unit tests
+        run: npm test
+      - name: Security audit (what ships in the app)
+        run: npm run audit:app
+
+  app:
+    name: End-to-end, fake tools, screenshots
+    runs-on: windows-latest
+    needs: checks
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install
+        run: npm ci
+      - name: End-to-end suites (demo data)
+        run: npm run test:e2e
+      # Each of these runs even if an earlier one failed, so one run shows every result.
+      - name: Fake tools
+        if: success() || failure()
+        run: npm run test:fake
+      - name: Screenshot comparisons
+        if: success() || failure()
+        run: npm run test:visual
+      - name: Keep screenshots and differences
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: screenshots
+          path: test/visual/output/
+          if-no-files-found: ignore
+          retention-days: 14

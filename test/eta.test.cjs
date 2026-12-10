@@ -69,7 +69,8 @@ test('time left: the plan for a test matches the estimate shown before it starts
   // One warm-up per test, before the first benchmark.
   // FurMark: 30 s warm-up + 3 × 60 s, 12 s around each (5 s rest + 7 s).
   // Heaven: 3 × (15 s rest + 268 s). Superposition: 3 × (15 s + 188 s).
-  const fm = 42 + 3 * 72;
+  // Each FurMark run is also 12 s longer, so the whole set length counts after the detected start.
+  const fm = 54 + 3 * 84;
   assert.equal(eta.pending.filter((p) => p.group === 0).reduce((t, p) => t + eta.estimateS(p), 0), fm);
   assert.equal(eta.pending.filter((p) => p.group === 1).reduce((t, p) => t + eta.estimateS(p), 0), 3 * 283);
   assert.equal(eta.pending.filter((p) => p.group === 2).reduce((t, p) => t + eta.estimateS(p), 0), 3 * 203);

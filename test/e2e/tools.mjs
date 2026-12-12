@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { launch, until, checker, wait } from './cdp.mjs';
+import { launch, until, checker, wait, root } from './cdp.mjs';
 
 export async function tools() {
   const data = mkdtempSync(path.join(os.tmpdir(), 'gdt-e2e-tools-'));
@@ -82,7 +82,10 @@ export async function tools() {
       assert.equal(readFileSync(lnk)[0x15] & 0x20, 0x20, 'run-as-admin flag');
       // It runs Electron with this app's folder.
       const r = spawnSync('powershell.exe', ['-NoProfile', '-Command', `$s = (New-Object -ComObject WScript.Shell).CreateShortcut('${lnk.replace(/'/g, "''")}'); $s.TargetPath + '|' + $s.Arguments`], { encoding: 'utf8' });
-      assert.match(r.stdout.trim(), /electron\.exe\|".+gpu-driver-tester"$/i);
+      // (Whatever the folder is called: GitHub's checkout is named after the repository.)
+      const m = /^(.+electron\.exe)\|"(.+)"$/i.exec(r.stdout.trim());
+      assert.ok(m, r.stdout.trim());
+      assert.equal(path.resolve(m[2]).toLowerCase(), path.resolve(root).toLowerCase());
     });
 
     await c.check('coming back to the window finds it too', async () => {

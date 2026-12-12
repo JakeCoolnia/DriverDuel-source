@@ -18,6 +18,21 @@ const LIMIT = 0.006;
 const baseDir = path.join(here, 'baseline');
 const outDir = path.join(here, 'output');
 const { seed } = createRequire(import.meta.url)('../tools/seed.cjs');
+const { ResultsDb } = createRequire(import.meta.url)('../../main/db.cjs');
+// Shots of pages that show which tools this PC has installed. GitHub's test
+// machines have none, so there they're taken but not compared (the bare-PC
+// versions, run-test-missing-tools and settings-missing-tools, still are).
+const PC_SPECIFIC = /^(run-test|settings|theme-\w+-(run-test|settings))$/;
+const onCi = !!process.env.CI;
+
+// A fixed resolution: by default it's the monitor's, which differs between PCs.
+function pinResolution(dir) {
+  mkdirSync(dir, { recursive: true });
+  const db = new ResultsDb(path.join(dir, 'results.db'));
+  db.setSetting('width', 2560);
+  db.setSetting('height', 1440);
+  db.close();
+}
 
 export async function visual({ update = UPDATE } = {}) {
   mkdirSync(baseDir, { recursive: true });
@@ -25,6 +40,7 @@ export async function visual({ update = UPDATE } = {}) {
   mkdirSync(outDir, { recursive: true });
   const data = mkdtempSync(path.join(os.tmpdir(), 'gdt-visual-'));
   seed(data);
+  pinResolution(data);
   const app = await launch(data, { port: 9343 });
   const { page } = app;
   const shots = [];
@@ -93,6 +109,7 @@ export async function visual({ update = UPDATE } = {}) {
   // A PC with none of the tools installed: Download and Choose… on both pages.
   const bare = mkdtempSync(path.join(os.tmpdir(), 'gdt-visual-bare-'));
   mkdirSync(path.join(bare, 'pf', 'x86'), { recursive: true });
+  pinResolution(path.join(bare, 'app'));
   const app2 = await launch(path.join(bare, 'app'), { port: 9343, args: ['--program-files', path.join(bare, 'pf')] });
   try {
     const p2 = app2.page;
@@ -114,7 +131,9 @@ export async function visual({ update = UPDATE } = {}) {
     console.log(`visual: saved ${shots.length} reference screenshots`);
     return 0;
   }
-  const pairs = shots.filter((n) => existsSync(path.join(baseDir, `${n}.png`)))
+  const skipped = onCi ? shots.filter((n) => PC_SPECIFIC.test(n)) : [];
+  if (skipped.length) console.log(`  (not compared on GitHub, they show this PC's tools: ${skipped.join(', ')})`);
+  const pairs = shots.filter((n) => !skipped.includes(n) && existsSync(path.join(baseDir, `${n}.png`)))
     .map((n) => ({ name: n, a: path.join(baseDir, `${n}.png`), b: path.join(outDir, `${n}.png`), diff: path.join(outDir, `${n}.diff.png`) }));
   const missing = shots.filter((n) => !existsSync(path.join(baseDir, `${n}.png`)));
   const list = path.join(outDir, 'pairs.json');
@@ -128,7 +147,7 @@ export async function visual({ update = UPDATE } = {}) {
     console.log(`  ${ok ? '✓' : '✕'} ${x.name}: ${(x.share * 100).toFixed(2)}% of pixels changed${ok ? '' : ` (see output/${x.name}.diff.png)`}`);
   }
   for (const n of missing) { failed++; console.log(`  ✕ ${n}: no reference shot (run with --update)`); }
-  console.log(`visual: ${res.length - failed + missing.length} of ${shots.length} match`);
+  console.log(`visual: ${res.length - failed + missing.length} of ${shots.length - skipped.length} match`);
   return failed;
 }
 

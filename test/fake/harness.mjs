@@ -43,6 +43,10 @@ export function fakeDataDir(bin, name) {
   for (const f of ['heaven.exe', 'fake.cjs']) copyFileSync(path.join(bin, f), path.join(heaven, f));
   db.setSetting('heavenPath', path.join(heaven, 'heaven.exe'));
   db.setSetting('superpositionPath', path.join(bin, 'superposition.exe'));
+  // A fixed resolution: by default it's the monitor's, which differs between PCs
+  // (GitHub's test machines have a small virtual screen).
+  db.setSetting('width', 2560);
+  db.setSetting('height', 1440);
   db.close();
   return dir;
 }

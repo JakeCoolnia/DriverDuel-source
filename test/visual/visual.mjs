@@ -19,10 +19,11 @@ const baseDir = path.join(here, 'baseline');
 const outDir = path.join(here, 'output');
 const { seed } = createRequire(import.meta.url)('../tools/seed.cjs');
 const { ResultsDb } = createRequire(import.meta.url)('../../main/db.cjs');
-// Shots of pages that show which tools this PC has installed. GitHub's test
-// machines have none, so there they're taken but not compared (the bare-PC
-// versions, run-test-missing-tools and settings-missing-tools, still are).
-const PC_SPECIFIC = /^(run-test|settings|theme-\w+-(run-test|settings))$/;
+// Shots of pages that show this PC itself: the tools it has installed, and on
+// Run test also its NVIDIA driver and whether the app runs as admin. GitHub's
+// test machines have no tools, no NVIDIA card and run as admin, so there these
+// are taken but not compared (settings-missing-tools still is).
+const PC_SPECIFIC = /^(run-test|settings|run-test-missing-tools|theme-\w+-(run-test|settings))$/;
 const onCi = !!process.env.CI;
 
 // A fixed resolution: by default it's the monitor's, which differs between PCs.

@@ -61,6 +61,9 @@ const RUN_COLUMNS = {
   // Where the counted part started (shared/startdetect.cjs): seconds from launch
   // to the benchmark's start signal, seconds from there to steady frames, and how.
   startSignalS: 'start_signal_s', startWaitS: 'start_wait_s', startHow: 'start_how',
+  // A run you left out (Leaderboard → driver → runs): kept and listed, but not
+  // in the scores, the charts or the frame-time graphs.
+  leftOut: 'left_out',
 };
 
 // Columns added after the first release of a table.
@@ -73,6 +76,7 @@ const MIGRATIONS = [
   // A test you left out of the results (Leaderboard → driver → Tests): its runs are kept but don't count.
   ['sessions', 'excluded', 'INTEGER'],
   ['runs', 'start_signal_s', 'REAL'], ['runs', 'start_wait_s', 'REAL'], ['runs', 'start_how', 'TEXT'],
+  ['runs', 'left_out', 'INTEGER'],
 ];
 
 function toBlob(frameTimes) {
@@ -168,12 +172,42 @@ class ResultsDb {
       out.isWarmup = !!out.isWarmup;
       out.valid = !!out.valid;
       out.capped = !!out.capped;
+      out.leftOut = !!out.leftOut;
       return out;
     });
   }
 
   getRun(runId) {
     return this.listRuns(runId)[0] || null;
+  }
+
+  setRunLeftOut(id, leftOut) {
+    return this.db.prepare('UPDATE runs SET left_out = ? WHERE id = ?').run(leftOut ? 1 : 0, id).changes > 0;
+  }
+
+  /**
+   * Deletes runs for good, frame times included. A stability event during one
+   * (say the driver crashed) is kept, as it still says how the driver did.
+   */
+  deleteRuns(ids) {
+    const del = this.db.prepare('DELETE FROM runs WHERE id = ?');
+    const unlink = this.db.prepare('UPDATE stability_events SET perf_run_id = NULL WHERE perf_run_id = ?');
+    let n = 0;
+    this.db.exec('BEGIN');
+    try {
+      for (const id of ids) { unlink.run(id); n += Number(del.run(id).changes); }
+      this.db.exec('COMMIT');
+    } catch (err) { this.db.exec('ROLLBACK'); throw err; }
+    return n;
+  }
+
+  // A test's benchmark runs, and the test itself unless a stability test ran in it.
+  deleteSession(id) {
+    const ids = this.db.prepare('SELECT id FROM runs WHERE session_id = ?').all(id).map((r) => r.id);
+    const n = this.deleteRuns(ids);
+    const legs = this.db.prepare('SELECT COUNT(*) AS n FROM stability_legs WHERE session_id = ?').get(id).n;
+    if (!legs) this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
+    return n;
   }
 
   frameTimes(runId) {

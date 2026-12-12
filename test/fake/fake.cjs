@@ -69,50 +69,65 @@ async function presentMon() {
   const instance = counter('pm-instances');
   log(`start #${instance} following ${pid} session ${session}`);
   if (scenario === 'slow-start') await sleep(3000);
-  process.stdout.write('Application,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,msBetweenPresents,AllowsTearing,PresentMode\n');
+  // Real PresentMon's columns (--v1_metrics), trimmed to the ones the app reads.
+  process.stdout.write('Application,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,Dropped,TimeInSeconds,msBetweenPresents,AllowsTearing,PresentMode\n');
   const started = Date.now();
+  // Like real PresentMon, frames are handed over in batches (on 2026-12-12 they
+  // came more than half a second apart), each frame with the time it was shown.
+  const batchMs = Number(process.env.FAKE_PM_BATCH_MS || 1000);
+  let shownS = 0;
+  let pending = '';
+  let flushedAt = started;
   const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
   let rng = instance * 7919;
   const rand = () => { rng = (rng * 1664525 + 1013904223) >>> 0; return rng / 4294967296; };
   // becomes-capped: from the third recording on, FPS sits at 240 Hz and GPU load drops.
   const capped = scenario === 'capped' || (scenario === 'becomes-capped' && instance >= 3);
   if (capped && scenario === 'becomes-capped') touch('capped-now');
-  let carry = 0;
-  let last = Date.now();
+  let next = null; // the frame being drawn: shown once its frame time has passed
   let n = 0;
   let stuttered = false;
   for (;;) {
     await sleep(50);
-    if (has(`term-${session}`)) { log(`#${instance} terminated cleanly`); return 0; }
-    if (!alive()) { log(`#${instance} target exited`); return 0; }
+    if (has(`term-${session}`)) { if (pending) process.stdout.write(pending); log(`#${instance} terminated cleanly`); return 0; }
+    if (!alive()) { if (pending) process.stdout.write(pending); log(`#${instance} target exited`); return 0; }
     const now = Date.now();
     const el = (now - started) / 1000;
+    // Frames missed or not drawn leave a gap in the shown times.
+    const skip = () => { shownS = el; next = null; };
     // dropout: the first recording goes quiet after 4 s while the GPU stays busy.
-    if (scenario === 'dropout' && instance === 1 && el > 4) { last = now; continue; }
+    if (scenario === 'dropout' && instance === 1 && el > 4) { skip(); continue; }
     // no-draw: the program never draws (it couldn't open full screen).
-    if (has(`no-frames-${pid}`)) { last = now; continue; }
+    if (has(`no-frames-${pid}`)) { skip(); continue; }
     // hang: frames stop after 6 s and the GPU goes idle.
-    if (scenario === 'hang' && el > 6) { if (!has('gpu-idle')) { touch('gpu-idle'); log('hang: frames stopped'); } last = now; continue; }
-    carry += ((now - last) / 1000) * FPS;
-    last = now;
+    if (scenario === 'hang' && el > 6) { if (!has('gpu-idle')) { touch('gpu-idle'); log('hang: frames stopped'); } skip(); continue; }
+    // Frames come at the pace of their own frame times: a 200 ms frame takes 200 ms.
     let out = '';
-    while (carry >= 1) {
-      carry -= 1;
-      let ft = capped ? 1000 / 240 + (rand() - 0.5) * 0.05 : (1000 / FPS) * (0.9 + rand() * 0.2);
-      if (!capped && rand() < 0.01) ft *= 1.6;
-      n++;
-      // How a run starts: start-loading has 4 s of loading (every third frame
-      // 40 ms, and composed for the first 2 s while it switches to full screen),
-      // start-stutter one 200 ms frame at 1.5 s, never-steady a 40 ms frame
-      // every 40 frames all the way through.
-      let composed = capped;
-      if (scenario === 'start-loading' && el < 4) { if (n % 3 === 0) ft = 40; if (el < 2) composed = true; }
-      if (scenario === 'start-stutter' && el > 1.5 && !stuttered) { stuttered = true; ft = 200; }
-      if (scenario === 'never-steady' && n % 40 === 0) ft = 40;
-      // Capped frames go through the desktop compositor, as a covered window's do.
-      out += `bench.exe,${pid},0x1F2A0000,DXGI,0,512,${ft.toFixed(4)},${composed ? '0,Composed: Flip' : '1,Hardware: Independent Flip'}\n`;
+    for (;;) {
+      if (!next) {
+        const at = shownS;
+        let ft = capped ? 1000 / 240 + (rand() - 0.5) * 0.05 : (1000 / FPS) * (0.9 + rand() * 0.2);
+        // A slightly slow frame now and then: rarer than 1 in 100, so the 1% low
+        // is the steady frames' tail rather than a coin flip on how many came.
+        if (!capped && rand() < 0.004) ft *= 1.6;
+        n++;
+        // How a run starts: start-loading has 4 s of loading (every third frame
+        // 40 ms, and composed for the first 2 s while it switches to full screen),
+        // start-stutter one 200 ms frame at 1.5 s, never-steady a 40 ms frame
+        // every 40 frames all the way through.
+        let composed = capped; // capped frames go through the desktop compositor, as a covered window's do
+        if (scenario === 'start-loading' && at < 4) { if (n % 3 === 0) ft = 40; if (at < 2) composed = true; }
+        if (scenario === 'start-stutter' && at > 1.5 && !stuttered) { stuttered = true; ft = 200; }
+        if (scenario === 'never-steady' && n % 40 === 0) ft = 40;
+        next = { ft, composed };
+      }
+      if (shownS + next.ft / 1000 > el) break;
+      shownS += next.ft / 1000;
+      out += `bench.exe,${pid},0x1F2A0000,DXGI,0,512,0,${shownS.toFixed(6)},${next.ft.toFixed(4)},${next.composed ? '0,Composed: Flip' : '1,Hardware: Independent Flip'}\n`;
+      next = null;
     }
-    if (out) process.stdout.write(out);
+    pending += out;
+    if (pending && now - flushedAt >= batchMs) { process.stdout.write(pending); pending = ''; flushedAt = now; }
   }
 }
 

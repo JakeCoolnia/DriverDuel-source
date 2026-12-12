@@ -247,11 +247,15 @@ function registerIpc() {
   svc.gpuPath.then((p) => send('app:gpuPath', p));
 
   ipcMain.handle('state:get', () => svc.state());
-  ipcMain.handle('settings:update', (_e, patch) => svc.updateSettings(patch));
+  ipcMain.handle('settings:update', (_e, patch) => { const r = svc.updateSettings(patch); if (updater) updater.applySettings(); return r; });
   ipcMain.handle('leaderboard:get', () => svc.leaderboard());
   ipcMain.handle('runs:forDriver', (_e, version) => svc.runsFor(String(version)));
   ipcMain.handle('tests:forDriver', (_e, version) => svc.testsFor(String(version)));
   ipcMain.handle('tests:setExcluded', (_e, id, excluded) => (svc.runner.active ? false : svc.setTestExcluded(Number(id), !!excluded)));
+  // Not while a test runs: it's adding runs.
+  ipcMain.handle('tests:delete', (_e, id) => (svc.runner.active ? false : svc.deleteTest(Number(id))));
+  ipcMain.handle('runs:setLeftOut', (_e, id, on) => (svc.runner.active ? false : svc.setRunLeftOut(Number(id), !!on)));
+  ipcMain.handle('runs:delete', (_e, id) => (svc.runner.active ? false : svc.deleteRun(Number(id))));
   ipcMain.handle('stability:forDriver', (_e, version) => svc.stabilityFor(String(version)));
   ipcMain.handle('runs:frameGraph', (_e, q) => svc.frameGraph({ version: String(q && q.version), benchKey: String(q && q.benchKey), runId: q && q.runId != null ? Number(q.runId) : null }));
   ipcMain.handle('drivers:scan', () => svc.scanDrivers((e) => send('drivers:sig', e)));
@@ -289,7 +293,7 @@ function registerIpc() {
   });
   ipcMain.handle('run:readyCheck', () => (svc.runner.active ? { gpuUsers: [], checked: false } : svc.readyCheck()));
   ipcMain.handle('run:cancel', () => svc.runner.cancel());
-  updater = createUpdater({ app, isBusy: () => svc.runner.active, send: (s) => send('updater:event', s) });
+  updater = createUpdater({ app, isBusy: () => svc.runner.active, send: (s) => send('updater:event', s), installOnClose: () => svc.settings().installUpdatesOnClose });
   ipcMain.handle('updater:state', () => updater.state());
   ipcMain.handle('updater:check', () => updater.check());
   ipcMain.handle('updater:install', () => updater.install());

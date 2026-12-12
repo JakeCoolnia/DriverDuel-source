@@ -29,7 +29,7 @@ const QUICK = { runDurationS: 30, warmupDurationS: 20 };
 const READY_WINDOW_MS = 3000;
 const READY_MIN_SHARE = 0.05;
 
-const SETTING_KEYS = ['width', 'height', 'runDurationS', 'warmupDurationS', 'minRuns', 'maxRuns', 'presentmonPath', 'furmarkPath', 'sevenZipPath', 'heavenPath', 'superpositionPath', 'driverFolder', 'baseline', 'selectedBenchmarks', 'stabilityPreset', 'stressHeaven', 'weights', 'driftRemindDays', 'driftSnoozedUntil', 'testLength', 'benchSettings', 'theme', 'accent'];
+const SETTING_KEYS = ['width', 'height', 'runDurationS', 'warmupDurationS', 'minRuns', 'maxRuns', 'presentmonPath', 'furmarkPath', 'sevenZipPath', 'heavenPath', 'superpositionPath', 'driverFolder', 'baseline', 'selectedBenchmarks', 'stabilityPreset', 'stressHeaven', 'weights', 'driftRemindDays', 'driftSnoozedUntil', 'testLength', 'benchSettings', 'theme', 'accent', 'installUpdatesOnClose'];
 
 // Looks (Settings → Appearance): the first of each is the default.
 const THEMES = ['dark', 'midnight', 'graphite', 'light'];
@@ -72,6 +72,7 @@ class Service {
     // Drop ids of benchmarks that no longer exist (the game benchmarks were removed).
     s.selectedBenchmarks = s.selectedBenchmarks.filter((id) => BENCHMARKS.some((b) => b.id === id));
     s.stressHeaven = s.stressHeaven === true;
+    s.installUpdatesOnClose = s.installUpdatesOnClose !== false; // on unless turned off
     s.testLength = s.testLength === 'quick' ? 'quick' : 'standard';
     if (!THEMES.includes(s.theme)) s.theme = THEMES[0];
     if (!ACCENTS.includes(s.accent)) s.accent = ACCENTS[0];
@@ -94,6 +95,7 @@ class Service {
       if (k === 'benchSettings') val = normalizeBenchSettings(val);
       if ((k === 'theme' && !THEMES.includes(val)) || (k === 'accent' && !ACCENTS.includes(val))) val = null;
       if (k === 'driftSnoozedUntil' && val !== null && !Number.isFinite(Number(val))) val = null;
+      if (k === 'installUpdatesOnClose') val = val !== false;
       this.db.setSetting(k, val);
     }
     // Tool paths may have changed.
@@ -245,10 +247,10 @@ class Service {
     return firstTestedVersion(runs);
   }
 
-  // Runs that count: all but those of tests you left out.
+  // Runs that count: all but those you left out, on their own or with their test.
   scoringRuns() {
     const out = new Set(this.db.listSessions().filter((s) => s.excluded).map((s) => s.id));
-    return this.db.listRuns().filter((r) => !out.has(r.sessionId));
+    return this.db.listRuns().filter((r) => !out.has(r.sessionId) && !r.leftOut);
   }
 
   runsFor(version) {
@@ -268,7 +270,7 @@ class Service {
         return {
           id: s.id, startedAt: s.startedAt, status: s.status, note: s.note, excluded: s.excluded,
           benches: [...new Set(mine.map((r) => r.benchName))],
-          counted: mine.filter((r) => r.valid && !r.capped).length,
+          counted: mine.filter((r) => r.valid && !r.capped && !r.leftOut).length,
           capped: mine.filter((r) => r.valid && r.capped).length,
         };
       })
@@ -278,6 +280,18 @@ class Service {
 
   setTestExcluded(id, excluded) {
     return this.db.setSessionExcluded(Number(id), !!excluded);
+  }
+
+  setRunLeftOut(id, leftOut) {
+    return this.db.setRunLeftOut(Number(id), !!leftOut);
+  }
+
+  deleteRun(id) {
+    return this.db.deleteRuns([Number(id)]) > 0;
+  }
+
+  deleteTest(id) {
+    return this.db.deleteSession(Number(id));
   }
 
   stabilityFor(version) {

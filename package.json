@@ -1,7 +1,7 @@
 {
   "name": "driverduel",
   "productName": "DriverDuel",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "Benchmark and compare the GPU drivers you install, ranked by 1% lows",
   "main": "main/main.cjs",
   "private": true,

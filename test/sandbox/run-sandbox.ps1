@@ -1,10 +1,13 @@
 # Fresh install, upgrade and uninstall test in Windows Sandbox (a throwaway Windows that is wiped
 # when it closes). Needs Windows Sandbox switched on once: see test/sandbox/README.md.
 #
-# Usage (in the gpu-driver-tester folder):  .\test\sandbox\run-sandbox.ps1 [-New 1.0.5] [-Previous 1.0.4]
+# Usage (in the gpu-driver-tester folder):  .\test\sandbox\run-sandbox.ps1 [-New 1.0.5] [-Previous 1.0.4] [-UpdateDir dir]
 #   -New       the version to test, from release\DriverDuel-Setup-<New>.exe (default: package.json)
 #   -Previous  the last release, from release\DriverDuel-Setup-<Previous>.exe (default: the newest before -New)
-param([string]$New, [string]$Previous, [int]$TimeoutMinutes = 20)
+#   -UpdateDir a build of a newer version (its installer, .blockmap and latest.yml, e.g. made with
+#              electron-builder -c.extraMetadata.version=<higher> -c.directories.output=<dir>):
+#              also tests that an update downloaded in the background installs when the app closes
+param([string]$New, [string]$Previous, [string]$UpdateDir, [int]$TimeoutMinutes = 25)
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $sandboxExe = "$env:windir\System32\WindowsSandbox.exe"
@@ -28,6 +31,10 @@ Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 $share = New-Item -ItemType Directory -Force (Join-Path $work 'in')
 $results = New-Item -ItemType Directory -Force (Join-Path $work 'results')
 Copy-Item $newFile, $prevFile, (Join-Path $PSScriptRoot 'inside.ps1') $share
+if ($UpdateDir) {
+  $u = New-Item -ItemType Directory -Force (Join-Path $share 'update')
+  Copy-Item (Join-Path $UpdateDir 'latest.yml'), (Join-Path $UpdateDir '*.exe'), (Join-Path $UpdateDir '*.blockmap') $u
+}
 $seedDir = New-Item -ItemType Directory -Force (Join-Path $work 'seed')
 & node -e "require(process.argv[1]).seed(process.argv[2])" (Join-Path $root 'test\tools\seed.cjs') $seedDir
 & node -e "const {DatabaseSync}=require('node:sqlite');const d=new DatabaseSync(process.argv[1]);d.exec('PRAGMA wal_checkpoint(TRUNCATE)');d.close()" (Join-Path $seedDir 'results.db')

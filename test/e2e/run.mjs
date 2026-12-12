@@ -1,5 +1,5 @@
 // End-to-end suites, each on its own temporary copy of the app and demo data
-// (your real results are never touched): features, stress, teststress, leaks, tools, ready, benchsettings, fairness, retest.
+// (your real results are never touched): features, stress, teststress, leaks, tools, ready, benchsettings, fairness, retest, removeruns.
 //   npm run test:e2e
 import { features } from './features.mjs';
 import { stress } from './stress.mjs';
@@ -10,9 +10,10 @@ import { benchsettings } from './benchsettings.mjs';
 import { fairness } from './fairness.mjs';
 import { retest } from './retest.mjs';
 import { teststress } from './teststress.mjs';
+import { removeruns } from './removeruns.mjs';
 
 let failed = 0;
-for (const [name, fn] of [['features', features], ['stress', stress], ['teststress', teststress], ['leaks', leaks], ['tools', tools], ['ready', ready], ['benchsettings', benchsettings], ['fairness', fairness], ['retest', retest]]) {
+for (const [name, fn] of [['features', features], ['stress', stress], ['teststress', teststress], ['leaks', leaks], ['tools', tools], ['ready', ready], ['benchsettings', benchsettings], ['fairness', fairness], ['retest', retest], ['removeruns', removeruns]]) {
   console.log(`\n=== ${name} ===`);
   try {
     failed += await fn() ? 1 : 0;

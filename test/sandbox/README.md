@@ -10,7 +10,16 @@ Windows Sandbox is a throwaway copy of Windows built into Windows 11 Pro. Everyt
 - **Uninstall:** the program, shortcut and Installed apps entry are removed (results are kept on purpose, in case you reinstall).
 - **Upgrade:** the previous release is installed and given results, then the new version is installed over it, exactly as Restart to update does. The version changes, every result is kept, there's only one DriverDuel in Installed apps, and every page opens with no errors.
 
+- **Install on close** (with `-UpdateDir`): the installed app finds a newer version on a local server inside the sandbox (standing in for GitHub), downloads it in the background, and installs it silently when its window is closed. It must not open again by itself, and every result is kept.
+
 Screenshots of the first start and the upgraded app are saved with the results.
+
+For the install-on-close check, build a throwaway copy with a higher version number into a separate folder (never `release\`), then pass that folder:
+
+```powershell
+npx electron-builder --win --publish never -c.extraMetadata.version=1.0.7 -c.directories.output=$env:TEMP\driverduel-update-test
+.\test\sandbox\run-sandbox.ps1 -UpdateDir $env:TEMP\driverduel-update-test
+```
 
 ## Switch Windows Sandbox on (once)
 

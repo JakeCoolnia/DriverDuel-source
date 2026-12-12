@@ -1,8 +1,8 @@
 'use strict';
 
-// Every frame PresentMon streams, with the time it arrived. A run records
-// continuously and cuts out the benchmark part afterwards, using markers the
-// benchmark gives (its own log, its results file, or a fixed length).
+// Every frame PresentMon streams, with the time it was shown (frameClock). A
+// run records continuously and cuts out the benchmark part afterwards, using
+// markers the benchmark gives (its own log, its results file, or a fixed length).
 
 class FrameLog {
   constructor() {
@@ -101,4 +101,33 @@ class FrameLog {
   }
 }
 
-module.exports = { FrameLog };
+/**
+ * Puts PresentMon's own frame times (ms since its recording started) on this
+ * PC's clock (Date.now()). PresentMon hands frames over in batches, often a
+ * second or more apart, so when a frame arrives says little about when it was
+ * shown: by arrival, a perfectly smooth run looks like bursts with pauses.
+ * The gap between the two clocks is taken as the smallest delay seen so far:
+ * that of the newest frame in each batch (newestMs), which arrived soonest
+ * after it was shown, so every frame of a batch is timed with it, the first
+ * batch included. Times never go backwards and are never later than the
+ * arrival. Without PresentMon's time (captureMs not a number) the arrival
+ * time is used.
+ * One clock per recording: call frameClock() again for the next.
+ */
+function frameClock() {
+  let offset = null;
+  let last = -Infinity;
+  return (captureMs, arrivedAt, newestMs = captureMs) => {
+    let t = arrivedAt;
+    if (Number.isFinite(captureMs)) {
+      const delay = arrivedAt - Math.max(captureMs, Number.isFinite(newestMs) ? newestMs : captureMs);
+      if (offset === null || delay < offset) offset = delay;
+      t = captureMs + offset;
+    }
+    if (t < last) t = last;
+    last = t;
+    return t;
+  };
+}
+
+module.exports = { FrameLog, frameClock };

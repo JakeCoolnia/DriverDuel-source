@@ -13,9 +13,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /**
  * Stream frames live. Used for every run: it gives the live FPS view, lets a
  * run start and stop on the benchmark's own markers, and catches hangs as
- * they happen. Calls onFrame(frameTimeMs, swapChain, how) per frame, where
- * `how` is presentKey() of the frame (how it reached the screen). Needs admin
- * rights (ETW tracing).
+ * they happen. Calls onFrame(frameTimeMs, swapChain, how, shownAtMs) per
+ * frame, where `how` is presentKey() of the frame (how it reached the screen)
+ * and shownAtMs when it was shown, in ms since the recording started
+ * (PresentMon's TimeInSeconds; null without that column). PresentMon hands
+ * frames over in batches: newestMs is the newest shownAtMs of the batch the
+ * frame came in (see frameClock). Needs admin rights (ETW tracing).
  *
  * Follows one process by pid and ends by itself when that process exits.
  */
@@ -73,6 +76,7 @@ function stream({ presentmon, pid, onFrame, onSpawn, session = `${SESSION}Stress
   let buf = '';
   let col = -1;
   let scCol = -1;
+  let timeCol = -1;
   let howCols = null;
   let lastHow = '';
   let stderr = '';
@@ -80,12 +84,14 @@ function stream({ presentmon, pid, onFrame, onSpawn, session = `${SESSION}Stress
     buf += d;
     const lines = buf.split(/\r?\n/);
     buf = lines.pop();
+    const batch = [];
     for (const line of lines) {
       if (!line) continue;
       const cells = line.split(',');
       if (col < 0) {
         col = cells.findIndex((h) => /^(msbetweenpresents|frametime)$/i.test(h.trim()));
         scCol = cells.findIndex((h) => /^swapchainaddress$/i.test(h.trim()));
+        timeCol = cells.findIndex((h) => /^timeinseconds$/i.test(h.trim()));
         howCols = HOW_COLUMNS.map((name) => cells.findIndex((h) => h.trim().toLowerCase() === name));
         continue;
       }
@@ -94,8 +100,12 @@ function stream({ presentmon, pid, onFrame, onSpawn, session = `${SESSION}Stress
       let how = howCols.map((i) => (i >= 0 ? (cells[i] || '').trim() : '')).join('|');
       if (how === lastHow) how = lastHow; // one string for a whole run of the same mode
       else lastHow = how;
-      onFrame(v, scCol >= 0 ? cells[scCol] : '', how === '|||' ? '' : how);
+      const shownS = timeCol >= 0 ? Number(cells[timeCol]) : NaN;
+      batch.push([v, scCol >= 0 ? cells[scCol] : '', how === '|||' ? '' : how, Number.isFinite(shownS) ? shownS * 1000 : null]);
     }
+    let newest = null;
+    for (const f of batch) if (f[3] !== null && !(f[3] <= newest)) newest = f[3];
+    for (const f of batch) onFrame(f[0], f[1], f[2], f[3], newest);
   });
   child.stderr.on('data', (d) => { stderr += d; });
   let exited = false;

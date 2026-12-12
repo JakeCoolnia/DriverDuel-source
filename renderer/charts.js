@@ -186,7 +186,7 @@ export function lineChart({ series, hrefs = [], yUnit = 'FPS', height = 230, ari
   return `${legend}${svg}`;
 }
 
-// --- hover -------------------------------------------------------------------
+// --- hover ---
 
 let tipEl = null;
 function tip() {

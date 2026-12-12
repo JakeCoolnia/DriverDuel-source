@@ -113,5 +113,41 @@ $w = StartApp; Start-Sleep 6; Shot 'after-upgrade'
 Check 'Upgrade: the new version starts' ($null -ne $w) ''
 StopApp
 
+# 4. Install on close (only with -UpdateDir): the installed app finds a newer version on a
+#    local server standing in for GitHub, downloads it in the background, and installs it
+#    silently when its window is closed, without opening again.
+$upd = Join-Path $in 'update'
+if (Test-Path (Join-Path $upd 'latest.yml')) {
+  $next = ((Get-Content (Join-Path $upd 'latest.yml')) -match '^version:' | Select-Object -First 1) -replace '^version:\s*', ''
+  $server = Start-Job -ArgumentList $upd -ScriptBlock {
+    param($root)
+    $l = New-Object System.Net.HttpListener; $l.Prefixes.Add('http://127.0.0.1:8765/'); $l.Start()
+    while ($l.IsListening) {
+      $c = $l.GetContext(); $f = Join-Path $root ([uri]::UnescapeDataString($c.Request.Url.AbsolutePath.TrimStart('/')))
+      if (Test-Path $f -PathType Leaf) { $b = [IO.File]::ReadAllBytes($f); $c.Response.ContentLength64 = $b.Length; $c.Response.OutputStream.Write($b, 0, $b.Length) } else { $c.Response.StatusCode = 404 }
+      $c.Response.Close()
+    }
+  }
+  Start-Sleep 3
+  "provider: generic`nurl: http://127.0.0.1:8765/`nupdaterCacheDirName: driverduel-updater" | Set-Content "$dir\resources\app-update.yml" -Encoding ascii
+  $pending = "$env:LOCALAPPDATA\driverduel-updater\pending"
+  $w = StartApp
+  $t = Get-Date; while (-not (Test-Path "$pending\update-info.json") -and ((Get-Date) - $t).TotalSeconds -lt 180) { Start-Sleep 2 }
+  Start-Sleep 5
+  Check "Install on close: $next downloaded in the background" (Test-Path "$pending\update-info.json") "$(@(Get-ChildItem $pending -ErrorAction SilentlyContinue).Name -join ', ')"
+  Check 'Install on close: the app is still on the old version until it closes' ((Get-Item $exe).VersionInfo.ProductVersion -like "$($cfg.new)*") ''
+  if ($w) { [void]$w.CloseMainWindow() }
+  $t = Get-Date; while ((Get-Process DriverDuel -ErrorAction SilentlyContinue) -and ((Get-Date) - $t).TotalSeconds -lt 30) { Start-Sleep 1 }
+  $t = Get-Date; while ((& $uninstallKey).DisplayVersion -ne $next -and ((Get-Date) - $t).TotalSeconds -lt 240) { Start-Sleep 2 }
+  Start-Sleep 15 # long enough for the app to have opened again, if it were going to
+  $v = (Get-Item $exe -ErrorAction SilentlyContinue).VersionInfo.ProductVersion
+  Check "Install on close: closing the window installs $next" ($v -like "$next*" -and (& $uninstallKey).DisplayVersion -eq $next) "now $v"
+  Shot 'after-install-on-close'
+  Check "Install on close: silent, and the app doesn't open again" (-not (Get-Process DriverDuel -ErrorAction SilentlyContinue)) ''
+  $s = Smoke 'install-on-close' -RealData
+  Check 'Install on close: your results are kept' ($s -and $s.runs -eq $cfg.seededRuns -and $s.ok) "$($s.runs) of $($cfg.seededRuns) runs; $(Describe $s)"
+  Stop-Job $server -ErrorAction SilentlyContinue
+}
+
 $results | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $out 'results.json') -Encoding utf8
 Say 'DONE'

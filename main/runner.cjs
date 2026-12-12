@@ -6,7 +6,7 @@ const { spawn } = require('node:child_process');
 const { EventEmitter } = require('node:events');
 const { computeMetrics, spreadPct } = require('../shared/metrics.cjs');
 const { getBenchmark, runPlan, testItems, stepSeconds } = require('./benchmarks.cjs');
-const { FrameLog } = require('../shared/framelog.cjs');
+const { FrameLog, frameClock } = require('../shared/framelog.cjs');
 const { detectStart, describeStart } = require('../shared/startdetect.cjs');
 const { Eta } = require('../shared/eta.cjs');
 const { detectDriver } = require('./driver.cjs');
@@ -541,7 +541,7 @@ class Runner extends EventEmitter {
     const label = base.isWarmup ? 'warm-up' : `run ${base.runIndex}`;
     const startedAt = Date.now();
     // Filled in by driveProgram: frames, and when the measured part starts and ends.
-    const ctx = { frames: new FrameLog(), start: null, end: null, lastFrameAt: null };
+    const ctx = { frames: new FrameLog(), clock: frameClock(), start: null, end: null, lastFrameAt: null };
     this.progress({ phase: 'run', benchName: base.benchName, runIndex: base.runIndex, isWarmup: base.isWarmup, kind: bench.kind, durationS: bench.kind === 'automatic' ? durationS : null });
     const sampler = startSampler();
     ctx.sampler = sampler;
@@ -703,7 +703,9 @@ class Runner extends EventEmitter {
     });
     const rec = this.startStream({
       pid: child.pid, session: 'DriverDuelRun',
-      onFrame: (ft, sc, how) => { const t = Date.now(); ctx.frames.push(t, ft, sc, how); ctx.lastFrameAt = t; },
+      // Frames go in at the time they were shown, not when PresentMon handed
+      // them over (it does that in batches); lastFrameAt is when one last came.
+      onFrame: (ft, sc, how, shownMs, newestMs) => { const now = Date.now(); ctx.frames.push(ctx.clock(shownMs, now, newestMs), ft, sc, how); ctx.lastFrameAt = now; },
     });
     this.monitor.focus(exeName, (r) => this.logFocus(bench.name, r));
     // Other programs' GPU time: counted from the first frame (after loading)

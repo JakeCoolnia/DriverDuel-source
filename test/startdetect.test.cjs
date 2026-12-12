@@ -2,7 +2,7 @@
 // Where a run's counted part starts: the benchmark's own signal, then steady frames.
 const test = require('node:test');
 const assert = require('node:assert');
-const { FrameLog } = require('../shared/framelog.cjs');
+const { FrameLog, frameClock } = require('../shared/framelog.cjs');
 const { detectStart, steadyAt, describeStart } = require('../shared/startdetect.cjs');
 
 // Frames from `from` to `to` (ms) at `ms` per frame, optionally changed by f(t).
@@ -107,4 +107,63 @@ test('an overlay presenting alongside doesn’t spoil steadiness; a gap does', (
   add(gap, 0, 1000, 4);
   add(gap, 1800, 6000, 4);
   assert.equal(steadyAt(gap, 0), false);
+});
+
+// PresentMon hands frames over in batches (on 2026-12-12 more than half a
+// second apart). 1.0.5 used the arrival time, so every real run fell back.
+function batched(batchMs, { withTime = true, delay = 30 } = {}) {
+  const log = new FrameLog();
+  const clock = frameClock();
+  const T0 = 1_000_000; // Date.now() when PresentMon's recording started
+  const frames = [];
+  for (let shown = 0; shown < 20000;) {
+    const ft = 4 + (shown % 7) * 0.05;
+    shown += ft;
+    frames.push({ shown, ft, batch: Math.ceil(shown / batchMs) });
+  }
+  const newest = new Map();
+  for (const f of frames) newest.set(f.batch, f.shown);
+  for (const f of frames) {
+    const arrived = T0 + f.batch * batchMs + delay;
+    log.push(clock(withTime ? f.shown : null, arrived, withTime ? newest.get(f.batch) : null), f.ft, 'main', 'Hardware: Legacy Flip');
+  }
+  return { log, T0 };
+}
+
+test('frames handed over in 1 s batches still count as steady, by their own time', () => {
+  const { log } = batched(1000);
+  const d = detectStart(log, log.t[0]);
+  assert.equal(d.how, 'steady');
+  assert.ok(d.waitS < 1, `waited ${d.waitS} s`);
+});
+
+test('by arrival alone, batches look unsteady (why 1.0.5 always fell back)', () => {
+  const { log } = batched(1000, { withTime: false });
+  assert.equal(detectStart(log, log.t[0]).how, 'fallback');
+});
+
+test('frame clock: shown times on the PC clock, never after arrival, never backwards', () => {
+  const clock = frameClock();
+  assert.equal(clock(0, 1000), 1000); // the first frame sets the gap: 1000 ms
+  assert.equal(clock(500, 1300), 1300); // arrived 800 ms after it was shown: the better gap
+  assert.equal(clock(600, 1500), 1400); // a batch: shown at 600, so 600 + 800, not its arrival
+  assert.equal(clock(700, 1500), 1500);
+  assert.equal(clock(null, 2100), 2100); // no time from PresentMon: the arrival
+  assert.equal(clock(800, 1550), 2100); // never backwards
+});
+
+test('the first batch keeps its spacing: the signal (first frame) isn’t moved late', () => {
+  const { log, T0 } = batched(1000, { delay: 50 });
+  // First frame shown at ~4 ms; its batch arrived 50 ms after its newest frame.
+  assert.ok(Math.abs(log.t[0] - (T0 + 4 + 50)) < 2, `first frame at ${log.t[0] - T0}`);
+  assert.ok(Math.abs(log.t[200] - log.t[0] - 200 * 4.15) < 20, 'frames of the first batch are spread out, not stacked');
+});
+
+test('a real batched run: start, length and frames match what was shown', () => {
+  const { log, T0 } = batched(1500, { delay: 200 });
+  // The first batch's last frame arrived 200 ms after it was shown, so times are
+  // at most 200 ms (+ one batch's spread at the very start) off the truth.
+  assert.ok(Math.abs(log.t[log.count - 1] - (T0 + 20000)) < 250, `last at ${log.t[log.count - 1] - T0}`);
+  const w = log.window(log.t[0] + 5000, log.t[0] + 15000);
+  assert.ok(Math.abs(w.frameTimes.reduce((a, b) => a + b, 0) - 10000) < 20);
 });

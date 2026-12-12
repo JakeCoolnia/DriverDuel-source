@@ -23,7 +23,7 @@ const { ResultsDb } = createRequire(import.meta.url)('../../main/db.cjs');
 // Run test also its NVIDIA driver and whether the app runs as admin. GitHub's
 // test machines have no tools, no NVIDIA card and run as admin, so there these
 // are taken but not compared (settings-missing-tools still is).
-const PC_SPECIFIC = /^(run-test|settings|run-test-missing-tools|theme-\w+-(run-test|settings))$/;
+const PC_SPECIFIC = /^(run-test|settings|run-test-missing-tools|fullscreen-run-test|theme-\w+-(run-test|settings))$/;
 const onCi = !!process.env.CI;
 
 // A fixed resolution: by default it's the monitor's, which differs between PCs.
@@ -67,6 +67,10 @@ export async function visual({ update = UPDATE } = {}) {
     await until(page, "return document.querySelector('[data-stability=\"614.09\"] h2')");
     await scrollTo('[data-expand="614.09"] + tr.detail');
     await shoot('driver-detail');
+    // Its runs, each with Leave out and Delete.
+    await until(page, "return document.querySelector('[data-runs=\"614.09\"] [data-run-row]')");
+    await scrollTo('[data-runs="614.09"]');
+    await shoot('driver-runs');
     await scrollTo('[data-graph="614.09"] .graph-card');
     await shoot('frame-times');
     const r = await page.eval("const b = document.querySelector('[data-graph=\"614.09\"] svg.chart-line').getBoundingClientRect(); return [b.left + b.width * 0.42, b.top + b.height * 0.6];");
@@ -82,6 +86,21 @@ export async function visual({ update = UPDATE } = {}) {
     await scrollTo('#w-p1Low');
     await page.eval("document.querySelector('main').scrollBy(0, -60); return true;");
     await shoot('settings-score');
+    // Full screen on a 2560 × 1440 monitor: pages centred, four charts 2 × 2,
+    // the Run test bar along the bottom edge, lined up with the page.
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 2560, height: 1440, deviceScaleFactor: 1, mobile: false });
+    await go('leaderboard');
+    await scrollTo('.bench-charts');
+    await shoot('fullscreen-leaderboard');
+    await go('test');
+    await shoot('fullscreen-run-test');
+    const geo = await page.eval(`const r = (s) => document.querySelector(s).getBoundingClientRect();
+      const m = r('main'), p = r('#page-test'), bar = r('#actionbar'), b = r('#start-test'), ch = [...document.querySelectorAll('#page-leaderboard .bench-charts > *')];
+      return { centred: Math.abs((p.left - m.left) - (m.right - p.right)) < 20, pageW: p.width, barAtBottom: Math.abs(bar.bottom - innerHeight) < 1,
+        barFull: Math.abs(bar.left - m.left) < 1 && Math.abs(bar.right - m.right) < 20, buttonLinedUp: Math.abs(b.right - p.right) < 1 };`);
+    for (const [k, v] of Object.entries(geo)) if (v === false) throw new Error(`full screen layout: ${k} is false (${JSON.stringify(geo)})`);
+    if (geo.pageW !== 1480) throw new Error(`full screen: page is ${geo.pageW} px wide, not 1480`);
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 840, deviceScaleFactor: 1, mobile: false });
     // Every page in each theme, picked the way you would (Settings → Appearance).
     for (const [theme, accent] of [['light', 'blue'], ['midnight', 'teal'], ['graphite', 'violet']]) {
       await go('settings');

@@ -15,6 +15,21 @@ function endNotice({ status, note, driverVersion, summary }) {
   return { title, body: [why, rest].filter(Boolean).join('\n') };
 }
 
+// Clicking the notification opens this link. DriverDuel always runs as admin,
+// and Windows hands clicks to an app with normal rights, so a click can only
+// start DriverDuel again (through the admin prompt); that copy passes the link
+// to the open window and closes. The installer registers the link
+// (build/installer.nsh).
+const SHOW_TEST_LINK = 'driverduel://test';
+const isShowTestLink = (arg) => typeof arg === 'string' && arg.replace(/\/+$/, '').toLowerCase() === SHOW_TEST_LINK;
+
+// The notification as Windows' toast XML: the words, and the link to open.
+function toastXml({ title, body }) {
+  const esc = (s) => String(s).replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]);
+  const lines = [title, ...String(body || '').split('\n').filter(Boolean)];
+  return `<toast activationType="protocol" launch="${SHOW_TEST_LINK}"><visual><binding template="ToastGeneric">${lines.map((l) => `<text>${esc(l)}</text>`).join('')}</binding></visual></toast>`;
+}
+
 // A test's log as a text file: a heading, then "time  message" per line.
 function logText(lines, { driverVersion = '', startedAt = null } = {}) {
   const t = (at) => new Date(at).toLocaleTimeString();
@@ -22,4 +37,4 @@ function logText(lines, { driverVersion = '', startedAt = null } = {}) {
   return `${head}\n\n${lines.map((l) => `${t(l.at)}  ${l.message}`).join('\n')}\n`;
 }
 
-module.exports = { endNotice, logText };
+module.exports = { endNotice, logText, toastXml, isShowTestLink, SHOW_TEST_LINK };

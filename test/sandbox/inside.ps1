@@ -8,6 +8,8 @@ $out = 'C:\results'
 $log = Join-Path $out 'log.txt'
 function Say($m) { "$((Get-Date).ToString('HH:mm:ss')) $m" | Tee-Object -FilePath $log -Append | Out-Null }
 $results = [ordered]@{}
+# What driverduel://test opens (a notification click), or nothing.
+function LinkCommand { (Get-ItemProperty 'HKCU:\Software\Classes\driverduel\shell\open\command' -ErrorAction SilentlyContinue).'(default)' }
 function Check($name, $ok, $detail) { $results[$name] = [ordered]@{ ok = [bool]$ok; detail = "$detail" }; Say "$(if ($ok) { 'PASS' } else { 'FAIL' })  $name  $detail" }
 
 $cfg = Get-Content (Join-Path $in 'versions.json') -Raw | ConvertFrom-Json
@@ -65,6 +67,7 @@ $v = if (Test-Path $exe) { (Get-Item $exe).VersionInfo.ProductVersion } else { '
 Check 'Fresh install: installer finishes silently' ($code -eq 0) "exit code $code"
 Check 'Fresh install: the right version is installed' ($v -like "$($cfg.new)*") "installed $v"
 Check 'Fresh install: Start menu shortcut points at DriverDuel' ((Test-Path $lnk) -and ((New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath -eq $exe)) ''
+Check 'Fresh install: notification clicks open DriverDuel (driverduel:// link)' ((LinkCommand) -eq "`"$exe`" `"%1`"") "$(LinkCommand)"
 Check 'Fresh install: listed in Installed apps' ((& $uninstallKey).DisplayVersion -eq $cfg.new) "$((& $uninstallKey).DisplayVersion)"
 $w = StartApp
 Start-Sleep 6; Shot 'fresh-first-start'
@@ -91,6 +94,7 @@ if ($un) { $p = Start-Process $un.FullName -ArgumentList '/S' -PassThru; $p.Wait
 $t = Get-Date; while (((Test-Path $exe) -or (Test-Path $lnk) -or (& $uninstallKey)) -and ((Get-Date) - $t).TotalSeconds -lt 90) { Start-Sleep 2 }
 Check 'Uninstall: program removed' (-not (Test-Path $exe)) ''
 Check 'Uninstall: Start menu shortcut removed' (-not (Test-Path $lnk)) ''
+Check 'Uninstall: driverduel:// link removed' (-not (Test-Path 'HKCU:\Software\Classes\driverduel')) "$(LinkCommand)"
 Check 'Uninstall: removed from Installed apps' ($null -eq (& $uninstallKey)) ''
 Check 'Uninstall: results folder kept for a reinstall' (Test-Path "$data\results.db") ''
 Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue
@@ -106,6 +110,7 @@ Copy-Item (Join-Path $in 'seeded.db') "$data\results.db"
 $code = Install $cfg.newFile
 $v = (Get-Item $exe -ErrorAction SilentlyContinue).VersionInfo.ProductVersion
 Check 'Upgrade: installs over the old version' ($code -eq 0 -and $v -like "$($cfg.new)*") "exit $code, now $v"
+Check 'Upgrade: notification clicks open DriverDuel (link kept)' ((LinkCommand) -eq "`"$exe`" `"%1`"") "$(LinkCommand)"
 Check 'Upgrade: only one DriverDuel in Installed apps' (@(& $uninstallKey).Count -eq 1) "$(@(& $uninstallKey).Count)"
 $s = Smoke 'upgrade' -RealData
 Check 'Upgrade: your results are kept' ($s -and $s.runs -eq $cfg.seededRuns) "$($s.runs) of $($cfg.seededRuns) runs"
@@ -147,6 +152,8 @@ if (Test-Path (Join-Path $upd 'latest.yml')) {
   $v = (Get-Item $exe -ErrorAction SilentlyContinue).VersionInfo.ProductVersion
   Check "Install on close: closing the window installs $next" ($v -like "$next*" -and (& $uninstallKey).DisplayVersion -eq $next) "now $v"
   Shot 'after-install-on-close'
+  # 1.0.7's uninstaller removes the link first; the update's install writes it again.
+  Check 'Install on close: notification clicks still open DriverDuel (link kept)' ((LinkCommand) -eq "`"$exe`" `"%1`"") "$(LinkCommand)"
   Check "Install on close: silent, and the app doesn't open again" (-not (Get-Process DriverDuel -ErrorAction SilentlyContinue)) ''
   $s = Smoke 'install-on-close' -RealData
   Check 'Install on close: your results are kept' ($s -and $s.runs -eq $cfg.seededRuns -and $s.ok) "$($s.runs) of $($cfg.seededRuns) runs; $(Describe $s)"

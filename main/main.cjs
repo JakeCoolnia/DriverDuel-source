@@ -9,7 +9,7 @@ const { downloadUrl, setProgramFiles } = require('./tools.cjs');
 const shortcut = require('./shortcut.cjs');
 const { createUpdater } = require('./updater.cjs');
 const { pickDataDir } = require('./datadir.cjs');
-const { endNotice, logText } = require('../shared/notify.cjs');
+const { endNotice, logText, toastXml, isShowTestLink } = require('../shared/notify.cjs');
 let updater = null;
 
 // The installed app refuses to start with Chromium's remote-debugging switches:
@@ -187,6 +187,10 @@ function createWindow() {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  // Started by a click on a notification: open on Run test.
+  win.webContents.once('did-finish-load', () => {
+    if (showTestOnLoad) { showTestOnLoad = false; send('app:showPage', 'test'); }
+  });
 
   // Development aid: --screenshot <file.png> [--page name] saves the window and quits.
   const shot = argValue('--screenshot');
@@ -248,10 +252,22 @@ function createWindow() {
 }
 
 // "Test finished" in Windows' notifications (Settings → Notifications in the
-// app turns it off). Clicking it brings the window back on the Run test page.
+// app turns it off). Clicking it, as it pops up or later in the notification
+// centre, opens driverduel://test: Windows asks for admin rights, and the copy
+// that starts hands the link to the open window, which comes back on Run test
+// (or, with none open, it opens there). See shared/notify.cjs for why.
 // Test hook: --notify-log <file> writes each one to a file instead (also in
 // command-line mode, which otherwise shows none).
-let lastToast = null; // kept: one Electron no longer holds can lose its click on Windows
+let lastToast = null; // the newest one; shown again, it replaces the one before
+let showTestOnLoad = process.argv.some(isShowTestLink);
+function showTestPage() {
+  if (!win || win.isDestroyed()) { showTestOnLoad = true; return; }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  if (win.webContents.isLoading()) showTestOnLoad = true;
+  else send('app:showPage', 'test');
+}
 function notifyAtEnd(service) {
   const file = argValue('--notify-log');
   service.runner.on('progress', (p) => {
@@ -259,14 +275,7 @@ function notifyAtEnd(service) {
     const n = endNotice(p);
     if (file) { fs.appendFileSync(file, `${JSON.stringify(n)}\n`); return; }
     if (!Notification.isSupported()) return;
-    const toast = new Notification({ title: n.title, body: n.body });
-    toast.on('click', () => {
-      if (!win || win.isDestroyed()) return;
-      if (win.isMinimized()) win.restore();
-      win.show();
-      win.focus();
-      send('app:showPage', 'test');
-    });
+    const toast = new Notification({ title: n.title, body: n.body, toastXml: toastXml(n) });
     if (lastToast) lastToast.close();
     lastToast = toast;
     toast.show();
@@ -373,7 +382,8 @@ if (isCli) {
 } else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_e, argv) => {
+    if (argv.some(isShowTestLink)) return showTestPage();
     if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
   });
   // Windows shows notifications under this name (the installer's app id).

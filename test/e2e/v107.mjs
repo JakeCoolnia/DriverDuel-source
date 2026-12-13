@@ -1,12 +1,14 @@
 // 1.0.7 in the window, on the demo data: What's new, saved test logs (driver
 // details and the Run test page after a restart), the "measured differently"
-// note and marks, and the notification setting.
+// note and marks, the notification setting, and the driverduel://test link a
+// notification click opens.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { launch, until, checker, wait } from './cdp.mjs';
+import { spawn } from 'node:child_process';
+import { launch, until, checker, wait, electronPath, root } from './cdp.mjs';
 
 const req = createRequire(import.meta.url);
 const { seed } = req('../tools/seed.cjs');
@@ -100,6 +102,23 @@ export async function v107() {
       assert.equal(setting('notifyOnFinish'), false);
     });
 
+    const active = "return document.querySelector('.page.active').id";
+    await c.check('a notification click (driverduel://test, a second copy): the open window shows Run test, the copy closes', async () => {
+      await ev("document.querySelector('[data-page=\"leaderboard\"]').click(); return true;");
+      const second = spawn(electronPath, ['.', '--data-dir', data, 'driverduel://test'], { cwd: root, stdio: 'ignore' });
+      const code = await new Promise((r) => { const t = setTimeout(() => r('still running'), 20000); second.on('exit', (c2) => { clearTimeout(t); r(c2); }); });
+      assert.equal(code, 0, 'the second copy closed');
+      await until(app.page, `${active} === 'page-test'`, 5000, 'Run test shown');
+    });
+
+    await c.check('a second copy without the link leaves the page alone', async () => {
+      await ev("document.querySelector('[data-page=\"drivers\"]').click(); return true;");
+      const second = spawn(electronPath, ['.', '--data-dir', data, 'driverduel://other'], { cwd: root, stdio: 'ignore' });
+      await new Promise((r) => second.on('exit', r));
+      await wait(800);
+      assert.equal(await ev(active), 'page-drivers');
+    });
+
     await c.check('no errors in the window', () => assert.deepEqual(app.errors, []));
 
     // Opened again: no card (already seen).
@@ -110,6 +129,16 @@ export async function v107() {
       await until(app.page, "return document.querySelector('#page-leaderboard .best')", 20000, 'the leaderboard');
       await wait(800);
       assert.equal(await ev("return !!document.querySelector('#whatsnew')"), false);
+    });
+
+    // Started by a notification click with no window open: opens on Run test.
+    await app.close();
+    app = await launch(data, { port: 9371, args: ['driverduel://test'] });
+    ev = (code) => app.page.eval(code);
+    await c.check('started by the link: opens on Run test', async () => {
+      await until(app.page, "return document.querySelector('#page-leaderboard .best')", 20000, 'the window');
+      await until(app.page, "return document.querySelector('.page.active').id === 'page-test'", 5000, 'Run test shown');
+      assert.deepEqual(app.errors, []);
     });
   } finally {
     await app.close();

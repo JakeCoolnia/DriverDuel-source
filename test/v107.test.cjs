@@ -11,7 +11,7 @@ const { ResultsDb } = require('../main/db.cjs');
 const { Service } = require('../main/service.cjs');
 const { methodOf, methodCheck, methodNote } = require('../shared/method.cjs');
 const { parseChangelog, whatsNew } = require('../shared/whatsnew.cjs');
-const { endNotice, logText } = require('../shared/notify.cjs');
+const { endNotice, logText, toastXml, isShowTestLink } = require('../shared/notify.cjs');
 
 function tmp() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gdt-107-'));
@@ -277,4 +277,19 @@ test('notification words: the result when it finished, the reason when it didn鈥
   assert.equal(stopped.body, 'FPS became capped part-way through the test, so it stopped there.\n12 min 路 4 counted runs');
   assert.equal(endNotice({ status: 'cancelled', note: 'Stopped by you', summary: 'Test stopped by you 路 1 min' }).body, '1 min', 'no reason needed');
   assert.equal(endNotice({ status: 'error', note: 'x'.repeat(300), summary: 'Test ended with an error 路 1 min' }).body.split('\n')[0].length, 158);
+});
+
+test('clicking the notification opens driverduel://test, and only that link shows Run test', () => {
+  const xml = toastXml({ title: 'Test stopped 路 621.35', body: 'FPS <capped> & "held" at 2\u2019s.\n12 min 路 4 counted runs' });
+  assert.equal(xml, '<toast activationType="protocol" launch="driverduel://test"><visual><binding template="ToastGeneric">'
+    + '<text>Test stopped 路 621.35</text><text>FPS &lt;capped&gt; &amp; &quot;held&quot; at 2鈥檚.</text><text>12 min 路 4 counted runs</text></binding></visual></toast>');
+  assert.equal((toastXml({ title: 'Test finished 路 1', body: '' }).match(/<text>/g) || []).length, 1, 'no empty lines');
+  for (const ok of ['driverduel://test', 'driverduel://test/', 'DriverDuel://Test']) assert.equal(isShowTestLink(ok), true, ok);
+  for (const no of ['driverduel://test/../x', 'driverduel://other', '--data-dir', 'x driverduel://test', undefined, null]) assert.equal(isShowTestLink(no), false, String(no));
+});
+
+test('the installer registers driverduel:// for the installed copy, and the uninstaller removes it', () => {
+  const nsh = fs.readFileSync(path.join(__dirname, '..', 'build', 'installer.nsh'), 'utf8');
+  assert.match(nsh, /!macro customInstall[\s\S]*WriteRegStr HKCU "Software\\Classes\\driverduel" "URL Protocol" ""[\s\S]*shell\\open\\command" "" '"\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}" "%1"'[\s\S]*!macroend/);
+  assert.match(nsh, /!macro customUnInstall[\s\S]*DeleteRegKey HKCU "Software\\Classes\\driverduel"[\s\S]*!macroend/);
 });

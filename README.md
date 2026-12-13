@@ -100,6 +100,7 @@ Pick **Quick** (2 × 10 min), **Standard** (2 × 30 min) or **Long** (2 × 60 mi
 Hardware errors only count against a driver when they come from the card, its HDMI audio, or the PCIe ports between it and the CPU. The app finds that path at startup. If it can't, every hardware error counts.
 
 - **Every benchmark run** is also checked against the Event Log. A run with a driver failure doesn't count, and the driver is marked as failing stability.
+- **Times are measured with a timer that ignores clock changes.** Windows corrects the PC's clock now and then (its time sync moved one PC back 5 s at 3 am), which used to make a long stress leg look a few seconds short ("closed early") or a jump forward look like a hang. Times shown and saved still follow the PC's clock.
 - **No new frames for 10 s only counts as a hang if the GPU went idle too.** If the GPU stayed busy, the frame recording dropped out instead: the app restarts it once, and calls it a hang only if frames still don't come back.
 - **If the PC crashes mid-test**, the app finds the blue screen or unexpected-restart event the next time it starts and fails that test.
 - **Windows Error Reporting's LiveKernelEvent entries are deliberately ignored.** Windows re-logs old reports hundreds of times a day, so their times don't show when a hang actually happened.

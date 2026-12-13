@@ -20,6 +20,7 @@
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { lowerPriority } = require('./proc.cjs');
+const steady = require('./clock.cjs');
 
 const SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -272,7 +273,7 @@ function startMonitor() {
     buf = lines.pop();
     for (const line of lines) {
       const f = line.split('\t');
-      if (f[0] === 'fg') timeline.push({ at: Date.now(), pid: Number(f[1]), proc: f[2] || '', label: (f[3] || '').trim() || f[2] || '' });
+      if (f[0] === 'fg') timeline.push({ at: steady.now(), pid: Number(f[1]), proc: f[2] || '', label: (f[3] || '').trim() || f[2] || '' });
       else if (f[0] === 'focus') {
         const cb = focusWaiters.get(f[1]);
         focusWaiters.delete(f[1]);
@@ -346,7 +347,7 @@ function startMonitor() {
       const tag = String(++n);
       return new Promise((resolve) => {
         // Taken when asked, not when answered.
-        snaps.set(tag, { at: Date.now(), procs: new Map(), resolve, timer: setTimeout(() => finishSnap(tag, null), 15000) });
+        snaps.set(tag, { at: steady.now(), procs: new Map(), resolve, timer: setTimeout(() => finishSnap(tag, null), 15000) });
         send(`gpu\t${tag}\t${describe ? 1 : 0}`);
       });
     },
@@ -459,7 +460,7 @@ function fakeMonitor(schedule = []) {
   const timeline = [];
   const usage = new Map(); // pid → { proc, label, eng }
   const snapshot = () => ({
-    at: Date.now(),
+    at: steady.now(),
     procs: new Map([...usage].map(([pid, p]) => [pid, { ...p, eng: { ...p.eng } }])),
   });
   return {
@@ -468,8 +469,8 @@ function fakeMonitor(schedule = []) {
       launch++;
       const other = schedule.find((x) => x.watch === launch);
       timeline.push(other
-        ? { at: Date.now(), pid: 2, proc: 'fakeother', label: other.label }
-        : { at: Date.now(), pid: 1, proc: exeBase(exeName), label: exeBase(exeName) });
+        ? { at: steady.now(), pid: 2, proc: 'fakeother', label: other.label }
+        : { at: steady.now(), pid: 1, proc: exeBase(exeName), label: exeBase(exeName) });
       if (cb) setImmediate(() => cb(other ? 'False' : 'already'));
     },
     // { inUse: N, label, forS }: someone uses another program for forS
@@ -478,16 +479,16 @@ function fakeMonitor(schedule = []) {
       const x = schedule.find((e) => e.inUse === launch + 1);
       if (!x) return Promise.resolve(60000);
       if (!x.until) {
-        x.until = Date.now() + x.forS * 1000;
-        timeline.push({ at: Date.now(), pid: 2, proc: 'fakeother', label: x.label });
+        x.until = steady.now() + x.forS * 1000;
+        timeline.push({ at: steady.now(), pid: 2, proc: 'fakeother', label: x.label });
       }
-      return Promise.resolve(Date.now() < x.until ? 0 : Date.now() - x.until);
+      return Promise.resolve(steady.now() < x.until ? 0 : steady.now() - x.until);
     },
     // The app's window comes to the front if another program had it.
     front() {
       const active = timeline[timeline.length - 1];
       if (!active || active.pid !== 2) return Promise.resolve('already');
-      timeline.push({ at: Date.now(), pid: process.pid, proc: 'driverduel', label: 'DriverDuel' });
+      timeline.push({ at: steady.now(), pid: process.pid, proc: 'driverduel', label: 'DriverDuel' });
       return Promise.resolve('True');
     },
     gpuSnapshot() {

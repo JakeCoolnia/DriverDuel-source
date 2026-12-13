@@ -293,3 +293,33 @@ test('the installer registers driverduel:// for the installed copy, and the unin
   assert.match(nsh, /!macro customInstall[\s\S]*WriteRegStr HKCU "Software\\Classes\\driverduel" "URL Protocol" ""[\s\S]*shell\\open\\command" "" '"\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}" "%1"'[\s\S]*!macroend/);
   assert.match(nsh, /!macro customUnInstall[\s\S]*DeleteRegKey HKCU "Software\\Classes\\driverduel"[\s\S]*!macroend/);
 });
+
+// Windows' time sync moved the PC's clock back 5 s mid stress leg (2026-12-14 soak).
+test('the test clock ignores jumps in the PC clock until a new test lines it up again', () => {
+  const steady = require('../main/clock.cjs');
+  const real = Date.now;
+  try {
+    steady.resync();
+    const a = steady.now();
+    assert.ok(Math.abs(a - real()) < 50, 'starts on the PC clock');
+    Date.now = () => real() - 5000; // clock set back 5 s
+    const b = steady.now();
+    assert.ok(b >= a && b - a < 50, `kept counting: ${b - a} ms`);
+    Date.now = () => real() + 3600000; // an hour forward
+    assert.ok(steady.now() - a < 50, 'no hour-long jump');
+    steady.resync(); // the next test starts
+    assert.ok(Math.abs(steady.now() - Date.now()) < 50, 'lined up again');
+  } finally {
+    Date.now = real;
+    steady.resync();
+  }
+});
+
+test('every duration in the test code uses the steady clock (log and progress times stay on the PC clock)', () => {
+  for (const f of ['runner.cjs', 'telemetry.cjs', 'foreground.cjs']) {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'main', f), 'utf8');
+    const wall = src.split('\n').filter((l) => l.includes('Date.now()'));
+    if (f === 'runner.cjs') assert.deepEqual(wall.map((l) => l.trim()), ['const at = Date.now();', 'const at = Date.now();']);
+    else assert.deepEqual(wall, [], f);
+  }
+});

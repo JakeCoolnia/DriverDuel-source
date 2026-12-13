@@ -384,6 +384,29 @@ const SCENARIOS = {
       assert.match(last, /^Test stopped by you · \d+ s$/, last);
     },
   },
+  // Windows' time sync moved the PC's clock back 5 s at 3 am during a 2 h 40 min
+  // stress leg (2026-12-14 soak): measured by the clock, the leg was 5 s short
+  // and failed as "closed early". Durations now come from a timer that never jumps.
+  'clock-back': {
+    scenario: 'normal',
+    args: ['--stability', '30', '--fake-clock-jump', '-20@15'],
+    check({ db, out }) {
+      assert.equal(db.sessions[0].status, 'done', db.sessions[0].note);
+      assert.ok(db.legs.length >= 1 && db.legs.every((l) => l.result === 'pass'), db.legs.map((l) => `${l.result} ${l.ran_s} ${l.note}`).join(' / '));
+      assert.ok(db.legs.every((l) => l.ran_s >= 29 && l.ran_s < 40), db.legs.map((l) => l.ran_s).join(' / '));
+      assert.ok(!out.some((o) => o.type === 'log' && /Closed after|Hang/.test(o.message)), 'no early close or hang');
+    },
+  },
+  // A jump forward mid-run must not look like a hang (no new frames for 40 s).
+  'clock-forward': {
+    scenario: 'normal',
+    args: ['--bench', 'furmark-gl', '--warmup', '0', '--duration', '20', '--runs', '1', '--fake-clock-jump', '40@12'],
+    check({ db, out }) {
+      assert.equal(db.sessions[0].status, 'done', db.sessions[0].note);
+      assert.ok(db.runs.length === 1 && db.runs[0].valid === 1, db.runs.map((r) => r.error).join(' / '));
+      assert.ok(!out.some((o) => o.type === 'log' && /Hang|recording dropped out/.test(o.message)), out.filter((o) => o.type === 'log' && /Hang|dropped/.test(o.message)).map((o) => o.message).join(' / '));
+    },
+  },
   restart: {
     scenario: 'normal',
     args: ['--stability', '60'],

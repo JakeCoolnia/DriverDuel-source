@@ -76,6 +76,16 @@ function keepAwakeDuringTests(runner) {
   // Test hook: --fake-sleep-after <s> acts as if the PC slept that long into a test.
   const fake = Number(argValue('--fake-sleep-after'));
   if (fake > 0) runner.once('progress', () => setTimeout(() => runner.noteSleep(), fake * 1000));
+  // Test hook: --fake-clock-jump <s>@<after s> moves the PC's clock by <s> seconds
+  // that long into a test, as Windows' time sync does (main/clock.cjs).
+  const jump = /^([+-]?\d+(?:\.\d+)?)@(\d+(?:\.\d+)?)$/.exec(argValue('--fake-clock-jump') || '');
+  if (jump) {
+    runner.once('progress', () => setTimeout(() => {
+      const real = Date.now;
+      const by = Number(jump[1]) * 1000;
+      Date.now = () => real() + by;
+    }, Number(jump[2]) * 1000));
+  }
 }
 
 // --- Command-line mode (used for testing; output goes to a file because a

@@ -15,6 +15,7 @@ const presentmon = require('./presentmon.cjs');
 const foreground = require('./foreground.cjs');
 const { startSampler } = require('./telemetry.cjs');
 const { killTree, powershell, processLassoRunning } = require('./proc.cjs');
+const steady = require('./clock.cjs');
 const { stabilityEvents } = require('./eventlog.cjs');
 const { legResult, worstSecond, PRESETS, KIND_LABELS, HANG_SECONDS, HITCH_MS } = require('../shared/stability.cjs');
 
@@ -330,6 +331,7 @@ class Runner extends EventEmitter {
     // can't begin a test alongside this one (Stop during setup still counts).
     this.active = true;
     this.cancelled = false;
+    steady.resync();
     let driver;
     try {
       driver = await detectDriver();
@@ -366,7 +368,7 @@ class Runner extends EventEmitter {
     let status = 'done';
     let note = null;
     this.countedOk = 0;
-    const testStartedAt = Date.now();
+    const testStartedAt = steady.now();
     let stressResult = null;
     try {
       for (const [i, bench] of benches.entries()) {
@@ -401,7 +403,7 @@ class Runner extends EventEmitter {
       this.log(note);
     } finally {
       if (status !== 'invalid') this.db.endSession(sessionId, status, note);
-      const summary = endLine({ status, ranS: (Date.now() - testStartedAt) / 1000, counted: benches.length ? this.countedOk : null, stress: stressResult });
+      const summary = endLine({ status, ranS: (steady.now() - testStartedAt) / 1000, counted: benches.length ? this.countedOk : null, stress: stressResult });
       this.log(summary);
       this.logSession = null;
       this.monitor.stop();
@@ -417,7 +419,7 @@ class Runner extends EventEmitter {
   // sleep can still be forced: the power button, closing a laptop lid). A run
   // or stress leg it interrupted doesn't count: its frames stopped for a
   // reason that isn't the driver's.
-  noteSleep(at = Date.now()) {
+  noteSleep(at = steady.now()) {
     if (!this.active) return;
     this.sleeps.push(at);
     this.log('The PC went to sleep during the test. The run it interrupted won’t count.');
@@ -433,7 +435,7 @@ class Runner extends EventEmitter {
   // A full-screen benchmark rests longer (bench.relaunchS): its last close
   // switched the monitor's mode, and opening full screen again too soon fails.
   async cooldown(s, bench = null) {
-    const rested = this.lastClosedAt ? Date.now() - this.lastClosedAt : 0;
+    const rested = this.lastClosedAt ? steady.now() - this.lastClosedAt : 0;
     const left = Math.max(s.cooldownS, (bench && bench.relaunchS) || 0) * 1000 - rested;
     if (left > 0) await this.rest(left);
   }
@@ -447,7 +449,7 @@ class Runner extends EventEmitter {
   }
 
   async waitAlone(name) {
-    const t0 = Date.now();
+    const t0 = steady.now();
     let told = false;
     for (;;) {
       this.checkCancelled();
@@ -456,7 +458,7 @@ class Runner extends EventEmitter {
       const tl = this.monitor.timeline;
       const active = tl.length ? tl[tl.length - 1] : null;
       if (active && active.pid === process.pid) break;
-      if (Date.now() - t0 >= QUIET_MAX_S * 1000) {
+      if (steady.now() - t0 >= QUIET_MAX_S * 1000) {
         this.log(`${name}: the PC is still being used after ${Math.round(QUIET_MAX_S / 60)} minutes, so it's starting anyway.`);
         return;
       }
@@ -576,7 +578,7 @@ class Runner extends EventEmitter {
     }
 
     const label = base.isWarmup ? 'warm-up' : `run ${base.runIndex}`;
-    const startedAt = Date.now();
+    const startedAt = steady.now();
     // Filled in by driveProgram: frames, and when the measured part starts and ends.
     const ctx = { frames: new FrameLog(), clock: frameClock(), start: null, end: null, lastFrameAt: null };
     this.progress({ phase: 'run', benchName: base.benchName, runIndex: base.runIndex, isWarmup: base.isWarmup, kind: bench.kind, durationS: bench.kind === 'automatic' ? durationS : null });
@@ -661,13 +663,13 @@ class Runner extends EventEmitter {
 
     // Anything the driver or Windows logged during the run.
     let events = [];
-    const eventsFrom = Date.now();
+    const eventsFrom = steady.now();
     try {
-      events = await this.events(startedAt, Date.now() + 2000, [out.exeName]);
+      events = await this.events(startedAt, steady.now() + 2000, [out.exeName]);
     } catch (err) {
       this.log(`Couldn't read the Event Log: ${err.message}`);
     }
-    if (out.timing) Object.assign(out.timing, { eventLogS: (Date.now() - eventsFrom) / 1000, eventWaitS: 2 });
+    if (out.timing) Object.assign(out.timing, { eventLogS: (steady.now() - eventsFrom) / 1000, eventWaitS: 2 });
     if (out.hang) events.push(out.hang);
     const failEvent = events.find((e) => e.severity === 'fail');
     if (failEvent && !error) error = `${KIND_LABELS[failEvent.kind]} during this run. It doesn't count, and the driver is marked as failing stability.`;
@@ -704,7 +706,7 @@ class Runner extends EventEmitter {
 
   // Live FPS, once a second, for the Run test page.
   liveTick(bench, base, ctx, startedAt) {
-    const t = Date.now();
+    const t = steady.now();
     const recording = !!(ctx.start && t >= ctx.start && !ctx.end);
     const stats = ctx.start && t >= ctx.start ? ctx.frames.liveStats(ctx.start, ctx.end || t) : null;
     this.progress({
@@ -722,7 +724,7 @@ class Runner extends EventEmitter {
     // can be counted from the detected start.
     const runS = durationS + (bench.headroomS || 0);
     const args = bench.buildArgs({ width: s.width, height: s.height, durationS: runS, opts: s.opts, engineConfig: this.engineConfigFor(bench, toolPath) });
-    const spawnedAt = Date.now();
+    const spawnedAt = steady.now();
     const child = spawn(toolPath, args, { cwd: path.dirname(toolPath), windowsHide: false });
     this.children.add(child);
     let stdout = '';
@@ -731,8 +733,8 @@ class Runner extends EventEmitter {
     child.stdout.on('data', (d) => {
       stdout += d;
       if (bench.kind !== 'self-timed') { stdout = ''; return; }
-      if (!markStart && bench.startMarker.test(stdout)) markStart = Date.now();
-      if (markStart && !markEnd && bench.endMarker.test(stdout)) markEnd = Date.now();
+      if (!markStart && bench.startMarker.test(stdout)) markStart = steady.now();
+      if (markStart && !markEnd && bench.endMarker.test(stdout)) markEnd = steady.now();
     });
     child.stderr.on('data', () => {});
 
@@ -740,14 +742,14 @@ class Runner extends EventEmitter {
     let exitedAt = null;
     const exited = new Promise((resolve) => {
       const timer = setTimeout(() => { killTree(child.pid); resolve({ code: null, timedOut: true }); }, limitS * 1000);
-      child.on('error', (err) => { clearTimeout(timer); exitedAt = Date.now(); resolve({ code: -1, error: err }); });
-      child.on('exit', (code) => { clearTimeout(timer); exitedAt = Date.now(); resolve({ code }); });
+      child.on('error', (err) => { clearTimeout(timer); exitedAt = steady.now(); resolve({ code: -1, error: err }); });
+      child.on('exit', (code) => { clearTimeout(timer); exitedAt = steady.now(); resolve({ code }); });
     });
     const rec = this.startStream({
       pid: child.pid, session: 'DriverDuelRun',
       // Frames go in at the time they were shown, not when PresentMon handed
       // them over (it does that in batches); lastFrameAt is when one last came.
-      onFrame: (ft, sc, how, shownMs, newestMs) => { const now = Date.now(); ctx.frames.push(ctx.clock(shownMs, now, newestMs), ft, sc, how); ctx.lastFrameAt = now; },
+      onFrame: (ft, sc, how, shownMs, newestMs) => { const now = steady.now(); ctx.frames.push(ctx.clock(shownMs, now, newestMs), ft, sc, how); ctx.lastFrameAt = now; },
     });
     this.monitor.focus(exeName, (r) => this.logFocus(bench.name, r));
     // Other programs' GPU time: counted from the first frame (after loading)
@@ -763,7 +765,7 @@ class Runner extends EventEmitter {
     const noDrawS = (s.noDrawS || NO_DRAW_S) + (bench.loadS || 0);
     const stall = { restartedAt: null, droppedS: 0 };
     const watch = setInterval(() => {
-      const t = Date.now();
+      const t = steady.now();
       if (!gpuBefore && ctx.frames.count && t - ctx.frames.t[0] >= (bench.loadS || 0) * 1000) gpuBefore = this.monitor.gpuSnapshot(false);
       // Before the first frame, its log every 2 s: a failed start shows there in seconds.
       if (!ctx.frames.count && !exitedAt && !noDraw && bench.startFail && t - logCheckedAt >= 2000) {
@@ -807,14 +809,14 @@ class Runner extends EventEmitter {
     }, 500);
 
     const exit = await exited;
-    this.lastClosedAt = exitedAt || Date.now();
+    this.lastClosedAt = exitedAt || steady.now();
     clearInterval(watch);
     const gpuAfter = gpuBefore ? this.monitor.gpuSnapshot(true) : null;
     const pmDone = await rec.stop(PM_GRACE_MS);
     // Where the time between runs goes (the run log shows it).
     const timing = {
       firstFrameS: ctx.frames.count ? (ctx.frames.t[0] - spawnedAt) / 1000 : null,
-      recordingStopS: (Date.now() - this.lastClosedAt) / 1000,
+      recordingStopS: (steady.now() - this.lastClosedAt) / 1000,
     };
     this.children.delete(child);
 
@@ -841,7 +843,7 @@ class Runner extends EventEmitter {
       ctx.detect = detectStart(ctx.frames, signalAt, { maxWaitS: bench.startWaitS });
       ctx.start = ctx.detect.startAt;
       ctx.plannedEnd = ctx.start + durationS * 1000;
-      ctx.end = Math.min(ctx.plannedEnd, (exitedAt || Date.now()) - 1000);
+      ctx.end = Math.min(ctx.plannedEnd, (exitedAt || steady.now()) - 1000);
       const shortS = (ctx.plannedEnd - ctx.end) / 1000;
       if (shortS >= 1) this.log(`${bench.name}: the counted part ended ${shortS.toFixed(0)} s short of the set length, because it took long to steady.`);
     }
@@ -970,7 +972,7 @@ class Runner extends EventEmitter {
 
   // Wait a moment so Windows finishes writing events, then read them.
   async events(fromMs, toMs, exeNames) {
-    const wait = toMs - Date.now();
+    const wait = toMs - steady.now();
     if (wait > 0) await sleep(wait);
     return this.readEvents(fromMs - 1000, toMs, exeNames, await this.gpuPath);
   }
@@ -1015,7 +1017,7 @@ class Runner extends EventEmitter {
     }
     const name = plan.label;
     const toolPath = this.tools[bench.tool].path;
-    const startedAt = Date.now();
+    const startedAt = steady.now();
     const legId = this.db.startStabilityLeg({
       sessionId, driverVersion: driver.version, benchKey: plan.key, benchName: name,
       preset: s.stabilityPreset || 'custom', plannedS: legS, startedAt,
@@ -1061,8 +1063,8 @@ class Runner extends EventEmitter {
     const plannedStop = bench.stressArgs ? setTimeout(() => killTree(child.pid), legS * 1000) : null;
     const exited = new Promise((resolve) => {
       const timer = setTimeout(() => { killTree(child.pid); resolve({ code: null, timedOut: true }); }, (legS + 60) * 1000);
-      child.on('error', (err) => { clearTimeout(timer); exitedAt = Date.now(); resolve({ code: -1, error: err }); });
-      child.on('exit', (code) => { clearTimeout(timer); exitedAt = Date.now(); resolve({ code }); });
+      child.on('error', (err) => { clearTimeout(timer); exitedAt = steady.now(); resolve({ code: -1, error: err }); });
+      child.on('exit', (code) => { clearTimeout(timer); exitedAt = steady.now(); resolve({ code }); });
     });
 
     const sampler = startSampler();
@@ -1070,7 +1072,7 @@ class Runner extends EventEmitter {
     const rec = this.startStream({
       pid: child.pid,
       onFrame: (ft, _sc, how) => {
-        const t = Date.now();
+        const t = steady.now();
         lastFrameAt = t;
         if (firstFrameAt === null) firstFrameAt = t;
         if (how) hows.set(how, (hows.get(how) || 0) + 1);
@@ -1099,7 +1101,7 @@ class Runner extends EventEmitter {
     }
 
     const watchdog = setInterval(() => {
-      const t = Date.now();
+      const t = steady.now();
       const elapsed = (t - startedAt) / 1000;
       if (exitedAt || this.cancelled) return;
       if (lastFrameAt === null && elapsed > 45) {
@@ -1132,19 +1134,19 @@ class Runner extends EventEmitter {
     const gpuAfter = gpuBefore ? this.monitor.gpuSnapshot(true) : null;
     if (plannedStop) clearTimeout(plannedStop);
     const telemetry = sampler.stop();
-    this.lastClosedAt = exitedAt || Date.now();
+    this.lastClosedAt = exitedAt || steady.now();
     const pmDone = (await rec.stop(PM_GRACE_MS)) || { code: null };
-    const legTiming = { firstFrameS: firstFrameAt ? (firstFrameAt - startedAt) / 1000 : null, recordingStopS: (Date.now() - this.lastClosedAt) / 1000 };
+    const legTiming = { firstFrameS: firstFrameAt ? (firstFrameAt - startedAt) / 1000 : null, recordingStopS: (steady.now() - this.lastClosedAt) / 1000 };
     this.children.delete(child);
     const how = presentmon.describePresent(presentmon.summarizePresent(hows));
     if (how) this.log(`Stress ${index}/${count}: frames reached the screen as ${how}`);
     const otherGpu = this.otherGpuUse(await gpuBefore, await gpuAfter, path.basename(toolPath), 'leg');
     if (otherGpu) this.log(`⚠ Stress ${index}/${count}: ${otherGpu}`);
-    const away = foreground.describeAway(foreground.awayTime(this.monitor.timeline, path.basename(toolPath), startedAt + Math.max(s.settleS, bench.loadS || 0) * 1000, exitedAt || Date.now()));
+    const away = foreground.describeAway(foreground.awayTime(this.monitor.timeline, path.basename(toolPath), startedAt + Math.max(s.settleS, bench.loadS || 0) * 1000, exitedAt || steady.now()));
     if (away) this.log(`⚠ Stress ${index}/${count}: ${away.replace('of this run', 'of this leg')}`);
     if (stall.droppedS) this.log(`Frame recording dropped out for about ${Math.round(stall.droppedS)} s during this leg (the program kept running).`);
 
-    const endedAt = exitedAt || Date.now();
+    const endedAt = exitedAt || steady.now();
     const ranS = (endedAt - startedAt) / 1000;
     const cancelled = this.cancelled;
     if (!cancelled && !hang && !setupError) {
@@ -1157,13 +1159,13 @@ class Runner extends EventEmitter {
     }
 
     let logged = [];
-    const eventsFrom = Date.now();
+    const eventsFrom = steady.now();
     try {
       logged = await this.events(startedAt, endedAt + 3000, [path.basename(toolPath)]);
     } catch (err) {
       this.log(`Couldn't read the Event Log: ${err.message}`);
     }
-    Object.assign(legTiming, { eventLogS: (Date.now() - eventsFrom) / 1000, eventWaitS: 3 });
+    Object.assign(legTiming, { eventLogS: (steady.now() - eventsFrom) / 1000, eventWaitS: 3 });
     let events = [...local, ...logged].sort((a, b) => a.at - b.at);
     // Asleep, frames stop and the leg ends early: not the driver's doing.
     if (this.sleptSince(startedAt)) {

@@ -2,6 +2,7 @@
 
 const { spawn } = require('node:child_process');
 const { lowerPriority } = require('./proc.cjs');
+const steady = require('./clock.cjs');
 
 // NVML clock event (throttle) reasons. GPU idle is ignored.
 const REASONS = {
@@ -44,7 +45,7 @@ function startSampler() {
     for (const line of lines) {
       const [clock, temp, power, util, reasons] = line.split(',');
       if (clock === undefined) continue;
-      samples.push({ at: Date.now(), clock: num(clock), temp: num(temp), power: num(power), util: num(util), reasons: parseInt(String(reasons).trim(), 16) || 0 });
+      samples.push({ at: steady.now(), clock: num(clock), temp: num(temp), power: num(power), util: num(util), reasons: parseInt(String(reasons).trim(), 16) || 0 });
     }
   });
 

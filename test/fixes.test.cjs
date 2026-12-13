@@ -508,3 +508,31 @@ test('desktop shortcut runs the installed exe, or Electron with the app folder w
   assert.deepEqual(launchTarget({ execPath: 'C:/dev/electron.exe', isPackaged: false, appPath: 'C:/dev/app' }),
     { target: 'C:/dev/electron.exe', args: '"C:/dev/app"', workDir: 'C:/dev/app' });
 });
+
+test('before a full-screen benchmark: the app’s own window comes to the front (Heaven failed with Claude active, 2026-12-13)', async () => {
+  const { Runner } = require('../main/runner.cjs');
+  const heaven = { name: 'Unigine Heaven 4.0', fullScreen: true };
+  const furmark = { name: 'FurMark 2 (OpenGL)' };
+  const run = async (answer, label = 'Claude') => {
+    const r = new Runner({ db: null, tools: {} });
+    const logs = [];
+    const asked = [];
+    r.log = (m) => logs.push(m);
+    r.monitor = { timeline: [{ at: 1, pid: 2, proc: 'claude', label }], idleMs: async () => 60000, front: async (pid) => { asked.push(pid); return answer; } };
+    await r.leftAlone(heaven, 'Heaven');
+    await r.leftAlone(furmark, 'FurMark');
+    return { logs, asked };
+  };
+  let x = await run('True');
+  assert.deepEqual(x.asked, [process.pid], 'only for the full-screen benchmark, with the app’s own process');
+  assert.deepEqual(x.logs, ['Brought DriverDuel to the front, so Unigine Heaven 4.0 can open full screen.']);
+  x = await run('False');
+  assert.deepEqual(x.logs, ['⚠ Couldn’t bring DriverDuel to the front (Claude stayed active), so Unigine Heaven 4.0 may not be able to open full screen.'.replace('’', "'")]);
+  for (const quiet of ['already', 'none', null]) assert.deepEqual((await run(quiet)).logs, [], `${quiet}: nothing to say`);
+  // The test hook: brings the app forward only if another program was active.
+  const m = fgw.fakeMonitor([{ inUse: 1, label: 'Claude', forS: 1 }]);
+  assert.equal(await m.front(), 'already');
+  await m.idleMs();
+  assert.equal(await m.front(), 'True');
+  assert.equal(m.timeline[m.timeline.length - 1].label, 'DriverDuel');
+});

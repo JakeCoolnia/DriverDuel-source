@@ -424,9 +424,15 @@ class Runner extends EventEmitter {
     if (left > 0) await this.rest(left);
   }
 
-  // Before a full-screen benchmark opens: wait until the PC is left alone.
+  // Before a full-screen benchmark opens: wait until the PC is left alone,
+  // then bring the app's own window to the front (takeScreen).
   async leftAlone(bench, name) {
     if (!bench.fullScreen || !this.monitor || !this.monitor.idleMs) return;
+    await this.waitAlone(name);
+    await this.takeScreen(bench);
+  }
+
+  async waitAlone(name) {
     const t0 = Date.now();
     let told = false;
     for (;;) {
@@ -447,6 +453,23 @@ class Runner extends EventEmitter {
       await this.rest(Math.max(500, QUIET_S * 1000 - idle));
     }
     if (told) this.log(`${name}: the PC was left alone, starting.`);
+  }
+
+  // Windows only lets a program that is starting take the screen from the
+  // program that started it, or while its starter has the active window. So
+  // if another window (Claude, a browser) is active, the app's own window comes
+  // to the front first, and the benchmark it opens next can go full screen.
+  // Found on 2026-12-13: Heaven failed twice with Claude active, even though
+  // nobody was using the PC. (On the command line there's no window to bring.)
+  async takeScreen(bench) {
+    if (!this.monitor.front) return;
+    const r = await this.monitor.front(process.pid);
+    if (r === 'True') this.log(`Brought DriverDuel to the front, so ${bench.name} can open full screen.`);
+    else if (r === 'False') {
+      const tl = this.monitor.timeline || [];
+      const now = tl.length ? tl[tl.length - 1].label : '';
+      this.log(`⚠ Couldn't bring DriverDuel to the front${now ? ` (${now} stayed active)` : ''}, so ${bench.name} may not be able to open full screen.`);
+    }
   }
 
   // A pause that Stop cuts short (the rests above, the pause before a retry).

@@ -267,7 +267,8 @@ const SCENARIOS = {
   'in-use': {
     // Someone is using another program when Heaven is due to start (as on
     // 2026-12-09, typing in another app): it waits until the PC is left
-    // alone, says so, then runs and counts.
+    // alone, says so, brings its own window to the front (so Heaven may take
+    // the screen from it), then runs and counts.
     args: ['--bench', 'heaven', '--warmup', '0', '--runs', '1'],
     foreground: [{ inUse: 1, label: 'Claude', forS: 4 }],
     check({ db, out }) {
@@ -276,6 +277,8 @@ const SCENARIOS = {
       const goAt = logs.findIndex((m) => /Heaven 4\.0 · 2560×1440: the PC was left alone, starting/.test(m));
       assert.ok(waitAt >= 0, 'says it waits, and for whom');
       assert.ok(goAt > waitAt, 'then starts');
+      const frontAt = logs.findIndex((m) => /^Brought DriverDuel to the front, so Unigine Heaven 4\.0 can open full screen\.$/.test(m));
+      assert.ok(frontAt > goAt, 'then brings its own window to the front before Heaven opens');
       const when = (m) => new Date(out.find((o) => o.message === m).at).getTime();
       const waited = (when(logs[goAt]) - when(logs[waitAt])) / 1000;
       assert.ok(waited >= 12 && waited < 20, `waited ${waited} s (4 s in use + 10 s left alone)`);

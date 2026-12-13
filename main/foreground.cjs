@@ -40,6 +40,8 @@ public static class GdtMonitor {
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
   delegate bool EnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
   [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
@@ -76,6 +78,34 @@ public static class GdtMonitor {
       return true;
     }, IntPtr.Zero);
     return best;
+  }
+
+  // The app's own window, minimized or not (the biggest one if several).
+  static IntPtr OwnWindow(uint pid) {
+    IntPtr best = IntPtr.Zero;
+    long bestArea = -1;
+    EnumWindows(delegate (IntPtr h, IntPtr l) {
+      if (!IsWindowVisible(h) || GetWindow(h, 4) != IntPtr.Zero) return true;
+      uint p;
+      GetWindowThreadProcessId(h, out p);
+      if (p != pid) return true;
+      RECT r;
+      GetWindowRect(h, out r);
+      long area = IsIconic(h) ? 0 : (long)(r.R - r.L) * (r.B - r.T);
+      if (area > bestArea) { bestArea = area; best = h; }
+      return true;
+    }, IntPtr.Zero);
+    return best;
+  }
+
+  // Before a full-screen benchmark opens: the app's window to the front, so the
+  // benchmark it starts next may take the screen from it.
+  static string Front(uint pid) {
+    IntPtr h = OwnWindow(pid);
+    if (h == IntPtr.Zero) return "none";
+    if (GetForegroundWindow() == h) return "already";
+    if (IsIconic(h)) ShowWindow(h, 9);
+    return Focus(h) ? "True" : "False";
   }
 
   static bool Focus(IntPtr h) {
@@ -177,6 +207,8 @@ public static class GdtMonitor {
         if (a[0] == "focus" && a.Length > 1) target = a[1];
         if (a[0] == "gpu" && a.Length > 2) GpuSnapshot(a[1], a[2] == "1");
         if (a[0] == "idle" && a.Length > 1) Say("idle\t" + a[1] + "\t" + IdleMs());
+        uint fpid;
+        if (a[0] == "front" && a.Length > 2 && uint.TryParse(a[2], out fpid)) Say("front\t" + a[1] + "\t" + Front(fpid));
       }
       uint fp = ForegroundPid();
       if (fp != last) { last = fp; Say("fg\t" + fp + "\t" + Describe(fp)); }
@@ -208,6 +240,7 @@ const exeBase = (exeName) => path.basename(String(exeName || ''), '.exe').replac
  *   timeline         [{ at, pid, proc, label }], one entry per change of active window
  *   focus(exe, cb)   bring that program's biggest window to the front once, when
  *                    it opens; cb('already' | 'True' | 'False')
+ *   front(pid)       Promise: bring the app's own window to the front ('already' | 'True' | 'False' | 'none')
  *   gpuSnapshot(describe)  Promise of { at, procs: Map pid → { proc, label, eng: { type: 100ns } } },
  *                    or null if Windows doesn't count GPU time
  *   stop()
@@ -222,6 +255,7 @@ function startMonitor() {
   const focusWaiters = new Map();
   const snaps = new Map();
   const idles = new Map();
+  const fronts = new Map();
   let n = 0;
   let buf = '';
   let gone = false;
@@ -260,6 +294,10 @@ function startMonitor() {
         const r = idles.get(f[1]);
         idles.delete(f[1]);
         if (r) r(Number(f[2]) >= 0 ? Number(f[2]) : null);
+      } else if (f[0] === 'front') {
+        const r = fronts.get(f[1]);
+        fronts.delete(f[1]);
+        if (r) r(f[2] || null);
       }
     }
   });
@@ -271,6 +309,8 @@ function startMonitor() {
     for (const tag of snaps.keys()) finishSnap(tag, null);
     for (const r of idles.values()) r(null);
     idles.clear();
+    for (const r of fronts.values()) r(null);
+    fronts.clear();
   });
   const send = (line) => { if (!gone) child.stdin.write(`${line}\n`); };
   return {
@@ -288,6 +328,17 @@ function startMonitor() {
         const timer = setTimeout(() => { idles.delete(tag); resolve(null); }, 5000);
         idles.set(tag, (v) => { clearTimeout(timer); resolve(v); });
         send(`idle\t${tag}`);
+      });
+    },
+    // Bring this process's own window to the front: 'already' | 'True' | 'False' |
+    // 'none' (it has no window, as on the command line) | null (unknown).
+    front(pid = process.pid) {
+      if (gone) return Promise.resolve(null);
+      const tag = `f${++n}`;
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => { fronts.delete(tag); resolve(null); }, 5000);
+        fronts.set(tag, (v) => { clearTimeout(timer); resolve(v); });
+        send(`front\t${tag}\t${pid}`);
       });
     },
     gpuSnapshot(describe = false) {
@@ -431,6 +482,13 @@ function fakeMonitor(schedule = []) {
         timeline.push({ at: Date.now(), pid: 2, proc: 'fakeother', label: x.label });
       }
       return Promise.resolve(Date.now() < x.until ? 0 : Date.now() - x.until);
+    },
+    // The app's window comes to the front if another program had it.
+    front() {
+      const active = timeline[timeline.length - 1];
+      if (!active || active.pid !== 2) return Promise.resolve('already');
+      timeline.push({ at: Date.now(), pid: process.pid, proc: 'driverduel', label: 'DriverDuel' });
+      return Promise.resolve('True');
     },
     gpuSnapshot() {
       snaps++;

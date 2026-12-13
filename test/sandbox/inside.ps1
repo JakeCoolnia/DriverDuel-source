@@ -85,6 +85,13 @@ $exited = $p.WaitForExit(15000)
 $open = $false; try { $open = [bool](Invoke-WebRequest 'http://127.0.0.1:9555/json/version' -UseBasicParsing -TimeoutSec 3) } catch { }
 Check 'Security: refuses to start with remote debugging' ($exited -and -not $open) "exited $exited, debug port open $open"
 StopApp
+# A notification click with DriverDuel closed: the link opens it (on Run test, see link-cold-start).
+Start-Process 'driverduel://test'
+$t = Get-Date; $lw = $null
+while (((Get-Date) - $t).TotalSeconds -lt 45 -and -not $lw) { $lw = Get-Process DriverDuel -ErrorAction SilentlyContinue | Where-Object MainWindowTitle; Start-Sleep 1 }
+Start-Sleep 6; Shot 'link-cold-start'
+Check 'Notification link: opens DriverDuel when it is closed' ($null -ne $lw) ''
+StopApp
 
 # 2. Clean uninstall (your results are kept on purpose, like most Windows apps).
 $un = Get-ChildItem $dir -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -120,6 +127,15 @@ Check 'Upgrade: test logs can be saved (table added)' ($s -and $s.logTable) ''
 Check "Upgrade: What's new shows this version's notes" ($s -and $s.whatsNewCard -like "*$($cfg.new)*") "$($s.whatsNewCard)"
 $w = StartApp; Start-Sleep 6; Shot 'after-upgrade'
 Check 'Upgrade: the new version starts' ($null -ne $w) ''
+# What a notification click does: open driverduel://test with the app open (on the leaderboard).
+# Windows starts the installed copy, which hands the link to the open window (now on Run test,
+# see the link-handoff screenshot) and closes.
+$before = @(Get-Process DriverDuel -ErrorAction SilentlyContinue).Count
+$main = ($w | Select-Object -First 1).Id
+Start-Process 'driverduel://test'
+Start-Sleep 12; Shot 'link-handoff'
+$wins = @(Get-Process DriverDuel -ErrorAction SilentlyContinue | Where-Object MainWindowTitle)
+Check 'Notification link: the open window takes it, and the extra copy closes' ($wins.Count -eq 1 -and $wins[0].Id -eq $main -and @(Get-Process DriverDuel -ErrorAction SilentlyContinue).Count -le $before) "windows $($wins.Count), processes $before -> $(@(Get-Process DriverDuel -ErrorAction SilentlyContinue).Count)"
 StopApp
 
 # 4. Install on close (only with -UpdateDir): the installed app finds a newer version on a

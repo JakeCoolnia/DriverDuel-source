@@ -3,3 +3,4 @@
 - What's new: after an update, a card at the top of the leaderboard says what changed (this one). Settings → Updates shows it again.
 - A Windows notification when a test finishes, stops or fails, with the result or the reason. Click it to see the log (Windows asks for admin rights first, as when DriverDuel starts). To turn it off: Settings → Notifications.
 - Fixed: the log said a benchmark "took longer than usual" on every FurMark run with a video memory load, which always takes longer to start. Each run now compares with how long that benchmark usually takes on your PC.
+- Fixed: when Windows corrected the PC's clock during a test (its automatic time sync), a stress test could fail as "closed early" and a run could be stopped as a hang. Test times are now measured with a timer that ignores clock changes.

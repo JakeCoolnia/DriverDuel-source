@@ -2,13 +2,14 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { app, BrowserWindow, ipcMain, dialog, screen, shell, powerMonitor, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, screen, shell, powerMonitor, powerSaveBlocker, clipboard, Notification } = require('electron');
 const { Service } = require('./service.cjs');
 const { powershell, psQuote } = require('./proc.cjs');
 const { downloadUrl, setProgramFiles } = require('./tools.cjs');
 const shortcut = require('./shortcut.cjs');
 const { createUpdater } = require('./updater.cjs');
 const { pickDataDir } = require('./datadir.cjs');
+const { endNotice, logText } = require('../shared/notify.cjs');
 let updater = null;
 
 // The installed app refuses to start with Chromium's remote-debugging switches:
@@ -88,6 +89,7 @@ async function runCli() {
   try {
     const svc = makeService();
     keepAwakeDuringTests(svc.runner);
+    if (argValue('--notify-log')) notifyAtEnd(svc);
     svc.recovered = await svc.recoverUnfinished();
     if (svc.recovered.length) write('recovered', { legs: svc.recovered });
     const st = await svc.state();
@@ -218,8 +220,14 @@ function createWindow() {
       const out = { version: app.getVersion(), packaged: app.isPackaged, dataDir: app.getPath('userData'), elevated: !!svc.elevated, pages: {} };
       try {
         out.runs = svc.db.listRuns().length;
+        // Since 1.0.7: each run's method (filled in from start_how for older runs), the test log table, What's new.
+        const q = (sql) => svc.db.db.prepare(sql).get().n;
+        out.methodsSet = q('SELECT COUNT(*) n FROM runs WHERE method IS NOT NULL');
+        out.methodsWrong = q("SELECT COUNT(*) n FROM runs WHERE method IS NOT CASE WHEN start_how = 'steady' THEN 2 ELSE 1 END");
+        out.logTable = q("SELECT COUNT(*) n FROM sqlite_master WHERE type = 'table' AND name = 'session_logs'") === 1;
         out.tools = Object.fromEntries(Object.entries((await svc.state()).tools || {}).map(([k, t]) => [k, !!(t && t.path)]));
         await new Promise((r) => setTimeout(r, 2000));
+        out.whatsNewCard = await win.webContents.executeJavaScript("document.querySelector('#whatsnew h2')?.textContent || null");
         for (const page of ['leaderboard', 'test', 'drivers', 'settings']) {
           out.pages[page] = await win.webContents.executeJavaScript(`(async () => {
             document.querySelector('[data-page="${page}"]').click();
@@ -239,7 +247,34 @@ function createWindow() {
   }
 }
 
+// "Test finished" in Windows' notifications (Settings → Notifications in the
+// app turns it off). Clicking it brings the window back on the Run test page.
+// Test hook: --notify-log <file> writes each one to a file instead (also in
+// command-line mode, which otherwise shows none).
+let lastToast = null; // kept: one Electron no longer holds can lose its click on Windows
+function notifyAtEnd(service) {
+  const file = argValue('--notify-log');
+  service.runner.on('progress', (p) => {
+    if (p.phase !== 'end' || !service.settings().notifyOnFinish) return;
+    const n = endNotice(p);
+    if (file) { fs.appendFileSync(file, `${JSON.stringify(n)}\n`); return; }
+    if (!Notification.isSupported()) return;
+    const toast = new Notification({ title: n.title, body: n.body });
+    toast.on('click', () => {
+      if (!win || win.isDestroyed()) return;
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+      send('app:showPage', 'test');
+    });
+    if (lastToast) lastToast.close();
+    lastToast = toast;
+    toast.show();
+  });
+}
+
 function registerIpc() {
+  notifyAtEnd(svc);
   svc.runner.on('log', (l) => send('run:log', l));
   svc.runner.on('progress', (p) => send('run:progress', p));
   svc.runner.on('run', (r) => send('run:result', r));
@@ -251,6 +286,24 @@ function registerIpc() {
   ipcMain.handle('leaderboard:get', () => svc.leaderboard());
   ipcMain.handle('runs:forDriver', (_e, version) => svc.runsFor(String(version)));
   ipcMain.handle('tests:forDriver', (_e, version) => svc.testsFor(String(version)));
+  ipcMain.handle('tests:log', (_e, id) => svc.testLog(Number(id)));
+  ipcMain.handle('tests:lastLog', () => svc.lastLog());
+  ipcMain.handle('tests:copyLog', (_e, id) => {
+    const t = svc.testLog(Number(id));
+    if (!t) return false;
+    clipboard.writeText(logText(t.lines, t));
+    return true;
+  });
+  ipcMain.handle('tests:saveLog', async (_e, id) => {
+    const t = svc.testLog(Number(id));
+    if (!t) return false;
+    const day = new Date(t.startedAt).toISOString().slice(0, 10);
+    const r = await dialog.showSaveDialog(win, { title: 'Save the test log', defaultPath: `DriverDuel test ${t.driverVersion} ${day}.txt`, filters: [{ name: 'Text', extensions: ['txt'] }] });
+    if (r.canceled || !r.filePath) return false;
+    fs.writeFileSync(r.filePath, logText(t.lines, t));
+    return true;
+  });
+  ipcMain.handle('app:whatsNew', (_e, o) => svc.whatsNew({ seen: !!(o && o.seen), all: !!(o && o.all) }));
   ipcMain.handle('tests:setExcluded', (_e, id, excluded) => (svc.runner.active ? false : svc.setTestExcluded(Number(id), !!excluded)));
   // Not while a test runs: it's adding runs.
   ipcMain.handle('tests:delete', (_e, id) => (svc.runner.active ? false : svc.deleteTest(Number(id))));
@@ -323,6 +376,8 @@ if (isCli) {
   app.on('second-instance', () => {
     if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
   });
+  // Windows shows notifications under this name (the installer's app id).
+  app.setAppUserModelId('com.gpudrivertester.app');
   app.whenReady().then(async () => {
     svc = makeService();
     keepAwakeDuringTests(svc.runner);

@@ -20,6 +20,7 @@ function readDb(dir) {
     runs: q('SELECT id, bench_key, run_index, is_warmup, valid, error, warning, tool_result, avg_fps, p1_low, frames, util_avg, gpu_clock_avg, capped, present_mode, runtime, start_signal_s, start_wait_s, start_how, length(frame_times) AS ft FROM runs ORDER BY id'),
     legs: q('SELECT * FROM stability_legs ORDER BY id'),
     events: q('SELECT * FROM stability_events ORDER BY id'),
+    logs: q('SELECT session_id, message FROM session_logs ORDER BY rowid'),
   };
   db.close();
   return out;
@@ -412,6 +413,7 @@ async function runScenario(name, bin) {
   // Always: the real watcher would read (and move) the focus on this PC.
   writeFileSync(path.join(dir, 'foreground.json'), JSON.stringify(sc.foreground || []));
   args.push('--fake-foreground', path.join(dir, 'foreground.json'));
+  args.push('--notify-log', path.join(dir, 'notify.jsonl'));
   const env = fakeEnv(bin, dir, sc.scenario || name);
   const t0 = Date.now();
   const run = cli(dir, args, env);
@@ -435,7 +437,19 @@ async function runScenario(name, bin) {
   try {
     const errs = [...out, ...out2].filter((o) => o.type === 'error');
     assert.equal(errs.length, 0, errs.map((e) => e.message).join(' / '));
-    sc.check({ db: readDb(dir), out, out2, ms });
+    const db = readDb(dir);
+    sc.check({ db, out, out2, ms });
+    if (!sc.killAfterS && db.sessions.length) {
+      // Every test: its whole log saved with it, and one notification at the end.
+      const shown = out.filter((o) => o.type === 'log').map((o) => o.message);
+      assert.deepEqual(db.logs.map((l) => l.message), shown, 'saved log = the log shown');
+      assert.ok(db.logs.every((l) => l.session_id === db.sessions[0].id), 'saved with its test');
+      const notes = readOut(path.join(dir, 'notify.jsonl'));
+      assert.equal(notes.length, 1, `notifications: ${JSON.stringify(notes)}`);
+      const end = shown[shown.length - 1].split(' · ');
+      assert.equal(notes[0].title, `${end[0]} · ${db.sessions[0].driver_version}`);
+      assert.ok(notes[0].body.endsWith(end.slice(1).join(' · ')), notes[0].body);
+    }
   } catch (e) {
     error = e.message.split('\n')[0];
   }

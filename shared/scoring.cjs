@@ -294,4 +294,4 @@ function rankingSummary(rows, ranking) {
   };
 }
 
-module.exports = { unsureBenches, buildLeaderboard, summarize, firstTestedVersion, normalizeWeights, DEFAULT_WEIGHTS, WEIGHT_KEYS, DISPLAY_METRICS, NOISY_SPREAD_PCT };
+module.exports = { MIN_NOISE_PCT, unsureBenches, buildLeaderboard, summarize, firstTestedVersion, normalizeWeights, DEFAULT_WEIGHTS, WEIGHT_KEYS, DISPLAY_METRICS, NOISY_SPREAD_PCT };

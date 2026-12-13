@@ -27,6 +27,19 @@ const PC_SPECIFIC = /^(run-test|settings|run-test-missing-tools|fullscreen-run-t
 const onCi = !!process.env.CI;
 
 // A fixed resolution: by default it's the monitor's, which differs between PCs.
+// A saved log for 614.09's test (fixed times, so the shots match every time).
+const LOG = ['Testing driver 614.09 on NVIDIA GeForce RTX 5080', 'Warming up: FurMark 2 (OpenGL) · 2560×1440 for 60 s',
+  'FurMark 2 (OpenGL) · 2560×1440 run 1: counted from 0.4 s after its start signal, once frames were steady', 'Run 1 · 36.7 FPS average · 34.3 1% low',
+  'FurMark 2 (OpenGL) · 2560×1440 run 2: counted from 0.5 s after its start signal, once frames were steady', 'Run 2 · 36.6 FPS average · 34.2 1% low',
+  'Left alone, starting Unigine Heaven 4.0 · 2560×1440', 'Brought DriverDuel to the front, so Unigine Heaven 4.0 can open full screen.',
+  'Test finished · 47 min · 12 counted runs · stress test passed'];
+function addLog(dir) {
+  const db = new ResultsDb(path.join(dir, 'results.db'));
+  const s = db.listSessions().find((x) => x.driverVersion === '614.09');
+  LOG.forEach((m, i) => db.addLog(s.id, s.startedAt + i * 61000, m));
+  db.close();
+}
+
 function pinResolution(dir) {
   mkdirSync(dir, { recursive: true });
   const db = new ResultsDb(path.join(dir, 'results.db'));
@@ -42,6 +55,7 @@ export async function visual({ update = UPDATE } = {}) {
   const data = mkdtempSync(path.join(os.tmpdir(), 'gdt-visual-'));
   seed(data);
   pinResolution(data);
+  addLog(data);
   const app = await launch(data, { port: 9343 });
   const { page } = app;
   const shots = [];
@@ -74,6 +88,12 @@ export async function visual({ update = UPDATE } = {}) {
     await until(page, "return document.querySelector('[data-runs=\"614.09\"] [data-run-row]')");
     await scrollTo('[data-runs="614.09"]');
     await shoot('driver-runs');
+    // Its test's saved log (Tests → Log).
+    await page.eval("document.querySelector('[data-tests=\"614.09\"] [data-log-open]').click(); return true;");
+    await until(page, "return document.querySelector('.saved-log div')");
+    await scrollTo('[data-tests="614.09"]');
+    await shoot('test-log');
+    await page.eval("document.querySelector('[data-log-close]').click(); return true;");
     await scrollTo('[data-graph="614.09"] .graph-card');
     await shoot('frame-times');
     const r = await page.eval("const b = document.querySelector('[data-graph=\"614.09\"] svg.chart-line').getBoundingClientRect(); return [b.left + b.width * 0.42, b.top + b.height * 0.6];");
@@ -89,6 +109,12 @@ export async function visual({ update = UPDATE } = {}) {
     await scrollTo('#w-p1Low');
     await page.eval("document.querySelector('main').scrollBy(0, -60); return true;");
     await shoot('settings-score');
+    // What's new, as after an update (Settings → Updates shows it again).
+    await page.eval("document.querySelector('#whatsnew-show').click(); return true;");
+    await until(page, "return document.querySelector('#page-leaderboard.active #whatsnew')");
+    await page.eval("document.querySelector('main').scrollTop = 0; return true;");
+    await shoot('whats-new');
+    await page.eval("document.querySelector('#whatsnew-ok').click(); return true;");
     // Full screen on a 2560 × 1440 monitor: pages centred, four charts 2 × 2,
     // the Run test bar along the bottom edge, lined up with the page.
     await page.send('Emulation.setDeviceMetricsOverride', { width: 2560, height: 1440, deviceScaleFactor: 1, mobile: false });

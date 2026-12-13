@@ -7,6 +7,7 @@ const { EventEmitter } = require('node:events');
 const { computeMetrics, spreadPct } = require('../shared/metrics.cjs');
 const { getBenchmark, runPlan, testItems, stepSeconds } = require('./benchmarks.cjs');
 const { FrameLog, frameClock } = require('../shared/framelog.cjs');
+const { methodOf } = require('../shared/method.cjs');
 const { detectStart, describeStart } = require('../shared/startdetect.cjs');
 const { Eta } = require('../shared/eta.cjs');
 const { detectDriver } = require('./driver.cjs');
@@ -250,8 +251,13 @@ class Runner extends EventEmitter {
     this.loggedHow = new Map();
   }
 
+  // Each line is also saved with the test it belongs to (Leaderboard → driver → Tests → Log).
   log(message) {
-    this.emit('log', { at: Date.now(), message });
+    const at = Date.now();
+    if (this.logSession) {
+      try { this.db.addLog(this.logSession, at, message); } catch { /* the line still shows */ }
+    }
+    this.emit('log', { at, message });
   }
 
   progress(p) {
@@ -346,6 +352,7 @@ class Runner extends EventEmitter {
     // Active window and other programs' GPU use, for the whole test.
     this.monitor = this.startMonitor();
     const sessionId = this.db.startSession(driver.version, driver.gpuName, this.osBuild || null);
+    this.logSession = sessionId;
     this.log(`Testing driver ${driver.version} on ${driver.gpuName}`);
     if (await lasso) this.log('ℹ Process Lasso is running. Its ProBalance can lower a benchmark’s priority when it uses a lot of CPU, which would lower its results. Add FurMark, Heaven and Superposition to its exclusions (the app doesn’t change its settings).');
     const plan = { sessionId, driver, settings: s, benches: benches.map((b) => b.id), stressLegS };
@@ -390,11 +397,14 @@ class Runner extends EventEmitter {
       this.log(note);
     } finally {
       if (status !== 'invalid') this.db.endSession(sessionId, status, note);
-      this.log(endLine({ status, ranS: (Date.now() - testStartedAt) / 1000, counted: benches.length ? this.countedOk : null, stress: stressResult }));
+      const summary = endLine({ status, ranS: (Date.now() - testStartedAt) / 1000, counted: benches.length ? this.countedOk : null, stress: stressResult });
+      this.log(summary);
+      this.logSession = null;
       this.monitor.stop();
       this.active = false;
       this.eta = null;
-      this.progress({ phase: 'end', status, note, sessionId });
+      // summary and driverVersion: for the "Test finished" notification (main.cjs).
+      this.progress({ phase: 'end', status, note, sessionId, driverVersion: driver.version, summary });
     }
     return { sessionId, status, note };
   }
@@ -580,6 +590,7 @@ class Runner extends EventEmitter {
 
     const run = { ...base, startedAt, source: 'presentmon', exitCode: out.exitCode, ...telemetry, toolResult: out.ownResult ? out.ownResult.text : null };
     if (out.start) Object.assign(run, { startSignalS: out.start.signalS, startWaitS: out.start.waitS, startHow: out.start.how });
+    run.method = methodOf(run);
     delete run.samples;
 
     let error = out.error || null;

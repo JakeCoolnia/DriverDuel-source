@@ -1,6 +1,5 @@
-/* Themes: Settings → Appearance sets data-theme and data-accent on <html>.
-   Chart colours were checked for colour blindness and contrast on each
-   theme's panel colour (the dataviz palette checker, 2026-12-09). */
+/* Themes (Settings → Appearance sets data-theme and data-accent on <html>).
+   Chart colours checked for colour blindness and contrast on each, 2026-12-09. */
 :root, [data-theme="dark"] {
   --bg: #0f1113; --panel: #171a1d; --panel-2: #1d2125; --panel-3: #252a2f;
   --line: #2a2f35; --line-2: #3a4048;
@@ -197,6 +196,10 @@ details.more[open] summary { margin-bottom: 4px; }
 .progress > div { height: 100%; background: var(--accent); transform-origin: left; transform: scaleX(0); }
 .progress.total { height: 8px; margin: 6px 0 14px; }
 .log { background: var(--log-bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; height: 260px; overflow-y: auto; font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; line-height: 1.6; color: var(--log-text); }
+.saved-log { height: auto; max-height: 360px; margin-top: 8px; user-select: text; }
+.whatsnew { border-left: 3px solid var(--accent); }
+.whatsnew ul { margin: 6px 0 10px; padding-left: 20px; line-height: 1.5; }
+.whatsnew h2 { margin: 0; }
 .empty { text-align: center; padding: 50px 20px; }
 .empty p { color: var(--muted); }
 .field { display: flex; flex-direction: column; gap: 6px; }

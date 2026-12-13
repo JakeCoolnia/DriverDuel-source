@@ -38,6 +38,8 @@ if ($UpdateDir) {
 $seedDir = New-Item -ItemType Directory -Force (Join-Path $work 'seed')
 & node -e "require(process.argv[1]).seed(process.argv[2])" (Join-Path $root 'test\tools\seed.cjs') $seedDir
 & node -e "const {DatabaseSync}=require('node:sqlite');const d=new DatabaseSync(process.argv[1]);d.exec('PRAGMA wal_checkpoint(TRUNCATE)');d.close()" (Join-Path $seedDir 'results.db')
+# Shaped the way 1.0.6 leaves it (see as-106.cjs).
+& node (Join-Path $root 'test\sandbox\as-106.cjs') (Join-Path $seedDir 'results.db')
 Copy-Item (Join-Path $seedDir 'results.db') (Join-Path $share 'seeded.db')
 $runs = & node -e "const {DatabaseSync}=require('node:sqlite');const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare('SELECT COUNT(*) n FROM runs').get().n)" (Join-Path $share 'seeded.db')
 @{ new = $New; newFile = (Split-Path $newFile -Leaf); previous = $Previous; previousFile = (Split-Path $prevFile -Leaf); seededRuns = [int]$runs } | ConvertTo-Json | Set-Content (Join-Path $share 'versions.json')

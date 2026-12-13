@@ -1,0 +1,46 @@
+# DriverDuel: what's new
+
+Each version's notes, newest first. The app shows them after an update (Leaderboard → What's new), and the top one becomes the GitHub release text (build/notes.cjs writes build/release-notes.md from it).
+
+## 1.0.7
+
+- Results measured differently are flagged. 1.0.6 changed where each run's count starts, which moved some numbers (Heaven's average FPS by about 1%). Where drivers were measured different ways and it shows in the numbers, the leaderboard says which, how much, and what to do; Retest unsure benchmarks includes them.
+- Every test's log is saved. Open a driver on the leaderboard → Tests → Log to read it, copy it or save it as a text file. After a restart, the Run test page shows the last test's log. Tests from before 1.0.7 have no saved log.
+- What's new: after an update, a card at the top of the leaderboard says what changed (this one). Settings → Updates shows it again.
+- A Windows notification when a test finishes, stops or fails, with the result or the reason. Click it to see the log. To turn it off: Settings → Notifications.
+
+## 1.0.6
+
+- Fixed: in 1.0.5, every real run fell back to counting from 5 seconds after the benchmark's start signal (as in 1.0.4), so the new start detection never kicked in. PresentMon hands frames over in batches, and the app timed frames by when they arrived, which made smooth runs look uneven. Frames are now timed by when they were shown, and each run is counted as soon as frames are steady (within 2 seconds of the benchmark starting on a real PC) instead of after 5 seconds.
+- Comparing with older results: FurMark and Superposition results from 1.0.5 and earlier compare fairly. Heaven's average FPS comes out about 1% lower than before, because Heaven's first seconds are a little slower and are now counted (1% and 0.1% lows are unchanged). To compare drivers on Heaven, test each one again on 1.0.6, or use Leave out on their older Heaven runs.
+- Fixed: Heaven or Superposition could fail to open full screen when another window (a browser, a chat app) was in front, even with nobody using the PC. DriverDuel now brings its own window to the front just before they start, and the log says so.
+- Updates install silently when you close DriverDuel, with no installer window. Restart to update still installs one straight away. To turn it off: Settings → Updates.
+- Leave out or delete single runs: open a driver on the leaderboard. Leave out takes a run out of the scores and charts but keeps it listed with its numbers and graph; Count again puts it back. Delete removes it for good (click twice). Whole tests can be deleted too, and Show all lists every run.
+- Full screen: pages are centred and use more of a big screen, four benchmark charts sit 2 × 2, and the Run test bar runs along the bottom of the window.
+
+## 1.0.5
+
+- Recording now starts exactly when the benchmark has started: the benchmark's own start signal, then 3 seconds of steady frames. Loading screens, the switch to full screen, a stutter as the scene appears and clocks still ramping up are no longer counted. If frames never steady, it counts from 5 seconds after the signal as before, and the log says so.
+- The log says where each run's count started, e.g. "counted from 1.3 s after its start signal, once frames were steady". "● Recording" appears from that moment.
+- FurMark runs 12 seconds longer than the set length, so the whole set length is counted after its start.
+- The PC and screen are kept awake while a test runs (nothing in Windows' power settings changes). If the PC sleeps anyway, the run it interrupted doesn't count, and a stress leg it interrupted isn't marked as a failure.
+- Fixed: clicking Start twice very quickly could start two tests at once.
+- Security: the app exits if it's started with a remote debugging switch (--remote-debugging-port and similar), which would let another program on the PC drive it with admin rights.
+- Fixed: on a PC without an NVIDIA driver, the sidebar could show another adapter's version as the installed driver. It now says No NVIDIA driver found.
+
+## 1.0.4
+
+- DriverDuel everywhere: your results move by themselves from the old GPU Driver Tester folder to %APPDATA%\DriverDuel the first time this version starts. Nothing is lost; if the folder is in use, the app keeps using it and moves it next time.
+- Frame capture sessions now carry the DriverDuel name too (old ones left over from GPU Driver Tester are still cleaned up).
+
+## 1.0.3
+
+First public release. DriverDuel (until now GPU Driver Tester) tests the graphics drivers you install with the same benchmarks and stress tests, then ranks them by 1% lows, average and 0.1% lows.
+
+- New name and icon. Your results are kept.
+- Themes: Dark, Midnight, Graphite and Light, with four highlight colours (Settings → Appearance).
+- Cleaner Run test page: one summary card, one-line benchmarks and a Start bar that stays at the bottom.
+- One chart per benchmark, two side by side, with one shared key.
+- A progress bar for the whole test, with time left and when it will finish.
+- Warms up once per test instead of before every benchmark, so tests finish sooner.
+- Updates: new versions download in the background (never during a test) and install when you press Restart to update.

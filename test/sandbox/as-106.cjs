@@ -1,0 +1,13 @@
+'use strict';
+// Reshapes a demo results database the way DriverDuel 1.0.6 leaves it, for the
+// upgrade test: no method column or test logs, What's new never seen, and runs
+// whose start was found either way (1.0.7 fills in each run's method from that).
+//   node test/sandbox/as-106.cjs <results.db>
+const { DatabaseSync } = require('node:sqlite');
+const d = new DatabaseSync(process.argv[2]);
+d.exec(`ALTER TABLE runs DROP COLUMN method;
+  DROP TABLE session_logs;
+  DELETE FROM settings WHERE key = 'whatsNewSeen';
+  UPDATE runs SET start_how = CASE WHEN id % 2 = 0 THEN 'steady' ELSE 'fallback' END;
+  PRAGMA wal_checkpoint(TRUNCATE);`);
+d.close();

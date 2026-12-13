@@ -12,6 +12,8 @@ const { Runner, DEFAULTS } = require('./runner.cjs');
 const { BENCHMARKS, estimateMinutes, warmupMinutes, getBenchmark, runPlan, settingsSummary, normalizeBenchSettings, benchSets, testItems, keyToItem, MAX_SETS } = require('./benchmarks.cjs');
 const { buildLeaderboard, unsureBenches, firstTestedVersion, normalizeWeights, DEFAULT_WEIGHTS, WEIGHT_KEYS } = require('../shared/scoring.cjs');
 const { fpsOverTime, representativeRun } = require('../shared/frametimes.cjs');
+const { methodCheck, methodNote, METHOD_MARKS, RETEST_AFTER } = require('../shared/method.cjs');
+const { parseChangelog, whatsNew } = require('../shared/whatsnew.cjs');
 const { findStalls, compareStalls, stallHits, stallNote } = require('../shared/stalls.cjs');
 const { driftCheck, normalizeRemindDays, REMIND_CHOICES } = require('../shared/drift.cjs');
 const { windowsBuild } = require('./system.cjs');
@@ -29,7 +31,7 @@ const QUICK = { runDurationS: 30, warmupDurationS: 20 };
 const READY_WINDOW_MS = 3000;
 const READY_MIN_SHARE = 0.05;
 
-const SETTING_KEYS = ['width', 'height', 'runDurationS', 'warmupDurationS', 'minRuns', 'maxRuns', 'presentmonPath', 'furmarkPath', 'sevenZipPath', 'heavenPath', 'superpositionPath', 'driverFolder', 'baseline', 'selectedBenchmarks', 'stabilityPreset', 'stressHeaven', 'weights', 'driftRemindDays', 'driftSnoozedUntil', 'testLength', 'benchSettings', 'theme', 'accent', 'installUpdatesOnClose'];
+const SETTING_KEYS = ['width', 'height', 'runDurationS', 'warmupDurationS', 'minRuns', 'maxRuns', 'presentmonPath', 'furmarkPath', 'sevenZipPath', 'heavenPath', 'superpositionPath', 'driverFolder', 'baseline', 'selectedBenchmarks', 'stabilityPreset', 'stressHeaven', 'weights', 'driftRemindDays', 'driftSnoozedUntil', 'testLength', 'benchSettings', 'theme', 'accent', 'installUpdatesOnClose', 'notifyOnFinish', 'whatsNewSeen'];
 
 // Looks (Settings → Appearance): the first of each is the default.
 const THEMES = ['dark', 'midnight', 'graphite', 'light'];
@@ -73,6 +75,7 @@ class Service {
     s.selectedBenchmarks = s.selectedBenchmarks.filter((id) => BENCHMARKS.some((b) => b.id === id));
     s.stressHeaven = s.stressHeaven === true;
     s.installUpdatesOnClose = s.installUpdatesOnClose !== false; // on unless turned off
+    s.notifyOnFinish = s.notifyOnFinish !== false;
     s.testLength = s.testLength === 'quick' ? 'quick' : 'standard';
     if (!THEMES.includes(s.theme)) s.theme = THEMES[0];
     if (!ACCENTS.includes(s.accent)) s.accent = ACCENTS[0];
@@ -95,7 +98,7 @@ class Service {
       if (k === 'benchSettings') val = normalizeBenchSettings(val);
       if ((k === 'theme' && !THEMES.includes(val)) || (k === 'accent' && !ACCENTS.includes(val))) val = null;
       if (k === 'driftSnoozedUntil' && val !== null && !Number.isFinite(Number(val))) val = null;
-      if (k === 'installUpdatesOnClose') val = val !== false;
+      if (k === 'installUpdatesOnClose' || k === 'notifyOnFinish') val = val !== false;
       this.db.setSetting(k, val);
     }
     // Tool paths may have changed.
@@ -175,6 +178,16 @@ class Service {
         const sr = this.stallRuns(this.scoredRuns(runs, row.version, b.key));
         b.stallNote = stallNote(sr);
         b.stallRuns = stallHits(sr).map((h) => ({ id: h.r.id, label: h.r.label }));
+      }
+    }
+    // Drivers measured different ways (shared/method.cjs): a note, and a mark on each benchmark.
+    lb.methods = methodCheck(runs, lb.weights);
+    lb.methodNote = methodNote(lb.methods);
+    for (const n of lb.methods) {
+      for (const row of lb.rows) {
+        const b = (row.benches || []).find((x) => x.key === n.key);
+        const how = b && (n.older.includes(row.version) ? 'older' : n.mixed.includes(row.version) ? 'mixed' : null);
+        if (how) b.method = METHOD_MARKS[how];
       }
     }
     lb.drift = driftCheck({
@@ -272,10 +285,37 @@ class Service {
           benches: [...new Set(mine.map((r) => r.benchName))],
           counted: mine.filter((r) => r.valid && !r.capped && !r.leftOut).length,
           capped: mine.filter((r) => r.valid && r.capped).length,
+          logLines: s.logLines,
         };
       })
       .filter((t) => t.benches.length)
       .reverse();
+  }
+
+  // A test's saved log, with what its heading needs.
+  testLog(id) {
+    const s = this.db.listSessions().find((x) => x.id === Number(id));
+    return s ? { id: s.id, driverVersion: s.driverVersion, startedAt: s.startedAt, lines: this.db.sessionLog(s.id) } : null;
+  }
+
+  lastLog() {
+    return this.db.lastSessionLog();
+  }
+
+  /**
+   * What's new since the version you last saw notes for (resources/changelog.md):
+   * { entries: [{ version, lines }] }, newest first. seen = true remembers this
+   * version (Got it); all = true gives this version's notes whatever was seen.
+   */
+  whatsNew({ seen = false, all = false } = {}) {
+    let entries = [];
+    try { entries = parseChangelog(fs.readFileSync(path.join(__dirname, '..', 'resources', 'changelog.md'), 'utf8')); } catch { /* no notes */ }
+    const current = this.version || '0.0.0';
+    if (all) return { entries: entries.filter((e) => e.version === current) };
+    const r = whatsNew(entries, { current, seen: this.db.getSetting('whatsNewSeen', null), hasResults: this.db.listSessions().length > 0 });
+    // A fresh install remembers its version straight away, so it never shows these.
+    if (seen || r.entries.length === 0) this.db.setSetting('whatsNewSeen', r.seen);
+    return { entries: seen ? [] : r.entries };
   }
 
   setTestExcluded(id, excluded) {
@@ -366,14 +406,24 @@ class Service {
    */
   retestPlan(version, s = this.settings()) {
     if (!version) return null;
-    const lb = buildLeaderboard({ runs: this.scoringRuns(), baseline: s.baseline, weights: s.weights });
+    const runs = this.scoringRuns();
+    const lb = buildLeaderboard({ runs, baseline: s.baseline, weights: s.weights });
     const u = unsureBenches(lb, version);
+    // Measured only the older way on this driver, while others have newer runs.
+    for (const n of methodCheck(runs, lb.weights)) {
+      if (!n.older.includes(version)) continue;
+      const x = u.retest.find((b) => b.key === n.key);
+      if (x) x.why.push('older');
+      else u.retest.push({ key: n.key, name: n.name, why: ['older'], vs: null });
+    }
+    u.retest.sort((a, b) => a.name.localeCompare(b.name));
     const ts = { ...DEFAULTS, ...this.testSettings(s) };
     const benches = u.retest.map((b) => ({ ...b, item: keyToItem(b.key) }))
       .filter((b) => b.item && this.tools[getBenchmark(b.item.id).tool]);
     if (!benches.length && !u.elsewhere) return null;
     return {
       version, benches, elsewhere: u.elsewhere,
+      after: benches.some((b) => b.why.includes('older')) ? RETEST_AFTER : null,
       minutes: benches.reduce((t, b) => t + estimateMinutes(getBenchmark(b.item.id), ts), 0) + (benches.length ? warmupMinutes(getBenchmark(benches[0].item.id), ts) : 0),
     };
   }

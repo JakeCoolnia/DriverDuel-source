@@ -20,6 +20,9 @@ const state = {
   eta: null,          // { startedAt, endAt } of the running test, from the main process
   runTimer: null,
   log: [],
+  logFrom: null,        // { startedAt }: the log shown is the last test's, saved
+  whatsNew: null,       // { entries } for the leaderboard's card
+  openLog: null,        // test whose saved log is open
   graphs: new Map(),    // driver version -> { benchKey, runId } of the open frame-time graph
   allRuns: new Set(),   // drivers whose every run is listed, not just the latest 12
 };
@@ -38,6 +41,9 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const fmt = (v, d = 1) => (Number.isFinite(v) ? v.toFixed(d) : '—');
 // Saves settings and keeps the returned copy.
 const saveSettings = async (patch) => (state.app.settings = await api.updateSettings(patch));
+// Without Electron's "Error invoking remote method …" prefix.
+const errText = (err) => String(err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+const say = (el, text, ok = false) => { el.textContent = text; el.className = `small ${ok ? 'up' : 'down'}`; };
 // Line icons, 16 × 16, drawn in the text colour (.ic in styles.css).
 const ICONS = {
   board: 'M2 14h12M4 14V9M8 14V3.5M12 14V7',
@@ -56,8 +62,7 @@ const ICONS = {
 };
 const icon = (name) => `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
 
-// Theme and highlight colour: from the settings, and remembered here too so
-// the window opens in them before the settings have loaded.
+// Theme and highlight colour, also remembered here so the window opens in them.
 function applyLook(look) {
   if (!look) return;
   document.documentElement.dataset.theme = look.theme || 'dark';
@@ -168,6 +173,7 @@ async function refreshState() {
 async function refreshLeaderboard() {
   state.lb = await api.leaderboard();
 }
+const rerank = async () => { await refreshState(); await refreshLeaderboard(); renderLeaderboard(); };
 
 async function refreshFolder() {
   try {
@@ -205,7 +211,7 @@ function renderLeaderboard() {
     return `<option value="${esc(r.version)}" ${r.version === lb.baseline ? 'selected' : ''} ${ok ? '' : 'disabled'}>${esc(label)}</option>`;
   }).join('');
 
-  let html = `<div class="row-between"><div><h1>Leaderboard</h1>
+  let html = whatsNewCard() + `<div class="row-between"><div><h1>Leaderboard</h1>
     <p class="sub">${testedCount} driver${testedCount === 1 ? '' : 's'} tested · ${folderCount} in your folder · score = ${weightsText(lb.weights)}</p></div>
     <div class="small muted">Baseline&nbsp; <select id="baseline" ${testedCount ? '' : 'disabled'}>${options || '<option>Test a driver first</option>'}</select>
     ${lb.suggested && lb.baseline ? '<span class="faint">&nbsp;suggested</span>' : ''}</div></div>`;
@@ -232,6 +238,7 @@ function renderLeaderboard() {
   }
   html += driftBanners(lb);
   html += rankingBanner(lb);
+  if (lb.methodNote) html += `<div class="banner info" data-methods><span>${esc(lb.methodNote)}</span></div>`;
 
   if (lb.best) {
     const b = lb.best;
@@ -290,7 +297,15 @@ function renderLeaderboard() {
   bindLeaderboard();
 }
 
-// Drivers are ranked on the benchmarks they all have. Say which, and what's left out.
+// What changed since the notes you last saw (resources/changelog.md).
+function whatsNewCard() {
+  const w = state.whatsNew;
+  if (!w || !w.entries.length) return '';
+  return `<div class="card whatsnew" id="whatsnew"><div class="row-between"><h2>What’s new in DriverDuel ${esc(w.entries[0].version)}</h2><button class="btn" id="whatsnew-ok">Got it</button></div>
+    ${w.entries.map((e, i) => `${i ? `<div class="label-sm">${esc(e.version)}</div>` : ''}<ul>${e.lines.map((l) => `<li>${esc(l.replace(/^- /, ''))}</li>`).join('')}</ul>`).join('')}</div>`;
+}
+
+// Drivers are ranked on the benchmarks they all have: which, and what's left out.
 function rankingBanner(lb) {
   const rk = lb.ranking;
   if (!rk || (rk.left.length === 0 && rk.incomplete.length === 0)) return '';
@@ -312,6 +327,12 @@ function incompleteTip(lb, version) {
   return d ? `No benchmark in common with every other driver. It has: ${d.has.join(', ')}.` : 'Not ranked';
 }
 
+// Runs, min / avg / max, lows (with their averages), spread.
+function statCells({ runs, median: m, spread }) {
+  const td = (v, alt) => `<td class="num">${fmt(v)}${alt === undefined ? '' : ` <span class="alt">(${fmt(alt)})</span>`}</td>`;
+  return `<td class="num">${runs}</td>${td(m.minFps)}${td(m.avgFps)}${td(m.maxFps)}${td(m.p1Low, m.p1LowAvg)}${td(m.p01Low, m.p01LowAvg)}<td class="num">${fmt(spread.avgFps)}%</td>`;
+}
+
 function driverDetail(r) {
   let html = `<table><thead><tr><th>Benchmark</th><th class="num">Runs</th><th class="num">Min</th><th class="num">Avg</th><th class="num">Max</th>
     <th class="num">1% low</th><th class="num">0.1% low</th><th class="num">Spread</th><th class="num">vs baseline</th><th></th></tr></thead><tbody>`;
@@ -321,7 +342,6 @@ function driverDetail(r) {
     'no-base': ['not run on baseline', 'The baseline hasn’t run this benchmark.'],
   };
   for (const b of r.benches) {
-    const m = b.median;
     const open = state.graphs.get(r.version);
     const on = open && open.benchKey === b.key && open.runId == null;
     const ns = NOT_SCORED[b.notScored];
@@ -330,17 +350,14 @@ function driverDetail(r) {
         : `<span class="faint" title="${esc(ns ? ns[1] : '')}">${esc(ns ? ns[0] : '—')}</span>`;
     html += `<tr><td>${esc(b.name)}
       ${b.noisy ? '<span class="badge warn" title="Runs differed by more than 3%">noisy</span>' : ''}
+      ${b.method ? `<span class="badge" title="${esc(b.method[1])}">${esc(b.method[0])}</span>` : ''}
       ${!b.capped && b.warnings && b.warnings.length ? `<span class="badge warn" title="${esc(b.warnings.join('\n'))}">check</span>` : ''}
       </td>`;
     html += b.capped
       ? '<td class="num">0</td><td class="small faint" colspan="6">No uncapped runs yet</td>'
-      : `<td class="num">${b.runs}</td>
-      <td class="num">${fmt(m.minFps)}</td><td class="num">${fmt(m.avgFps)}</td><td class="num">${fmt(m.maxFps)}</td>
-      <td class="num">${fmt(m.p1Low)} <span class="alt">(${fmt(m.p1LowAvg)})</span></td>
-      <td class="num">${fmt(m.p01Low)} <span class="alt">(${fmt(m.p01LowAvg)})</span></td>
-      <td class="num">${fmt(b.spread.avgFps)}%</td>`;
+      : statCells(b);
     html += `<td class="num">${vs}</td><td style="text-align:right"><button class="btn small quiet ${on ? 'on' : ''}" data-graph-open="${esc(r.version)}" data-bench="${esc(b.key)}" aria-pressed="${on}">${icon('graph')}Frame times</button></td></tr>`;
-    // A run pulled down by stalls only it had: say so, with a way to see it.
+    // A run pulled down by stalls only it had, with its graph.
     if (b.stallNote) {
       html += `<tr class="note-row"><td colspan="10" class="small"><span style="color:var(--warn)">⚠ ${esc(b.stallNote)}</span>
         ${(b.stallRuns || []).map((x) => `<button class="btn small link" data-graph-run="${x.id}" data-version="${esc(r.version)}" data-bench="${esc(b.key)}">Graph of ${esc(x.label)}</button>`).join(' ')}</td></tr>`;
@@ -349,11 +366,7 @@ function driverDetail(r) {
     const c = b.cappedStats;
     if (c) {
       html += `<tr class="capped-row"><td><span class="badge warn" title="${esc(c.warnings.join('\n'))}">capped</span> <span class="small faint">kept apart, not scored</span></td>
-      <td class="num">${c.runs}</td>
-      <td class="num">${fmt(c.median.minFps)}</td><td class="num">${fmt(c.median.avgFps)}</td><td class="num">${fmt(c.median.maxFps)}</td>
-      <td class="num">${fmt(c.median.p1Low)} <span class="alt">(${fmt(c.median.p1LowAvg)})</span></td>
-      <td class="num">${fmt(c.median.p01Low)} <span class="alt">(${fmt(c.median.p01LowAvg)})</span></td>
-      <td class="num">${fmt(c.spread.avgFps)}%</td><td class="num"><span class="faint">—</span></td><td></td></tr>`;
+${statCells(c)}<td class="num"><span class="faint">—</span></td><td></td></tr>`;
     }
   }
   html += '</tbody></table>';
@@ -397,8 +410,7 @@ async function loadStabilityInto(version) {
   el.innerHTML = html;
 }
 
-// The driver's benchmark tests, each with Leave out / Count again. A test run
-// with something else using the PC can be left out without deleting anything.
+// The driver's benchmark tests: Log, Leave out / Count again, Delete.
 async function loadTestsInto(version) {
   const el = document.querySelector(`[data-tests="${CSS.escape(version)}"]`);
   if (!el) return;
@@ -412,14 +424,31 @@ async function loadTestsInto(version) {
       <td>${esc(new Date(t.startedAt).toLocaleString())}${STATUS[t.status] ? ` <span class="faint small">${esc(STATUS[t.status])}</span>` : ''}</td>
       <td class="small">${t.benches.map(esc).join(', ')}</td>
       <td class="num">${t.counted}${t.capped ? ` <span class="faint small">+${t.capped} capped</span>` : ''}</td>
-      <td style="text-align:right">${t.excluded ? '<span class="badge warn">Left out</span> ' : ''}<button class="btn small" data-exclude-test="${t.id}" data-excluded="${t.excluded ? 1 : 0}" ${state.running ? 'disabled' : ''}>${t.excluded ? 'Count again' : 'Leave out'}</button> ${delBtn('test', t.id)}</td></tr>`).join('')}</tbody></table>`;
+      <td style="text-align:right">${t.excluded ? '<span class="badge warn">Left out</span> ' : ''}${t.logLines ? `<button class="btn small quiet ${state.openLog === t.id ? 'on' : ''}" data-log-open="${t.id}">Log</button>` : '<span class="faint small" title="Saved from 1.0.7 on">no log</span>'} <button class="btn small" data-exclude-test="${t.id}" data-excluded="${t.excluded ? 1 : 0}" ${state.running ? 'disabled' : ''}>${t.excluded ? 'Count again' : 'Leave out'}</button> ${delBtn('test', t.id)}</td></tr>`).join('')}</tbody></table><div data-log-panel></div>`;
+  el.querySelectorAll('[data-log-open]').forEach((b) => {
+    b.onclick = (e) => { e.stopPropagation(); const id = Number(b.dataset.logOpen); state.openLog = state.openLog === id ? null : id; loadTestsInto(version); };
+  });
+  if (tests.some((t) => t.id === state.openLog)) showLog(el.querySelector('[data-log-panel]'), state.openLog, version);
   el.querySelectorAll('[data-exclude-test]').forEach((b) => {
     b.onclick = (e) => { e.stopPropagation(); changed(api.setTestExcluded(Number(b.dataset.excludeTest), b.dataset.excluded !== '1')); };
   });
   bindDelete(el);
 }
 
-// After a test or run is left out, counted again or deleted: scores and charts change.
+// A test's saved log: Copy, Save as text.
+async function showLog(panel, id, version) {
+  const t = await api.testLog(id);
+  if (!t || !panel.isConnected) return;
+  panel.innerHTML = `<div class="row-between" style="margin-top:12px"><h2>Log · ${esc(new Date(t.startedAt).toLocaleString())}</h2>
+    <span><button class="btn small" data-log-copy>Copy</button> <button class="btn small" data-log-save>Save as text…</button> <button class="btn small quiet" data-log-close>${icon('close')}Close</button></span></div>
+    <div class="log saved-log">${t.lines.map((l) => `<div>${esc(new Date(l.at).toLocaleTimeString())}  ${esc(l.message)}</div>`).join('')}</div><div class="small" data-log-msg></div>`;
+  const msg = panel.querySelector('[data-log-msg]');
+  panel.querySelector('[data-log-copy]').onclick = async () => { if (await api.copyLog(id)) say(msg, 'Copied.', true); };
+  panel.querySelector('[data-log-save]').onclick = async () => { if (await api.saveLog(id)) say(msg, 'Saved.', true); };
+  panel.querySelector('[data-log-close]').onclick = () => { state.openLog = null; loadTestsInto(version); };
+}
+
+// After leaving out, counting again or deleting: scores and charts change.
 async function changed(p) {
   await p;
   state.lb = await api.leaderboard();
@@ -427,7 +456,7 @@ async function changed(p) {
   refreshState().then(renderTest);
 }
 
-// Delete asks once more on the button itself ("Delete for good?") before it deletes.
+// Delete asks once more on the button itself ("Delete for good?").
 const delBtn = (kind, id, cls = 'small') => `<button class="btn ${cls} danger" data-del="${kind}" data-id="${id}" ${state.running ? 'disabled' : ''}>Delete</button>`;
 function bindDelete(root) {
   root.querySelectorAll('[data-del]').forEach((b) => {
@@ -482,6 +511,8 @@ function runsTable(title, runs, version, note = '') {
 }
 
 function bindLeaderboard() {
+  const ok = $('#whatsnew-ok');
+  if (ok) ok.onclick = () => { state.whatsNew = null; api.whatsNew({ seen: true }); renderLeaderboard(); };
   const sel = $('#baseline');
   if (sel) sel.onchange = async () => {
     await api.updateSettings({ baseline: sel.value });
@@ -563,7 +594,7 @@ function byBenchmark(lb) {
 }
 
 function benchChart(rows, key, name) {
-  // Uncapped runs only: capped ones are kept apart (see the driver's details).
+  // Uncapped runs only (capped ones are in the driver's details).
   const withBench = rows.map((r) => ({ r, b: r.benches.find((x) => x.key === key) })).filter((x) => x.b && !x.b.capped);
   const baseRow = withBench.find((x) => x.r.status === 'baseline');
   const groups = withBench.map(({ r, b }) => {
@@ -677,7 +708,7 @@ async function loadGraphInto(version) {
   close.onclick = (e) => { e.stopPropagation(); state.graphs.delete(version); hideTip(); renderLeaderboard(); };
 }
 
-// One line per driver: its stalls, and whether the other runs had them at the same point.
+// Per driver: its stalls, and if its other runs had them.
 function stallLine(x, who, i) {
   const st = x.stalls || [];
   const key = `<i class="key" style="background:${SERIES[i]}"></i>`;
@@ -697,9 +728,7 @@ function bindGoto() {
 }
 
 // --- getting the tools ---
-// Missing tools get a Download button (their official page, in your browser)
-// and Choose… (point to the program yourself). The app looks again when you
-// press Check again or come back to the window.
+// Missing tools: Download (their official page, in your browser) and Choose….
 
 function toolButtons(key, size = 'small') {
   return `<button class="btn ${size}" data-download="${esc(key)}">${icon('download')}Download</button> <button class="btn ${size}" data-tool="${esc(key)}">Choose…</button>`;
@@ -740,7 +769,7 @@ function bindToolButtons(root) {
   });
 }
 
-// Installed a tool in another window? Look again when you come back.
+// Look for tools again when you come back to the window.
 let rescanBusy = false;
 window.addEventListener('focus', async () => {
   if (rescanBusy || !state.app || state.running || missingTools().length === 0) return;
@@ -777,16 +806,15 @@ function benchRow(b, s) {
   return `${html}</div>`;
 }
 
-// Retest unsure benchmarks: the ones on the installed driver whose runs
-// disagree or that are too close to call, rerun with their own settings.
+// Retest unsure benchmarks on the installed driver, each with its own settings.
 function retestHtml(a, canStart) {
   const r = a.retest;
   if (!r || state.running) return '';
-  const WHY = { noisy: 'its runs disagree', close: 'too close to call' };
+  const WHY = { noisy: 'its runs disagree', close: 'too close to call', older: 'measured the older way' };
   let html = '<h2>Retest unsure benchmarks</h2><div class="card" id="retest-card">';
   if (r.benches.length) {
     html += `<div class="row-between"><div><div>On ${esc(r.version)}: ${r.benches.map((b) => `<b>${esc(b.name)}</b> <span class="muted small">(${b.why.map((w) => (w === 'close' && b.vs ? `too close to call with ${esc(b.vs)}` : WHY[w])).join(', ')})</span>`).join(', ')}.</div>
-      <div class="small muted" style="margin-top:4px">Runs them again with the same settings, adding to the results they have, so the noise narrows. About ${fmtTime(r.minutes * 60)}, benchmarks only.</div></div>
+      <div class="small muted" style="margin-top:4px">Runs them again with the same settings, adding to the results they have, so the noise narrows. About ${fmtTime(r.minutes * 60)}, benchmarks only.${r.after ? ` ${esc(r.after)}` : ''}</div></div>
       <button class="btn" id="retest" ${canStart ? '' : 'disabled'}>Retest these</button></div>`;
   }
   if (r.elsewhere) {
@@ -796,12 +824,12 @@ function retestHtml(a, canStart) {
   return `${html}</div>`;
 }
 
-// A set's results name without the benchmark's own name: "2560×1440 · OpenGL".
+// A set's results name, without the benchmark's: "2560×1440 · OpenGL".
 function setName(b, set) {
   return set.resultsName.startsWith(`${b.name} · `) ? set.resultsName.slice(b.name.length + 3) : set.resultsName;
 }
 
-// Save one benchmark's settings (only what differs from the defaults is kept).
+// Save a benchmark's settings (only what differs from the defaults).
 async function saveBenchSettings(id, values) {
   const all = { ...state.app.settings.benchSettings };
   if (values) all[id] = values; else delete all[id];
@@ -876,7 +904,7 @@ function renderTest() {
   html += `<div class="card" style="margin-top:16px"><div id="total" ${eta ? '' : 'hidden'}><div class="row-between small"><b>Whole test</b><span id="total-left" class="muted">${eta ? esc(eta.text) : ''}</span></div>
     <div class="progress total"><div id="total-bar"></div></div></div><div id="run-status" class="small">${esc(progressText())}</div>
     <div class="progress"><div id="run-bar"></div></div><div id="live">${liveHtml()}</div></div>
-    <h2>Log</h2><div class="log" id="log">${state.log.map((l) => `<div>${esc(new Date(l.at).toLocaleTimeString())}  ${esc(l.message)}</div>`).join('')}</div>`;
+    <h2>Log${state.logFrom ? ` <span class="faint small">· the last test, ${esc(new Date(state.logFrom.startedAt).toLocaleString())}</span>` : ""}</h2><div class="log" id="log">${state.log.map((l) => `<div>${esc(new Date(l.at).toLocaleTimeString())}  ${esc(l.message)}</div>`).join('')}</div>`;
   // The bar sits outside the page, at the bottom of the window (styles.css).
   $('#actionbar').innerHTML = `<div class="est"><b id="bar-left">${state.running ? esc(eta ? eta.text : 'Running…') : `About ${fmtTime(benchS + stressS)}`}</b>
     <span class="small muted">${state.running ? 'Don’t use the PC until it ends: no typing or clicking anywhere, Claude included.' : 'Don’t use the PC while it runs: no typing or clicking anywhere.'}</span></div>
@@ -932,7 +960,7 @@ function renderTest() {
     await saveSettings({ stabilityPreset: preset.value });
     renderTest();
   };
-  // retest: run the unsure benchmarks instead of the ticked ones (remembered through the ready check).
+  // retest: the unsure benchmarks instead of the ticked ones.
   const begin = async (check, retest = state.readyRetest) => {
     state.readyRetest = retest;
     const ids = [...el.querySelectorAll('[data-bench]:checked')].map((x) => x.dataset.bench);
@@ -950,13 +978,14 @@ function renderTest() {
     }
     state.ready = null;
     state.log = [];
+    state.logFrom = null;
     state.sessionWarning = null;
     state.readyRetest = false;
     try {
       if (retest) await api.startRetest(); else await api.startTest(ids);
       state.running = true;
     } catch (err) {
-      addLog(err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+      addLog(errText(err));
     }
     renderTest();
   };
@@ -999,8 +1028,7 @@ function progressText() {
   return `${p.benchName} · ${p.isWarmup ? 'warm-up (not counted)' : `run ${p.runIndex}`}${p.durationS ? ` · ${p.durationS} s` : ''}`;
 }
 
-// Live FPS while a benchmark runs: now, and min / average / max over the
-// measured part so far.
+// Live FPS: now, and min / average / max of the measured part so far.
 function liveHtml() {
   const l = state.live;
   if (!state.running || !l) return '';
@@ -1023,8 +1051,7 @@ function updateLive() {
   if (el) el.innerHTML = liveHtml();
 }
 
-// The whole test: how far through it is, and how long is left (estimated in
-// the main process, corrected as each run finishes).
+// The whole test's progress and time left (estimated in the main process).
 function etaNow(now = Date.now()) {
   const e = state.eta;
   if (!state.running || !e) return null;
@@ -1063,8 +1090,7 @@ function updateProgressBar() {
   if (bar.style.transform !== t) bar.style.transform = t;
 }
 
-// The log keeps the last LOG_LINES lines, so hours of stress testing can't
-// grow it without end.
+// Only the last LOG_LINES lines.
 const LOG_LINES = 1000;
 function addLog(message) {
   state.log.push({ at: Date.now(), message });
@@ -1124,7 +1150,7 @@ function renderDrivers() {
   bindGoto();
 }
 
-// Updates (installed app): downloaded in the background, installed on close or with Restart to update.
+// Updates: downloaded in the background, installed on close or with Restart to update.
 function updaterHtml() {
   const u = state.updater || { status: 'off' };
   const onClose = state.app?.settings.installUpdatesOnClose !== false;
@@ -1146,14 +1172,13 @@ function updaterHtml() {
   }
   if (['dev', 'off', 'checking', 'downloading'].includes(u.status)) button = '';
   const toggle = u.status === 'dev' || u.status === 'off' ? '' : `<label class="small" style="display:block;margin-top:8px"><input type="checkbox" id="update-on-close" ${onClose ? 'checked' : ''}> Install updates when DriverDuel closes</label>`;
-  return `<div style="max-width:700px" class="small muted">${text}${state.updaterMsg ? ` <span class="down">${esc(state.updaterMsg)}</span>` : ''}${toggle}</div>${button}`;
+  return `<div style="max-width:700px" class="small muted">${text} <button class="btn link small" id="whatsnew-show">What’s new in ${esc(state.app?.version || '')}</button>${state.updaterMsg ? ` <span class="down">${esc(state.updaterMsg)}</span>` : ''}${toggle}</div>${button}`;
 }
 
 function bindUpdater() {
-  const strip = (m) => m.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
   const run = (fn) => async () => {
     state.updaterMsg = null;
-    try { await fn(); } catch (err) { state.updaterMsg = strip(err.message); }
+    try { await fn(); } catch (err) { state.updaterMsg = errText(err); }
     showUpdater();
   };
   const c = $('#update-check');
@@ -1162,6 +1187,8 @@ function bindUpdater() {
   if (i) i.onclick = run(() => api.installUpdate());
   const t = $('#update-on-close');
   if (t) t.onchange = run(() => saveSettings({ installUpdatesOnClose: t.checked }));
+  const w = $('#whatsnew-show');
+  if (w) w.onclick = async () => { state.whatsNew = await api.whatsNew({ all: true }); renderLeaderboard(); showPage('leaderboard'); };
 }
 
 function showUpdater() {
@@ -1173,7 +1200,7 @@ function showUpdater() {
   pill.textContent = ready ? `Update ${state.updater.version} ready` : '';
 }
 
-// Desktop shortcut that opens the app as admin: made only when you press the button.
+// Desktop shortcut that opens the app as admin (development copies).
 function shortcutHtml() {
   const sc = state.shortcut;
   const text = '<div style="max-width:700px" class="small muted">Opens the app as admin straight away, so you don’t need Restart as admin before a test. Windows still asks (UAC) every time you open it.'
@@ -1191,7 +1218,7 @@ function bindShortcut() {
     try {
       await api.addShortcut();
     } catch (err) {
-      state.shortcutMsg = err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+      state.shortcutMsg = errText(err);
     }
     await loadShortcut();
   };
@@ -1203,7 +1230,7 @@ async function loadShortcut() {
   if (card) { card.innerHTML = shortcutHtml(); bindShortcut(); }
 }
 
-// Settings → Appearance. The previews are fixed colours: what each theme looks like.
+// Settings → Appearance. The previews are fixed colours.
 const THEME_PICKS = [
   ['dark', 'Dark', '#0f1113', '#171a1d', '#2a2f35'],
   ['midnight', 'Midnight', '#000', '#0a0b0d', '#1f2328'],
@@ -1259,6 +1286,8 @@ function renderSettings() {
     <span><button class="btn" id="reset-weights">Reset to ${weightsText(a.defaultWeights)}</button> <button class="btn primary" id="save-weights">Save</button></span></div><div id="weights-msg" class="small" style="margin-top:8px"></div></div>
     <h2>Drift check</h2><div class="card row-between"><div style="max-width:700px" class="small muted">Results from different days are only fair to compare if nothing else on the PC changed. The leaderboard reminds you to re-test your baseline driver when its results get old or Windows has been updated since, and flags any driver whose numbers moved between its tests by more than run-to-run noise. Windows build now: ${esc(a.osBuild || 'unknown')}.</div>
     <label class="small">Remind after&nbsp; <select id="drift-days">${a.remindChoices.map((d) => `<option value="${d}" ${s.driftRemindDays === d ? 'selected' : ''}>${d === 0 ? 'Off' : `${d} days`}</option>`).join('')}</select></label></div>
+    <h2>Notifications</h2><div class="card"><label class="small"><input type="checkbox" id="notify-finish" ${s.notifyOnFinish ? 'checked' : ''}> Notify me when a test finishes</label>
+    <div class="small faint" style="margin-top:6px">With the result, or why it stopped. Click it to see the log.</div></div>
     <h2>Updates</h2><div class="card row-between" id="updater-card">${updaterHtml()}</div>
     ${a.packaged ? '' : `<h2>Desktop shortcut</h2><div class="card row-between" id="shortcut-card">${shortcutHtml()}</div>`}`;
 
@@ -1286,25 +1315,19 @@ function renderSettings() {
   $('#save-weights').onclick = async () => {
     const msg = $('#weights-msg');
     const w = Object.fromEntries(weightInputs.map((i) => [i.dataset.weight, Number(i.value)]));
-    if (Object.values(w).some((v) => !Number.isFinite(v) || v < 0 || v > 100)) { msg.textContent = 'Each weight needs to be between 0 and 100.'; msg.className = 'small down'; return; }
-    if (total() !== 100) { msg.textContent = `The weights add up to ${total()}%. Make them add up to 100%.`; msg.className = 'small down'; return; }
+    if (Object.values(w).some((v) => !Number.isFinite(v) || v < 0 || v > 100)) return say(msg, 'Each weight needs to be between 0 and 100.');
+    if (total() !== 100) return say(msg, `The weights add up to ${total()}%. Make them add up to 100%.`);
     await saveSettings({ weights: w });
-    await refreshState();
-    await refreshLeaderboard();
-    renderLeaderboard();
-    msg.textContent = 'Saved. The leaderboard has been re-ranked.';
-    msg.className = 'small up';
+    await rerank();
+    say(msg, 'Saved. The leaderboard has been re-ranked.', true);
   };
   $('#reset-weights').onclick = async () => {
     await saveSettings({ weights: null });
-    await refreshState();
-    await refreshLeaderboard();
-    renderLeaderboard();
+    await rerank();
     renderSettings();
-    const msg = $('#weights-msg');
-    msg.textContent = 'Back to the default weights.';
-    msg.className = 'small up';
+    say($('#weights-msg'), 'Back to the default weights.', true);
   };
+  $('#notify-finish').onchange = (e) => saveSettings({ notifyOnFinish: e.target.checked });
   const dd = $('#drift-days');
   dd.onchange = async () => {
     await saveSettings({ driftRemindDays: Number(dd.value), driftSnoozedUntil: null });
@@ -1315,12 +1338,11 @@ function renderSettings() {
     const n = (id) => Math.round(Number($(id).value));
     const patch = { width: n('#s-width'), height: n('#s-height'), runDurationS: n('#s-run'), warmupDurationS: n('#s-warm'), minRuns: n('#s-min'), maxRuns: n('#s-max') };
     const msg = $('#settings-msg');
-    if (Object.values(patch).some((v) => !Number.isFinite(v) || v <= 0)) { msg.textContent = 'Fill in every field with a number.'; msg.className = 'small down'; return; }
-    if (patch.runDurationS < 15) { msg.textContent = 'Runs need to be at least 15 seconds.'; msg.className = 'small down'; return; }
+    if (Object.values(patch).some((v) => !Number.isFinite(v) || v <= 0)) return say(msg, 'Fill in every field with a number.');
+    if (patch.runDurationS < 15) return say(msg, 'Runs need to be at least 15 seconds.');
     if (patch.maxRuns < patch.minRuns) patch.maxRuns = patch.minRuns;
     await saveSettings(patch);
-    msg.textContent = 'Saved';
-    msg.className = 'small up';
+    say(msg, 'Saved', true);
     renderTest();
   };
 }
@@ -1335,6 +1357,7 @@ document.querySelectorAll('.nav').forEach((n) => { n.onclick = () => { hideTip()
 bindChartHover($('#page-leaderboard'));
 
 api.onLog((l) => addLog(l.message));
+api.onShowPage((name) => showPage(name));
 api.onUpdater((u) => { state.updater = u; showUpdater(); });
 api.updaterState().then((u) => { state.updater = u; showUpdater(); }).catch(() => {});
 api.onProgress(async (p) => {
@@ -1354,7 +1377,7 @@ api.onProgress(async (p) => {
   if (p.phase === 'end') {
     state.running = false;
     state.eta = null;
-    // New results change what's worth retesting (hidden while the test ran).
+    // New results change what's worth retesting.
     await Promise.all([refreshLeaderboard(), refreshState().catch(() => {})]);
     renderLeaderboard();
     renderDrivers();
@@ -1390,6 +1413,16 @@ api.onDriverSig((e) => {
 });
 setInterval(() => { if (!document.hidden) updateProgressBar(); }, 1000);
 
-refreshAll().catch((err) => {
+refreshAll().then(async () => {
+  // After a restart: the last test's saved log, and what's new.
+  const last = await api.lastLog();
+  if (last && !state.log.length && !state.running) {
+    state.log = last.lines.slice(-LOG_LINES);
+    state.logFrom = { startedAt: last.lines[0] && last.lines[0].at };
+    renderTest();
+  }
+  state.whatsNew = await api.whatsNew();
+  if (state.whatsNew.entries.length) renderLeaderboard();
+}).catch((err) => {
   document.querySelector('main').innerHTML = `<div class="banner bad">Couldn’t start: ${esc(err.message)}</div>`;
 });

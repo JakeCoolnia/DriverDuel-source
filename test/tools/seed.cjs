@@ -44,7 +44,9 @@ function frames(n, fps, lowFactor, stutter, seed) {
   return out;
 }
 
-function seed(dataDir, { drivers = 4, runs = 3, frameCount = 12000, drift = true } = {}) {
+// whatsNewSeen: the version whose notes were last shown (null: the What's new card shows).
+const APP_VERSION = require('../../package.json').version;
+function seed(dataDir, { drivers = 4, runs = 3, frameCount = 12000, drift = true, whatsNewSeen = APP_VERSION } = {}) {
   fs.mkdirSync(dataDir, { recursive: true });
   const file = path.join(dataDir, 'results.db');
   for (const f of [file, `${file}-wal`, `${file}-shm`]) fs.rmSync(f, { force: true });
@@ -96,6 +98,7 @@ function seed(dataDir, { drivers = 4, runs = 3, frameCount = 12000, drift = true
       }
     });
   });
+  if (whatsNewSeen) db.setSetting('whatsNewSeen', whatsNewSeen);
   if (drift) {
     // The baseline tested again later, on a newer Windows build: its lows dropped.
     addSession(versions[0], START + (drivers * 4 + 2) * DAY, '26300.7171', 0.93);

@@ -74,6 +74,7 @@ StopApp
 $s = Smoke 'fresh'
 Check 'First start: every page opens with no errors (no NVIDIA card here)' ($s -and $s.ok) (Describe $s)
 Check 'First start: it says which version it is' ($s -and $s.version -eq $cfg.new -and $s.packaged) "$($s.version), packaged $($s.packaged)"
+Check "First start: no What's new card on a fresh install" ($s -and -not $s.whatsNewCard) "$($s.whatsNewCard)"
 
 # The installed app must refuse remote debugging (another program could drive it, as admin).
 $p = Start-Process $exe -ArgumentList '--remote-debugging-port=9555', '--data-dir', (Join-Path $env:TEMP 'debug-check') -PassThru
@@ -109,6 +110,9 @@ Check 'Upgrade: only one DriverDuel in Installed apps' (@(& $uninstallKey).Count
 $s = Smoke 'upgrade' -RealData
 Check 'Upgrade: your results are kept' ($s -and $s.runs -eq $cfg.seededRuns) "$($s.runs) of $($cfg.seededRuns) runs"
 Check 'Upgrade: every page opens with no errors' ($s -and $s.ok) (Describe $s)
+Check 'Upgrade: every run says how it was measured (filled in from how its start was found)' ($s -and $s.methodsSet -eq $cfg.seededRuns -and $s.methodsWrong -eq 0) "$($s.methodsSet) of $($cfg.seededRuns) set, $($s.methodsWrong) wrong"
+Check 'Upgrade: test logs can be saved (table added)' ($s -and $s.logTable) ''
+Check "Upgrade: What's new shows this version's notes" ($s -and $s.whatsNewCard -like "*$($cfg.new)*") "$($s.whatsNewCard)"
 $w = StartApp; Start-Sleep 6; Shot 'after-upgrade'
 Check 'Upgrade: the new version starts' ($null -ne $w) ''
 StopApp

@@ -1,11 +1,6 @@
-// Charts as SVG strings, plus one delegated hover handler per page (so
-// re-rendering a page never piles up listeners).
-//
-// Colours (validated for the dark panel):
-//   SERIES: this driver, the baseline (categorical).
-//   METRIC_COLORS: Average, 1% low, 0.1% low (one blue, light to dark, as the
-//   numbers go down; an ordinal ramp).
-// Text always uses the text colours, never a series colour.
+// Charts as SVG strings, plus one delegated hover handler per page.
+// SERIES: this driver, the baseline. METRIC_COLORS: Average, 1% low, 0.1% low
+// (one blue, light to dark). Text always uses the text colours.
 
 // Colours come from the theme (styles.css), so they're written as style, not attributes.
 export const SERIES = ['var(--c-s1)', 'var(--c-s2)'];
@@ -27,8 +22,7 @@ export function niceTicks(lo, hi, count = 5) {
   return out;
 }
 
-// Ticks from 0 up to the first nice tick at or above hi, so the longest bar
-// always ends inside the axis.
+// Ticks from 0 to the first nice tick at or above hi: the longest bar ends inside.
 function zeroAxis(hi) {
   let ticks = niceTicks(0, hi, 5);
   const step = ticks.length > 1 ? ticks[1] - ticks[0] : hi || 1;

@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS stability_events (
   at INTEGER NOT NULL, kind TEXT NOT NULL, severity TEXT NOT NULL, source TEXT, event_id INTEGER, message TEXT
 );
 CREATE INDEX IF NOT EXISTS stability_events_driver ON stability_events(driver_version);
+CREATE TABLE IF NOT EXISTS session_logs (session_id INTEGER NOT NULL, at INTEGER NOT NULL, message TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS session_logs_session ON session_logs(session_id);
 `;
 
 const RUN_COLUMNS = {
@@ -64,6 +66,9 @@ const RUN_COLUMNS = {
   // A run you left out (Leaderboard → driver → runs): kept and listed, but not
   // in the scores, the charts or the frame-time graphs.
   leftOut: 'left_out',
+  // How the counted part was found (shared/method.cjs): 1 = 5 s after the start
+  // signal (before 1.0.6, and its fallback), 2 = once frames were steady.
+  method: 'method',
 };
 
 // Columns added after the first release of a table.
@@ -77,6 +82,7 @@ const MIGRATIONS = [
   ['sessions', 'excluded', 'INTEGER'],
   ['runs', 'start_signal_s', 'REAL'], ['runs', 'start_wait_s', 'REAL'], ['runs', 'start_how', 'TEXT'],
   ['runs', 'left_out', 'INTEGER'],
+  ['runs', 'method', 'INTEGER', "UPDATE runs SET method = CASE WHEN start_how = 'steady' THEN 2 ELSE 1 END"],
 ];
 
 function toBlob(frameTimes) {
@@ -131,8 +137,24 @@ class ResultsDb {
   }
 
   listSessions() {
-    return this.db.prepare('SELECT id, driver_version AS driverVersion, gpu_name AS gpuName, started_at AS startedAt, ended_at AS endedAt, status, note, os_build AS osBuild, COALESCE(excluded, 0) AS excluded FROM sessions ORDER BY started_at').all()
+    return this.db.prepare(`SELECT id, driver_version AS driverVersion, gpu_name AS gpuName, started_at AS startedAt, ended_at AS endedAt, status, note, os_build AS osBuild, COALESCE(excluded, 0) AS excluded,
+      (SELECT COUNT(*) FROM session_logs l WHERE l.session_id = sessions.id) AS logLines FROM sessions ORDER BY started_at`).all()
       .map((s) => ({ ...s, excluded: !!s.excluded }));
+  }
+
+  // --- a test's log: every line, as shown on the Run test page ---
+  addLog(sessionId, at, message) {
+    this.db.prepare('INSERT INTO session_logs (session_id, at, message) VALUES (?, ?, ?)').run(sessionId, at, String(message));
+  }
+
+  sessionLog(sessionId) {
+    return this.db.prepare('SELECT at, message FROM session_logs WHERE session_id = ? ORDER BY rowid').all(sessionId).map((l) => ({ ...l }));
+  }
+
+  // The newest test that has a saved log: { id, lines } or null.
+  lastSessionLog() {
+    const row = this.db.prepare('SELECT session_id AS id FROM session_logs ORDER BY rowid DESC LIMIT 1').get();
+    return row ? { id: row.id, lines: this.sessionLog(row.id) } : null;
   }
 
   setSessionExcluded(id, excluded) {
@@ -206,7 +228,10 @@ class ResultsDb {
     const ids = this.db.prepare('SELECT id FROM runs WHERE session_id = ?').all(id).map((r) => r.id);
     const n = this.deleteRuns(ids);
     const legs = this.db.prepare('SELECT COUNT(*) AS n FROM stability_legs WHERE session_id = ?').get(id).n;
-    if (!legs) this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
+    if (!legs) {
+      this.db.prepare('DELETE FROM session_logs WHERE session_id = ?').run(id);
+      this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
+    }
     return n;
   }
 

@@ -1,0 +1,242 @@
+'use strict';
+// 1.0.7: how each run was measured (and the note when drivers differ), saved
+// test logs, What's new, and the test-finished notification's words.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
+const { ResultsDb } = require('../main/db.cjs');
+const { Service } = require('../main/service.cjs');
+const { methodOf, methodCheck, methodNote } = require('../shared/method.cjs');
+const { parseChangelog, whatsNew } = require('../shared/whatsnew.cjs');
+const { endNotice, logText } = require('../shared/notify.cjs');
+
+function tmp() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gdt-107-'));
+  return { dir, file: path.join(dir, 'r.db'), done: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+// Counted runs of one benchmark: { version, method, avg, p1, p01 }.
+let nextAt = 1;
+const run = (version, method, avg, p1 = avg * 0.7, p01 = avg * 0.6, key = 'heaven@2560x1440') => ({
+  driverVersion: version, benchKey: key, benchName: key === 'heaven@2560x1440' ? 'Heaven' : 'FurMark', isWarmup: false, valid: true, capped: false,
+  method, avgFps: avg, p1Low: p1, p01Low: p01, startedAt: nextAt++,
+});
+
+test('method: from the stored number, or from how the start was found (older runs)', () => {
+  assert.equal(methodOf({ method: 2 }), 2);
+  assert.equal(methodOf({ method: 1, startHow: 'steady' }), 1);
+  assert.equal(methodOf({ startHow: 'steady' }), 2);
+  assert.equal(methodOf({ startHow: 'fallback' }), 1);
+  assert.equal(methodOf({}), 1);
+});
+
+test('an older database gets the method column, filled in from start_how', () => {
+  const t = tmp();
+  let db = new ResultsDb(t.file);
+  const sid = db.startSession('621.35', 'GPU');
+  const base = { sessionId: sid, driverVersion: '621.35', benchKey: 'a', benchName: 'A', runIndex: 1, isWarmup: false, valid: true, startedAt: 1, avgFps: 100 };
+  db.insertRun({ ...base, startHow: 'steady' });
+  db.insertRun({ ...base, startHow: 'fallback' });
+  db.insertRun({ ...base });
+  db.close();
+  const raw = new DatabaseSync(t.file);
+  raw.exec('ALTER TABLE runs DROP COLUMN method; DROP TABLE session_logs;');
+  raw.close();
+  db = new ResultsDb(t.file);
+  assert.deepEqual(db.listRuns().map((r) => r.method), [2, 1, 1]);
+  assert.deepEqual(db.listSessions().map((s) => s.logLines), [0], 'the log table is back, empty');
+  db.close();
+  t.done();
+});
+
+test('measured differently: listed where the shift is bigger than run-to-run noise', () => {
+  // Heaven: 621.35 has both ways; the older way is ~1.4% higher on average, the lows
+  // the same (as measured on 2026-12-13), runs within 0.2%.
+  const h = (v, m, a) => run(v, m, a, 174, 140);
+  const runs = [
+    h('621.35', 1, 267.6), h('621.35', 1, 267.9), h('621.35', 2, 264.0), h('621.35', 2, 264.2),
+    h('617.14', 1, 265.0), h('617.14', 1, 265.3),
+    h('621.12', 2, 263.0), h('621.12', 2, 263.1),
+  ];
+  const [m, ...rest] = methodCheck(runs);
+  assert.equal(rest.length, 0);
+  assert.equal(m.key, 'heaven@2560x1440');
+  assert.deepEqual(m.older, ['617.14']);
+  assert.deepEqual(m.mixed, ['621.35']);
+  assert.equal(m.shift.metric, 'avgFps');
+  assert.ok(Math.abs(m.shift.pct - 1.4) < 0.1, `shift ${m.shift.pct}`);
+  const note = methodNote([m]);
+  assert.match(note, /On Heaven, 617\.14 was measured only the older way, and 621\.35 has runs measured both ways\. The older way gives average FPS about 1\.4% higher on Heaven\./);
+  // The same drivers on several benchmarks: one sentence.
+  const two = methodNote([{ ...m, shift: null }, { ...m, name: 'FurMark', shift: null }]);
+  assert.match(two, /On Heaven and FurMark, 617\.14 was measured only the older way, and 621\.35 has runs measured both ways\. To compare fairly, test the drivers measured only the older way again \(Retest unsure benchmarks does the installed one\), then leave out their older tests\. For drivers with runs measured both ways, leave out their older tests\.$/);
+  assert.match(methodNote([{ ...m, older: [] }]), / To compare fairly, for drivers with runs measured both ways, leave out their older tests\.$/);
+  assert.doesNotMatch(methodNote([{ ...m, mixed: [] }]), /both ways/);
+});
+
+test('measured differently: not listed when the shift is within noise, or only one driver ran it', () => {
+  // FurMark: both ways agree within its spread.
+  const fm = (v, m, a) => run(v, m, a, a * 0.93, a * 0.9, 'fm');
+  assert.deepEqual(methodCheck([fm('621.35', 1, 36.9), fm('621.35', 1, 36.6), fm('621.35', 2, 36.7), fm('621.35', 2, 36.8), fm('617.14', 1, 36.5)]), []);
+  assert.deepEqual(methodCheck([run('621.35', 1, 267), run('621.35', 2, 264)]), [], 'one driver: nothing to compare');
+  // Every driver measured the same (older) way: nothing to say.
+  assert.deepEqual(methodCheck([run('621.35', 1, 267), run('617.14', 1, 265)]), []);
+  // No driver has both yet: listed, shift unknown.
+  const [m] = methodCheck([run('621.35', 2, 264), run('617.14', 1, 265)]);
+  assert.deepEqual([m.older, m.mixed, m.shift], [['617.14'], [], null]);
+  assert.equal(methodNote([]), '');
+  // Warm-ups, failed and capped runs are ignored.
+  assert.deepEqual(methodCheck([run('621.35', 2, 264), { ...run('617.14', 1, 265), isWarmup: true }, { ...run('617.14', 1, 265), capped: true }]), []);
+});
+
+function svcWith(rows) {
+  const t = tmp();
+  const db = new ResultsDb(t.file);
+  const sid = db.startSession('600.00', 'GPU');
+  for (const r of rows) db.insertRun({ sessionId: sid, runIndex: 1, ...r });
+  const svc = Object.assign(Object.create(Service.prototype), { db, tools: {}, folderVersions: () => [], osBuild: null, defaultResolution: { width: 2560, height: 1440 } });
+  return { svc, db, done: () => { db.close(); t.done(); } };
+}
+
+test('the leaderboard carries the note and marks the drivers’ benchmarks', () => {
+  const { svc, done } = svcWith([
+    run('621.35', 1, 267.6), run('621.35', 1, 267.9), run('621.35', 2, 264.0), run('621.35', 2, 264.2),
+    run('617.14', 1, 265.0), run('617.14', 1, 265.3), run('621.12', 2, 263.0), run('621.12', 2, 263.1),
+  ]);
+  const lb = svc.leaderboard();
+  assert.match(lb.methodNote, /^Some results were measured differently/);
+  const mark = (v) => lb.rows.find((r) => r.version === v).benches[0].method;
+  assert.equal(mark('617.14')[0], 'measured the older way');
+  assert.equal(mark('621.35')[0], 'measured both ways');
+  assert.equal(mark('621.12'), undefined);
+  done();
+});
+
+test('Retest unsure benchmarks includes those measured only the older way on this driver', () => {
+  const { svc, done } = svcWith([run('621.35', 2, 264.0), run('621.35', 2, 264.1), run('617.14', 1, 265.0), run('617.14', 1, 265.1)]);
+  svc.tools = { heaven: { path: 'x' } };
+  svc.settings = () => ({ baseline: null, weights: null });
+  svc.testSettings = () => ({});
+  const plan = svc.retestPlan('617.14');
+  assert.equal(plan.benches.length, 1);
+  assert.deepEqual(plan.benches[0].why, ['older']);
+  assert.match(plan.after, /after retesting, leave out their older test/);
+  assert.equal(svc.retestPlan('621.35'), null, 'its own runs are the newer way');
+  done();
+});
+
+test('a test’s log is saved line by line, listed, and deleted with the test', () => {
+  const t = tmp();
+  const db = new ResultsDb(t.file);
+  const a = db.startSession('600.00', 'GPU');
+  const b = db.startSession('600.00', 'GPU');
+  db.addLog(a, 1, 'Testing driver 600.00');
+  db.addLog(a, 2, 'Run 1 · 100 FPS');
+  db.addLog(b, 3, 'Testing again');
+  assert.deepEqual(db.sessionLog(a), [{ at: 1, message: 'Testing driver 600.00' }, { at: 2, message: 'Run 1 · 100 FPS' }]);
+  assert.deepEqual(db.listSessions().map((s) => s.logLines), [2, 1]);
+  assert.deepEqual(db.lastSessionLog(), { id: b, lines: [{ at: 3, message: 'Testing again' }] });
+  db.setSessionExcluded(a, true);
+  assert.equal(db.sessionLog(a).length, 2, 'leaving a test out keeps its log');
+  db.deleteSession(a);
+  assert.deepEqual(db.sessionLog(a), []);
+  db.close();
+  t.done();
+});
+
+test('the runner saves every line it logs to the running test, and nothing outside one', () => {
+  const { Runner } = require('../main/runner.cjs');
+  const saved = [];
+  const r = new Runner({ db: { addLog: (id, at, m) => saved.push([id, m]) }, tools: {} });
+  const shown = [];
+  r.on('log', (l) => shown.push(l.message));
+  r.log('before');
+  r.logSession = 7;
+  r.log('during');
+  r.logSession = null;
+  r.log('after');
+  assert.deepEqual(shown, ['before', 'during', 'after']);
+  assert.deepEqual(saved, [[7, 'during']]);
+  // A database error never stops the line showing.
+  const r2 = new Runner({ db: { addLog: () => { throw new Error('locked'); } }, tools: {} });
+  r2.logSession = 1;
+  const seen = [];
+  r2.on('log', (l) => seen.push(l.message));
+  r2.log('still shown');
+  assert.deepEqual(seen, ['still shown']);
+});
+
+test('log text: a heading, then time and message per line', () => {
+  const text = logText([{ at: 0, message: 'a' }, { at: 1000, message: 'b' }], { driverVersion: '621.35', startedAt: 0 });
+  const lines = text.split('\n');
+  assert.match(lines[0], /^DriverDuel test on driver 621\.35, /);
+  assert.equal(lines[1], '');
+  assert.match(lines[2], /  a$/);
+  assert.match(lines[3], /  b$/);
+});
+
+test('the changelog has this version’s notes, and every release so far', () => {
+  const root = path.join(__dirname, '..');
+  const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const entries = parseChangelog(fs.readFileSync(path.join(root, 'resources', 'changelog.md'), 'utf8'));
+  assert.equal(entries[0].version, version, 'newest first, and it is this version');
+  assert.deepEqual(entries.map((e) => e.version).slice(-4), ['1.0.6', '1.0.5', '1.0.4', '1.0.3']);
+  for (const e of entries) assert.ok(e.lines.length > 0, `${e.version} has notes`);
+});
+
+test('What’s new: skipped versions newest first; nothing on a fresh install or once seen', () => {
+  const entries = parseChangelog('# x\n\n## 1.0.9\n\n- nine\n\n## 1.0.8\n- eight\n## 1.0.7\n- seven\n## 1.0.6\n- six\n');
+  assert.deepEqual(entries.map((e) => [e.version, e.lines]), [['1.0.9', ['- nine']], ['1.0.8', ['- eight']], ['1.0.7', ['- seven']], ['1.0.6', ['- six']]]);
+  const v = (o) => whatsNew(entries, o).entries.map((e) => e.version);
+  assert.deepEqual(v({ current: '1.0.9', seen: '1.0.7' }), ['1.0.9', '1.0.8']);
+  assert.deepEqual(v({ current: '1.0.8', seen: '1.0.7' }), ['1.0.8'], 'never a version newer than this one');
+  assert.deepEqual(v({ current: '1.0.9', seen: '1.0.9' }), []);
+  assert.deepEqual(v({ current: '1.0.7', seen: null, hasResults: false }), [], 'fresh install');
+  assert.deepEqual(v({ current: '1.0.7', seen: null, hasResults: true }), ['1.0.7'], 'updated from 1.0.6 or older');
+  assert.equal(whatsNew(entries, { current: '1.0.9', seen: '1.0.7' }).seen, '1.0.9');
+});
+
+test('What’s new through the service: shown until Got it; a fresh install remembers its version at once', () => {
+  const t = tmp();
+  const db = new ResultsDb(t.file);
+  const svc = Object.assign(Object.create(Service.prototype), { db, version: '1.0.7' });
+  assert.deepEqual(svc.whatsNew().entries, [], 'fresh install');
+  assert.equal(db.getSetting('whatsNewSeen'), '1.0.7');
+  db.setSetting('whatsNewSeen', null);
+  db.startSession('600.00', 'GPU'); // results from an older version
+  assert.deepEqual(svc.whatsNew().entries.map((e) => e.version), ['1.0.7']);
+  assert.deepEqual(svc.whatsNew().entries.map((e) => e.version), ['1.0.7'], 'still there until Got it');
+  assert.deepEqual(svc.whatsNew({ seen: true }).entries, []);
+  assert.deepEqual(svc.whatsNew().entries, []);
+  assert.deepEqual(svc.whatsNew({ all: true }).entries.map((e) => e.version), ['1.0.7'], 'Settings → Updates shows it again');
+  db.close();
+  t.done();
+});
+
+test('build/notes.cjs writes the release notes from the changelog', () => {
+  const { execFileSync } = require('node:child_process');
+  const root = path.join(__dirname, '..');
+  const file = path.join(root, 'build', 'release-notes.md');
+  const before = fs.readFileSync(file, 'utf8');
+  try {
+    execFileSync(process.execPath, [path.join(root, 'build', 'notes.cjs')], { stdio: 'pipe' });
+    const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+    const entry = parseChangelog(fs.readFileSync(path.join(root, 'resources', 'changelog.md'), 'utf8')).find((e) => e.version === version);
+    assert.equal(fs.readFileSync(file, 'utf8'), `${entry.lines.join('\n')}\n`);
+  } finally {
+    fs.writeFileSync(file, before);
+  }
+});
+
+test('notification words: the result when it finished, the reason when it didn’t', () => {
+  assert.deepEqual(endNotice({ status: 'done', driverVersion: '621.35', summary: 'Test finished · 47 min · 12 counted runs · stress test passed' }),
+    { title: 'Test finished · 621.35', body: '47 min · 12 counted runs · stress test passed' });
+  const stopped = endNotice({ status: 'stopped', driverVersion: '621.35', note: 'FPS became capped part-way through the test, so it stopped there. Turn off V-Sync.', summary: 'Test stopped · 12 min · 4 counted runs' });
+  assert.equal(stopped.title, 'Test stopped · 621.35');
+  assert.equal(stopped.body, 'FPS became capped part-way through the test, so it stopped there.\n12 min · 4 counted runs');
+  assert.equal(endNotice({ status: 'cancelled', note: 'Stopped by you', summary: 'Test stopped by you · 1 min' }).body, '1 min', 'no reason needed');
+  assert.equal(endNotice({ status: 'error', note: 'x'.repeat(300), summary: 'Test ended with an error · 1 min' }).body.split('\n')[0].length, 158);
+});

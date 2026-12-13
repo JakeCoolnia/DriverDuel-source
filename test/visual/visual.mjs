@@ -55,6 +55,9 @@ export async function visual({ update = UPDATE } = {}) {
   const scrollTo = (sel) => page.eval(`document.querySelector(${JSON.stringify(sel)}).scrollIntoView({ block: 'start' }); return true;`);
   try {
     await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 840, deviceScaleFactor: 1, mobile: false });
+    // Dates and times show in the PC's own time zone and language: the same on every PC here.
+    await page.send('Emulation.setTimezoneOverride', { timezoneId: process.env.VISUAL_TZ || 'Australia/Sydney' });
+    await page.send('Emulation.setLocaleOverride', { locale: 'en-US' });
     await page.eval("const s = document.createElement('style'); s.textContent = '*{transition:none!important;animation:none!important;caret-color:transparent!important}'; document.head.appendChild(s); return true;");
     await until(page, "return document.querySelector('#page-leaderboard .best')", 20000);
     await shoot('leaderboard');

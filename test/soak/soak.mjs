@@ -124,7 +124,14 @@ async function soakWindow(endAt, samples) {
     }
     const r = await measure(page);
     const m = await mainMemory(main);
-    samples.push({ min: (Date.now() - t0) / 60000, heapMB: r.heapMB, nodes: r.nodes, listeners: r.listeners, mainHeapMB: m.heapMB, totalMB: appPrivateMB(data) });
+    // Where the nodes are (2026-12-14: a 2 h soak grew 2600 nodes from minute 42
+    // that a replay at 100× speed didn't): elements on each page, log lines, and
+    // whether the window was hidden, unfocused, or had Windows accessibility on.
+    const d = await page.eval(`const pages = {}; for (const p of document.querySelectorAll('[id^="page-"]')) pages[p.id.slice(5)] = p.getElementsByTagName('*').length;
+      const log = document.getElementById('log');
+      return { elements: document.getElementsByTagName('*').length, pages, logLines: log ? log.childElementCount : null, logs: document.querySelectorAll('.log').length, hidden: document.hidden, focus: document.hasFocus() };`);
+    const ax = await main.send('Runtime.evaluate', { expression: "process.mainModule.require('electron').app.isAccessibilitySupportEnabled()", returnByValue: true });
+    samples.push({ min: (Date.now() - t0) / 60000, heapMB: r.heapMB, nodes: r.nodes, listeners: r.listeners, mainHeapMB: m.heapMB, totalMB: appPrivateMB(data), ...d, accessibility: ax.result.value });
   }
   await main.send('Runtime.evaluate', { expression: 'clearInterval(globalThis.__soak)' });
   const errors = [...app.errors];
@@ -155,7 +162,7 @@ check(`test process memory ${m0.mb} → ${m1.mb} MB (${mainSlope.toFixed(1)} MB/
 check(`test process handles ${m0.handles} → ${m1.handles} (${handleSlope.toFixed(0)}/h)`, handleSlope < 50);
 check(`fake processes running at once: at most ${Math.max(...mainSamples.map((s) => s.fakes))}; left after: ${a.left.length}`, a.left.length === 0 && Math.max(...mainSamples.map((s) => s.fakes)) <= 12, false);
 check(`window heap ${w0.heapMB.toFixed(2)} → ${w1.heapMB.toFixed(2)} MB (${slopePerHour(winSamples, 'heapMB').toFixed(2)} MB/h)`, slopePerHour(winSamples, 'heapMB') < 1);
-check(`window DOM nodes ${w0.nodes} → ${w1.nodes}`, w1.nodes - w0.nodes < 300);
+check(`window DOM nodes ${w0.nodes} → ${w1.nodes} (elements ${w0.elements} → ${w1.elements}, log lines ${w0.logLines} → ${w1.logLines}${winSamples.some((x) => x.accessibility) ? `, Windows accessibility on from minute ${Math.round(winSamples.find((x) => x.accessibility).min)}` : ''}${winSamples.some((x) => x.hidden) ? ', window hidden at times' : ''})`, w1.nodes - w0.nodes < 300);
 check(`window listeners ${w0.listeners} → ${w1.listeners}`, w1.listeners - w0.listeners <= 10);
 check(`main process heap ${w0.mainHeapMB.toFixed(1)} → ${w1.mainHeapMB.toFixed(1)} MB`, slopePerHour(winSamples, 'mainHeapMB') < 2);
 check(`all app processes ${w0.totalMB} → ${w1.totalMB} MB (${slopePerHour(winSamples, 'totalMB').toFixed(1)} MB/h)`, slopePerHour(winSamples, 'totalMB') < 15);

@@ -17,7 +17,7 @@ function readDb(dir) {
   const q = (sql) => db.prepare(sql).all();
   const out = {
     sessions: q('SELECT * FROM sessions ORDER BY id'),
-    runs: q('SELECT id, bench_key, run_index, is_warmup, valid, error, warning, tool_result, avg_fps, p1_low, frames, util_avg, gpu_clock_avg, capped, present_mode, runtime, start_signal_s, start_wait_s, start_how, length(frame_times) AS ft FROM runs ORDER BY id'),
+    runs: q('SELECT id, bench_key, run_index, is_warmup, valid, error, warning, tool_result, avg_fps, p1_low, frames, util_avg, gpu_clock_avg, capped, present_mode, runtime, start_signal_s, start_wait_s, start_how, first_frame_s, length(frame_times) AS ft FROM runs ORDER BY id'),
     legs: q('SELECT * FROM stability_legs ORDER BY id'),
     events: q('SELECT * FROM stability_events ORDER BY id'),
     logs: q('SELECT session_id, message FROM session_logs ORDER BY rowid'),
@@ -69,6 +69,8 @@ const SCENARIOS = {
       // Timing is only logged when a step is slow; nothing is slow here.
       const slow = out.filter((o) => o.type === 'log' && /took longer than usual/.test(o.message));
       assert.deepEqual(slow.map((o) => o.message), [], 'no slow steps');
+      // Each run keeps its first-frame time (the usual time for the next ones).
+      assert.ok(db.runs.every((r) => r.first_frame_s > 0 && r.first_frame_s < 10), db.runs.map((r) => `${r.bench_key} ${r.first_frame_s}`).join(' / '));
       const counted = db.runs.filter((r) => r.valid && !r.is_warmup).length;
       const last = out.filter((o) => o.type === 'log').at(-1).message;
       assert.match(last, new RegExp(`^Test finished · \\d+ min( \\d+ s)? · ${counted} counted runs · stress test passed$`), last);

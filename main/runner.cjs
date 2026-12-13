@@ -199,12 +199,16 @@ function programStartFailed(bench, toolPath, sinceMs) {
 // The steps around a run, only when one took longer than usual (on the
 // developer's PC: first frame 3.1 s, recording stop 2.1 s, Event Log 2.4 s).
 // "took longer than usual: first frame 12.4 s after launch (usually under 10 s)"
-const SLOW = { firstFrameS: 10, recordingStopS: 3, eventLogExtraS: 2 };
-function slowTiming(t) {
+// The first frame is compared with the same benchmark's earlier runs on this PC
+// (usualS): slow only past 1.5× that. With none yet, the limit is limitS (a
+// FurMark video memory load takes about 1 s per GB to fill) or 10 s.
+const SLOW = { firstFrameS: 10, recordingStopS: 3, eventLogExtraS: 2, usualTimes: 1.5 };
+function slowTiming(t, { usualS = null, limitS = SLOW.firstFrameS } = {}) {
   if (!t) return null;
   const parts = [];
-  if (Number.isFinite(t.firstFrameS) && t.firstFrameS > SLOW.firstFrameS) {
-    parts.push(`first frame ${t.firstFrameS.toFixed(1)} s after launch (usually under ${SLOW.firstFrameS} s)`);
+  const limit = usualS != null ? Math.max(SLOW.firstFrameS, usualS * SLOW.usualTimes) : limitS;
+  if (Number.isFinite(t.firstFrameS) && t.firstFrameS > limit) {
+    parts.push(`first frame ${t.firstFrameS.toFixed(1)} s after launch (usually ${usualS != null ? `about ${usualS.toFixed(1)}` : `under ${limit}`} s)`);
   }
   if (Number.isFinite(t.recordingStopS) && t.recordingStopS > SLOW.recordingStopS) {
     parts.push(`frame recording stopped ${t.recordingStopS.toFixed(1)} s after the benchmark closed (usually about 2 s)`);
@@ -591,6 +595,9 @@ class Runner extends EventEmitter {
     const run = { ...base, startedAt, source: 'presentmon', exitCode: out.exitCode, ...telemetry, toolResult: out.ownResult ? out.ownResult.text : null };
     if (out.start) Object.assign(run, { startSignalS: out.start.signalS, startWaitS: out.start.waitS, startHow: out.start.how });
     run.method = methodOf(run);
+    if (out.timing && Number.isFinite(out.timing.firstFrameS)) run.firstFrameS = out.timing.firstFrameS;
+    // Before this run is saved: how long this benchmark usually takes to start.
+    const usualFirstS = this.db.usualFirstFrame ? this.db.usualFirstFrame(base.benchKey) : null;
     delete run.samples;
 
     let error = out.error || null;
@@ -679,7 +686,8 @@ class Runner extends EventEmitter {
     else this.log(`${base.benchName} ${label}: avg ${run.avgFps.toFixed(1)} · 1% low ${run.p1Low.toFixed(1)} · 0.1% low ${run.p01Low.toFixed(1)} FPS`);
     if (run.toolResult) this.log(run.toolResult);
     if (out.start && !error) this.log(`${base.benchName} ${label}: ${out.start.text}.`);
-    const slow = slowTiming(out.timing);
+    const vramGb = Number(s.opts && s.opts.vram) || 0;
+    const slow = slowTiming(out.timing, { usualS: usualFirstS, limitS: SLOW.firstFrameS + vramGb });
     if (slow) this.log(`${base.benchName} ${label} ${slow}`);
     if (run.presentMode && this.loggedHow.get(base.benchName) !== run.presentMode) {
       this.loggedHow.set(base.benchName, run.presentMode);
@@ -1176,7 +1184,7 @@ class Runner extends EventEmitter {
     if (setupError) this.log(`Stress ${index}/${count} couldn't finish: ${setupError}`);
     const infos = events.filter((e) => e.severity === 'info').length;
     this.log(`Stress ${index}/${count}: ${result} · ran ${fmtDuration(ranS)} · ${hitches} long frame${hitches === 1 ? '' : 's'} · ${events.filter((e) => e.severity === 'fail').length} problem(s)${infos ? ` · ${infos} not counted (other devices)` : ''}`);
-    const slow = slowTiming(legTiming);
+    const slow = slowTiming(legTiming, { limitS: SLOW.firstFrameS + (Number(s.opts && s.opts.vram) || 0) });
     if (slow) this.log(`Stress ${index}/${count} ${slow}`);
     this.emit('stability', { legId, result, driverVersion: driver.version });
     return result;

@@ -69,6 +69,9 @@ const RUN_COLUMNS = {
   // How the counted part was found (shared/method.cjs): 1 = 5 s after the start
   // signal (before 1.0.6, and its fallback), 2 = once frames were steady.
   method: 'method',
+  // Seconds from launch to the benchmark's first frame (the "took longer than
+  // usual" check compares it with this benchmark's earlier runs).
+  firstFrameS: 'first_frame_s',
 };
 
 // Columns added after the first release of a table.
@@ -83,6 +86,7 @@ const MIGRATIONS = [
   ['runs', 'start_signal_s', 'REAL'], ['runs', 'start_wait_s', 'REAL'], ['runs', 'start_how', 'TEXT'],
   ['runs', 'left_out', 'INTEGER'],
   ['runs', 'method', 'INTEGER', "UPDATE runs SET method = CASE WHEN start_how = 'steady' THEN 2 ELSE 1 END"],
+  ['runs', 'first_frame_s', 'REAL'],
 ];
 
 function toBlob(frameTimes) {
@@ -140,6 +144,16 @@ class ResultsDb {
     return this.db.prepare(`SELECT id, driver_version AS driverVersion, gpu_name AS gpuName, started_at AS startedAt, ended_at AS endedAt, status, note, os_build AS osBuild, COALESCE(excluded, 0) AS excluded,
       (SELECT COUNT(*) FROM session_logs l WHERE l.session_id = sessions.id) AS logLines FROM sessions ORDER BY started_at`).all()
       .map((s) => ({ ...s, excluded: !!s.excluded }));
+  }
+
+  // How long this benchmark (with these settings) usually takes to draw its
+  // first frame on this PC: the median of its last 10 good runs, or null.
+  usualFirstFrame(benchKey) {
+    const v = this.db.prepare('SELECT first_frame_s AS s FROM runs WHERE bench_key = ? AND valid = 1 AND first_frame_s IS NOT NULL ORDER BY id DESC LIMIT 10')
+      .all(benchKey).map((r) => r.s).sort((a, b) => a - b);
+    if (!v.length) return null;
+    const m = v.length >> 1;
+    return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
   }
 
   // --- a test's log: every line, as shown on the Run test page ---

@@ -43,11 +43,12 @@ test('an older database gets the method column, filled in from start_how', () =>
   db.insertRun({ ...base });
   db.close();
   const raw = new DatabaseSync(t.file);
-  raw.exec('ALTER TABLE runs DROP COLUMN method; DROP TABLE session_logs;');
+  raw.exec('ALTER TABLE runs DROP COLUMN method; ALTER TABLE runs DROP COLUMN first_frame_s; DROP TABLE session_logs;');
   raw.close();
   db = new ResultsDb(t.file);
   assert.deepEqual(db.listRuns().map((r) => r.method), [2, 1, 1]);
   assert.deepEqual(db.listSessions().map((s) => s.logLines), [0], 'the log table is back, empty');
+  assert.deepEqual(db.listRuns().map((r) => r.firstFrameS), [null, null, null], 'first-frame column added, empty');
   db.close();
   t.done();
 });
@@ -167,6 +168,43 @@ test('the runner saves every line it logs to the running test, and nothing outsi
   r2.on('log', (l) => seen.push(l.message));
   r2.log('still shown');
   assert.deepEqual(seen, ['still shown']);
+});
+
+test('first frame: each run saves it; the usual time is the median of the benchmark’s last 10 good runs', () => {
+  const t = tmp();
+  const db = new ResultsDb(t.file);
+  const sid = db.startSession('621.47', 'GPU');
+  const base = { sessionId: sid, driverVersion: '621.47', benchName: 'FurMark', runIndex: 1, isWarmup: false, valid: true, startedAt: 1, avgFps: 34 };
+  const key = 'furmark-gl@2560x1440~msaa=8,vram=12';
+  assert.equal(db.usualFirstFrame(key), null, 'nothing yet');
+  db.insertRun({ ...base, benchKey: key, firstFrameS: 13.8 });
+  assert.equal(db.usualFirstFrame(key), 13.8);
+  db.insertRun({ ...base, benchKey: key, firstFrameS: 13.2 });
+  assert.equal(db.usualFirstFrame(key), 13.5, 'two runs: halfway');
+  db.insertRun({ ...base, benchKey: key, firstFrameS: 60, valid: false, error: 'hang' });
+  db.insertRun({ ...base, benchKey: key });
+  db.insertRun({ ...base, benchKey: 'heaven@2560x1440', firstFrameS: 8 });
+  assert.equal(db.usualFirstFrame(key), 13.5, 'failed runs, runs without it and other benchmarks don’t count');
+  for (let i = 0; i < 10; i++) db.insertRun({ ...base, benchKey: key, firstFrameS: 20 + i });
+  assert.equal(db.usualFirstFrame(key), 24.5, 'only the last 10');
+  assert.equal(db.listRuns().find((r) => r.benchKey === 'heaven@2560x1440').firstFrameS, 8);
+  db.close();
+  t.done();
+});
+
+test('took longer than usual: against this benchmark’s usual first frame, or its video memory load', () => {
+  const { slowTiming } = require('../main/runner.cjs');
+  const furmark = (s) => ({ firstFrameS: s, recordingStopS: 2, eventLogS: 2.4, eventWaitS: 2 });
+  // FurMark with 12 GB of video memory load on the user's PC: 13.2–16.2 s, every run.
+  assert.equal(slowTiming(furmark(13.8), { usualS: 13.5 }), null);
+  assert.equal(slowTiming(furmark(16.2), { usualS: 13.5 }), null);
+  assert.equal(slowTiming(furmark(21), { usualS: 13.5 }), 'took longer than usual: first frame 21.0 s after launch (usually about 13.5 s)');
+  // No earlier runs: 10 s, plus 1 s per GB of video memory load.
+  assert.equal(slowTiming(furmark(13.8), { limitS: 22 }), null);
+  assert.equal(slowTiming(furmark(23), { limitS: 22 }), 'took longer than usual: first frame 23.0 s after launch (usually under 22 s)');
+  // A quick benchmark never warns under 10 s, however quick it usually is.
+  assert.equal(slowTiming(furmark(9), { usualS: 3 }), null);
+  assert.match(slowTiming(furmark(11), { usualS: 3 }), /first frame 11\.0 s after launch \(usually about 3\.0 s\)/);
 });
 
 test('log text: a heading, then time and message per line', () => {

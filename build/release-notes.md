@@ -1,4 +1,5 @@
 - Results measured differently are flagged. 1.0.6 changed where each run's count starts, which moved some numbers (Heaven's average FPS by about 1%). Where drivers were measured different ways and it shows in the numbers, the leaderboard says which, how much, and what to do; Retest unsure benchmarks includes them.
 - Every test's log is saved. Open a driver on the leaderboard → Tests → Log to read it, copy it or save it as a text file. After a restart, the Run test page shows the last test's log. Tests from before 1.0.7 have no saved log.
 - What's new: after an update, a card at the top of the leaderboard says what changed (this one). Settings → Updates shows it again.
-- A Windows notification when a test finishes, stops or fails, with the result or the reason. Click it to see the log. To turn it off: Settings → Notifications.
+- A Windows notification when a test finishes, stops or fails, with the result or the reason. Click it to see the log (Windows asks for admin rights first, as when DriverDuel starts). To turn it off: Settings → Notifications.
+- Fixed: the log said a benchmark "took longer than usual" on every FurMark run with a video memory load, which always takes longer to start. Each run now compares with how long that benchmark usually takes on your PC.

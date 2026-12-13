@@ -66,11 +66,13 @@ async function targets(port) {
  * opts.inspect: also attach to the main process (for its memory).
  */
 export async function launch(dataDir, { port = 9341, inspect = 0, args = [], env = {} } = {}) {
-  // Desktop shortcuts go in the test's own folder, never on your desktop.
+  // Desktop shortcuts go in the test's own folder, never on your desktop, and
+  // "Test finished" notifications go to a file in it, never to Windows.
   // The window counts as visible even when something covers it (a video playing
   // full screen on this PC), so timers that only run while it's shown still run.
   const visible = ['--disable-features=CalculateNativeWinOcclusion', '--disable-renderer-backgrounding', '--disable-background-timer-throttling'];
-  const argv = ['.', `--remote-debugging-port=${port}`, ...visible, '--data-dir', dataDir, '--desktop-dir', path.join(dataDir, 'desktop'), ...args];
+  const notify = args.includes('--notify-log') ? [] : ['--notify-log', path.join(dataDir, 'notify.jsonl')];
+  const argv = ['.', `--remote-debugging-port=${port}`, ...visible, '--data-dir', dataDir, '--desktop-dir', path.join(dataDir, 'desktop'), ...notify, ...args];
   if (inspect) argv.unshift(`--inspect=${inspect}`);
   const proc = spawn(electronPath, argv, { cwd: root, env: { ...process.env, ...env }, stdio: 'ignore' });
   const started = Date.now();

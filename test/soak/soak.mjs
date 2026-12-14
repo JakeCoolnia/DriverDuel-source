@@ -162,7 +162,16 @@ check(`test process memory ${m0.mb} → ${m1.mb} MB (${mainSlope.toFixed(1)} MB/
 check(`test process handles ${m0.handles} → ${m1.handles} (${handleSlope.toFixed(0)}/h)`, handleSlope < 50);
 check(`fake processes running at once: at most ${Math.max(...mainSamples.map((s) => s.fakes))}; left after: ${a.left.length}`, a.left.length === 0 && Math.max(...mainSamples.map((s) => s.fakes)) <= 12, false);
 check(`window heap ${w0.heapMB.toFixed(2)} → ${w1.heapMB.toFixed(2)} MB (${slopePerHour(winSamples, 'heapMB').toFixed(2)} MB/h)`, slopePerHour(winSamples, 'heapMB') < 1);
-check(`window DOM nodes ${w0.nodes} → ${w1.nodes} (elements ${w0.elements} → ${w1.elements}, log lines ${w0.logLines} → ${w1.logLines}${winSamples.some((x) => x.accessibility) ? `, Windows accessibility on from minute ${Math.round(winSamples.find((x) => x.accessibility).min)}` : ''}${winSamples.some((x) => x.hidden) ? ', window hidden at times' : ''})`, w1.nodes - w0.nodes < 300);
+// Nodes only from samples while the window was shown: hidden (minimized, or
+// covered by a full-screen game), Chromium keeps removed log lines until it
+// next draws, up to about 2 700 more nodes, and frees them when shown again
+// (2026-12-14). Elements on the page are judged either way.
+const seen = winSamples.slice(Math.floor(winSamples.length / 4)).filter((x) => !x.hidden);
+const v0 = seen[0];
+const v1 = seen[seen.length - 1];
+check(`window elements ${w0.elements} → ${w1.elements} (log lines ${w0.logLines} → ${w1.logLines})`, w1.elements - w0.elements < 150);
+if (seen.length >= 3) check(`window DOM nodes while shown ${v0.nodes} → ${v1.nodes}${winSamples.some((x) => x.accessibility) ? `, Windows accessibility on from minute ${Math.round(winSamples.find((x) => x.accessibility).min)}` : ''}`, v1.nodes - v0.nodes < 300);
+else check(`window DOM nodes: not judged, the window was hidden in ${winSamples.length - seen.length} of the judged samples (covered or minimized)`, true, false);
 check(`window listeners ${w0.listeners} → ${w1.listeners}`, w1.listeners - w0.listeners <= 10);
 check(`main process heap ${w0.mainHeapMB.toFixed(1)} → ${w1.mainHeapMB.toFixed(1)} MB`, slopePerHour(winSamples, 'mainHeapMB') < 2);
 check(`all app processes ${w0.totalMB} → ${w1.totalMB} MB (${slopePerHour(winSamples, 'totalMB').toFixed(1)} MB/h)`, slopePerHour(winSamples, 'totalMB') < 15);

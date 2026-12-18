@@ -1,7 +1,7 @@
 {
   "name": "driverduel",
   "productName": "DriverDuel",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "Benchmark and compare the GPU drivers you install, ranked by 1% lows",
   "main": "main/main.cjs",
   "private": true,
@@ -36,6 +36,11 @@
   },
   "dependencies": {
     "electron-updater": "^6.8.11"
+  },
+  "overrides": {
+    "electron-updater": {
+      "semver": "^7.8.6"
+    }
   },
   "author": "JakeCoolnia",
   "build": {

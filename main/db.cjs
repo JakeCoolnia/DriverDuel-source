@@ -72,7 +72,28 @@ const RUN_COLUMNS = {
   // Seconds from launch to the benchmark's first frame (the "took longer than
   // usual" check compares it with this benchmark's earlier runs).
   firstFrameS: 'first_frame_s',
+  // Smoothness (shared/smoothness.cjs, 1.0.8): % of frames within 20% of the
+  // surrounding second's typical frame, the slow frames with what was seen at
+  // each (labelled later, across the test's runs), and whether PresentMon gave
+  // GPU busy numbers.
+  steadyPct: 'steady_pct',
+  slowFrames: 'slow_frames',
+  smoothGpu: 'smooth_gpu',
 };
+
+// Slow frames are saved as compact rows: [atS, ms, typicalMs, gpuBusy, side, clock, usualClock, reasons].
+const SIDES = [null, 'gpu', 'game', 'unknown'];
+function packSlow(list) {
+  if (!Array.isArray(list)) return null;
+  const r1 = (v, d) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
+  return JSON.stringify(list.map((s) => [r1(s.atS, 3), r1(s.ms, 2), r1(s.typicalMs, 3), r1(s.gpuBusy, 2), Math.max(0, SIDES.indexOf(s.side)), r1(s.clock, 0), r1(s.usualClock, 0), s.reasons || null]));
+}
+function unpackSlow(text) {
+  if (!text) return null;
+  try {
+    return JSON.parse(text).map(([atS, ms, typicalMs, gpuBusy, side, clock, usualClock, reasons]) => ({ atS, ms, typicalMs, gpuBusy, side: SIDES[side] || null, clock, usualClock, reasons }));
+  } catch { return null; }
+}
 
 // Columns added after the first release of a table.
 const MIGRATIONS = [
@@ -87,6 +108,7 @@ const MIGRATIONS = [
   ['runs', 'left_out', 'INTEGER'],
   ['runs', 'method', 'INTEGER', "UPDATE runs SET method = CASE WHEN start_how = 'steady' THEN 2 ELSE 1 END"],
   ['runs', 'first_frame_s', 'REAL'],
+  ['runs', 'steady_pct', 'REAL'], ['runs', 'slow_frames', 'TEXT'], ['runs', 'smooth_gpu', 'INTEGER'],
 ];
 
 function toBlob(frameTimes) {
@@ -190,6 +212,7 @@ class ResultsDb {
     const cols = Object.keys(RUN_COLUMNS).filter((k) => run[k] !== undefined);
     const values = cols.map((k) => {
       if (k === 'frameTimes') return toBlob(run[k]);
+      if (k === 'slowFrames') return packSlow(run[k]);
       if (typeof run[k] === 'boolean') return run[k] ? 1 : 0;
       return run[k];
     });
@@ -197,9 +220,9 @@ class ResultsDb {
     return Number(this.db.prepare(sql).run(...values).lastInsertRowid);
   }
 
-  // All runs (or one) without raw frame times, camelCase.
+  // All runs (or one) without raw frame times or slow frames, camelCase.
   listRuns(id = null) {
-    const cols = Object.entries(RUN_COLUMNS).filter(([k]) => k !== 'frameTimes');
+    const cols = Object.entries(RUN_COLUMNS).filter(([k]) => k !== 'frameTimes' && k !== 'slowFrames');
     const sql = `SELECT id, ${cols.map(([, c]) => c).join(', ')} FROM runs ${id === null ? '' : 'WHERE id = ?'} ORDER BY started_at`;
     const rows = id === null ? this.db.prepare(sql).all() : this.db.prepare(sql).all(id);
     return rows.map((row) => {
@@ -209,8 +232,15 @@ class ResultsDb {
       out.valid = !!out.valid;
       out.capped = !!out.capped;
       out.leftOut = !!out.leftOut;
+      out.smoothGpu = !!out.smoothGpu;
       return out;
     });
+  }
+
+  // A run's slow frames as saved (unlabelled), or null for runs from before 1.0.8.
+  slowFrames(runId) {
+    const row = this.db.prepare('SELECT slow_frames FROM runs WHERE id = ?').get(runId);
+    return row ? unpackSlow(row.slow_frames) : null;
   }
 
   getRun(runId) {

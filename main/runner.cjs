@@ -8,6 +8,7 @@ const { computeMetrics, spreadPct } = require('../shared/metrics.cjs');
 const { getBenchmark, runPlan, testItems, stepSeconds } = require('./benchmarks.cjs');
 const { FrameLog, frameClock } = require('../shared/framelog.cjs');
 const { methodOf } = require('../shared/method.cjs');
+const { analyzeRun } = require('../shared/smoothness.cjs');
 const { detectStart, describeStart } = require('../shared/startdetect.cjs');
 const { Eta } = require('../shared/eta.cjs');
 const { detectDriver } = require('./driver.cjs');
@@ -606,7 +607,7 @@ class Runner extends EventEmitter {
     if (this.sleptSince(startedAt)) error = 'The PC went to sleep during this run, so it doesn’t count.';
     let present = null;
     if (!error && ctx.start && ctx.end) {
-      const { frameTimes, others, hows } = ctx.frames.window(ctx.start, ctx.end);
+      const { frameTimes, gpuBusy, gpuWait, others, hows } = ctx.frames.window(ctx.start, ctx.end);
       present = presentmon.summarizePresent(hows);
       if (present) {
         run.presentMode = presentmon.describePresent(present);
@@ -616,6 +617,7 @@ class Runner extends EventEmitter {
         if (frameTimes.length < 100) throw new Error(`Only ${frameTimes.length} frames were recorded. Was the benchmark minimized?`);
         Object.assign(run, computeMetrics(frameTimes));
         run.frameTimes = frameTimes;
+        Object.assign(run, this.smoothness(frameTimes, gpuBusy, gpuWait, sampler.clockSeries(ctx.start, ctx.end)));
         if (others > frameTimes.length * 0.05) this.log(`${others} frames from another window (an overlay?) were left out.`);
       } catch (err) {
         error = err.message;
@@ -696,7 +698,7 @@ class Runner extends EventEmitter {
       this.log(`${base.benchName}: frames reached the screen as ${run.presentMode}`);
     }
     if (run.warning) this.log(`⚠ ${run.warning}`);
-    const { frameTimes: _ft, ...summary } = run;
+    const { frameTimes: _ft, slowFrames: _slow, ...summary } = run;
     this.emit('run', summary);
     if (becameCapped) throw new CappedError(becameCapped);
     run.noDraw = !!out.noDraw;
@@ -749,7 +751,7 @@ class Runner extends EventEmitter {
       pid: child.pid, session: 'DriverDuelRun',
       // Frames go in at the time they were shown, not when PresentMon handed
       // them over (it does that in batches); lastFrameAt is when one last came.
-      onFrame: (ft, sc, how, shownMs, newestMs) => { const now = steady.now(); ctx.frames.push(ctx.clock(shownMs, now, newestMs), ft, sc, how); ctx.lastFrameAt = now; },
+      onFrame: (ft, sc, how, shownMs, newestMs, gpuBusy, gpuWait) => { const now = steady.now(); ctx.frames.push(ctx.clock(shownMs, now, newestMs), ft, sc, how, gpuBusy, gpuWait); ctx.lastFrameAt = now; },
     });
     this.monitor.focus(exeName, (r) => this.logFocus(bench.name, r));
     // Other programs' GPU time: counted from the first frame (after loading)
@@ -886,6 +888,18 @@ class Runner extends EventEmitter {
   }
 
   // The benchmark's window was brought to the front when it opened (or couldn't be).
+  // Smoothness of one run (shared/smoothness.cjs): saved with the run, and its
+  // slow frames get their labels later, across the test's runs. Never stops a run.
+  smoothness(frameTimes, gpuBusy, gpuWait, clockSamples) {
+    try {
+      const a = analyzeRun(frameTimes, { gpuBusy, gpuWait, clockSamples });
+      return a ? { steadyPct: a.steadyPct, slowFrames: a.slow, smoothGpu: a.hasGpu } : {};
+    } catch (err) {
+      this.log(`Couldn’t check how smooth this run was: ${err.message}`);
+      return {};
+    }
+  }
+
   logFocus(name, result) {
     if (result === 'True') this.log(`Brought ${name} to the front.`);
     else if (result === 'False') {

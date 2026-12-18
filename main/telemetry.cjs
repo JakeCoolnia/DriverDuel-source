@@ -58,6 +58,12 @@ function startSampler() {
       const v = samples.filter((x) => x.at >= from && x.at <= to && Number.isFinite(x.util)).map((x) => x.util);
       return v.length ? v.reduce((x, y) => x + y, 0) / v.length : null;
     },
+    // The GPU clock through a part of the run, for the smoothness check:
+    // [{ atS (seconds from `from`), clock, reasons }], busy samples only.
+    clockSeries(from, to) {
+      return samples.filter((s) => s.at >= from && s.at <= to && s.util >= 50 && Number.isFinite(s.clock))
+        .map((s) => ({ atS: (s.at - from) / 1000, clock: s.clock, reasons: decodeReasons(s.reasons).join(', ') || null }));
+    },
     // Summary of the samples between `from` and `to` (default: all of them).
     stop({ from = 0, to = Infinity } = {}) {
       child.kill();

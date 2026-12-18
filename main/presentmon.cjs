@@ -13,10 +13,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /**
  * Stream frames live. Used for every run: it gives the live FPS view, lets a
  * run start and stop on the benchmark's own markers, and catches hangs as
- * they happen. Calls onFrame(frameTimeMs, swapChain, how, shownAtMs) per
+ * they happen. Calls onFrame(frameTimeMs, swapChain, how, shownAtMs, newestMs,
+ * gpuBusyMs, gpuWaitMs) per
  * frame, where `how` is presentKey() of the frame (how it reached the screen)
  * and shownAtMs when it was shown, in ms since the recording started
- * (PresentMon's TimeInSeconds; null without that column). PresentMon hands
+ * (PresentMon's TimeInMs, or 1.x TimeInSeconds; null without either), and
+ * gpuBusyMs / gpuWaitMs NaN when PresentMon doesn't give them. PresentMon hands
  * frames over in batches: newestMs is the newest shownAtMs of the batch the
  * frame came in (see frameClock). Needs admin rights (ETW tracing).
  *
@@ -24,7 +26,24 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  */
 // How each frame reached the screen, as PresentMon reports it. Joined with
 // '|' into one key per frame: PresentMode|Runtime|SyncInterval|AllowsTearing.
-const HOW_COLUMNS = ['presentmode', 'runtime', 'syncinterval', 'allowstearing'];
+// Each entry lists the column's names: 1.x metrics, then 2.x.
+const HOW_COLUMNS = [['presentmode'], ['runtime', 'presentruntime'], ['syncinterval'], ['allowstearing']];
+
+// PresentMon 2.x metrics (its default since 1.0.8; the app used --v1_metrics
+// before). Checked on a real 2.4.0 capture on 2026-12-18: frame times are the
+// same as 1.x's, and these columns are added. Column names as 2.4.0 writes them,
+// which differ from its readme (TimeInMs, not CPUStartTime; no DisplayedTime).
+//   MsGPUBusy  time the GPU was working on the frame
+//   MsGPUWait  time the GPU sat idle during the frame (waiting on the game/CPU)
+// MsCPUBusy is left out: for OpenGL and Vulkan it's the whole frame, as their
+// drivers wait outside the Present call, so it can't tell CPU from GPU.
+const GPU_BUSY = 'msgpubusy';
+const GPU_WAIT = 'msgpuwait';
+
+// Column index by any of its names, or -1.
+function columnOf(cells, names) {
+  return cells.findIndex((h) => names.includes(h.trim().toLowerCase()));
+}
 
 /**
  * The most common way frames reached the screen, from a Map of key → count.
@@ -62,51 +81,74 @@ function describePresent(p) {
   return bits.length ? `${p.presentMode} (${bits.join(', ')})` : p.presentMode;
 }
 
+/**
+ * Reads PresentMon's CSV as it streams in (chunks may end mid-line) and calls
+ * onFrame (see stream) per frame, a batch at a time. Columns are found by name
+ * in the header, so 1.x and 2.x metrics both work.
+ */
+function csvParser(onFrame) {
+  let buf = '';
+  let col = -1;
+  let scCol = -1;
+  let timeCol = -1;
+  let timeScale = 1000; // 1.x: TimeInSeconds; 2.x: TimeInMs
+  let busyCol = -1;
+  let waitCol = -1;
+  let howCols = null;
+  let lastHow = '';
+  return {
+    get hasHeader() { return col >= 0; },
+    get hasGpu() { return busyCol >= 0 && waitCol >= 0; },
+    feed(d) {
+      buf += d;
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop();
+      const batch = [];
+      for (const line of lines) {
+        if (!line) continue;
+        const cells = line.split(',');
+        if (col < 0) {
+          col = cells.findIndex((h) => /^(msbetweenpresents|frametime)$/i.test(h.trim()));
+          scCol = cells.findIndex((h) => /^swapchainaddress$/i.test(h.trim()));
+          timeCol = columnOf(cells, ['timeinms']);
+          if (timeCol >= 0) timeScale = 1;
+          else timeCol = columnOf(cells, ['timeinseconds']);
+          busyCol = columnOf(cells, [GPU_BUSY]);
+          waitCol = columnOf(cells, [GPU_WAIT]);
+          howCols = HOW_COLUMNS.map((names) => columnOf(cells, names));
+          continue;
+        }
+        const v = Number(cells[col]);
+        if (!(Number.isFinite(v) && v > 0)) continue;
+        let how = howCols.map((i) => (i >= 0 ? (cells[i] || '').trim() : '')).join('|');
+        if (how === lastHow) how = lastHow; // one string for a whole run of the same mode
+        else lastHow = how;
+        const shown = timeCol >= 0 ? Number(cells[timeCol]) : NaN;
+        // NA (a frame never shown, or GPU tracking off) becomes NaN.
+        const busy = busyCol >= 0 ? Number(cells[busyCol]) : NaN;
+        const wait = waitCol >= 0 ? Number(cells[waitCol]) : NaN;
+        batch.push([v, scCol >= 0 ? cells[scCol] : '', how === '|||' ? '' : how, Number.isFinite(shown) ? shown * timeScale : null, busy, wait]);
+      }
+      let newest = null;
+      for (const f of batch) if (f[3] !== null && !(f[3] <= newest)) newest = f[3];
+      for (const f of batch) onFrame(f[0], f[1], f[2], f[3], newest, f[4], f[5]);
+    },
+  };
+}
+
 function stream({ presentmon, pid, onFrame, onSpawn, session = `${SESSION}Stress` }) {
   const child = spawn(presentmon, [
     '--process_id', String(pid),
     '--terminate_on_proc_exit',
     '--output_stdout',
-    '--v1_metrics',
     '--no_console_stats',
     '--stop_existing_session',
     '--session_name', session,
   ], { windowsHide: true });
   if (onSpawn) onSpawn(child);
-  let buf = '';
-  let col = -1;
-  let scCol = -1;
-  let timeCol = -1;
-  let howCols = null;
-  let lastHow = '';
+  const parser = csvParser(onFrame);
   let stderr = '';
-  child.stdout.on('data', (d) => {
-    buf += d;
-    const lines = buf.split(/\r?\n/);
-    buf = lines.pop();
-    const batch = [];
-    for (const line of lines) {
-      if (!line) continue;
-      const cells = line.split(',');
-      if (col < 0) {
-        col = cells.findIndex((h) => /^(msbetweenpresents|frametime)$/i.test(h.trim()));
-        scCol = cells.findIndex((h) => /^swapchainaddress$/i.test(h.trim()));
-        timeCol = cells.findIndex((h) => /^timeinseconds$/i.test(h.trim()));
-        howCols = HOW_COLUMNS.map((name) => cells.findIndex((h) => h.trim().toLowerCase() === name));
-        continue;
-      }
-      const v = Number(cells[col]);
-      if (!(Number.isFinite(v) && v > 0)) continue;
-      let how = howCols.map((i) => (i >= 0 ? (cells[i] || '').trim() : '')).join('|');
-      if (how === lastHow) how = lastHow; // one string for a whole run of the same mode
-      else lastHow = how;
-      const shownS = timeCol >= 0 ? Number(cells[timeCol]) : NaN;
-      batch.push([v, scCol >= 0 ? cells[scCol] : '', how === '|||' ? '' : how, Number.isFinite(shownS) ? shownS * 1000 : null]);
-    }
-    let newest = null;
-    for (const f of batch) if (f[3] !== null && !(f[3] <= newest)) newest = f[3];
-    for (const f of batch) onFrame(f[0], f[1], f[2], f[3], newest);
-  });
+  child.stdout.on('data', (d) => parser.feed(d));
   child.stderr.on('data', (d) => { stderr += d; });
   let exited = false;
   const done = new Promise((resolve) => {
@@ -115,7 +157,7 @@ function stream({ presentmon, pid, onFrame, onSpawn, session = `${SESSION}Stress
       exited = true;
       const msg = stderr.trim();
       let error = null;
-      if (col < 0) error = /access|denied|elevat|administrator|privilege/i.test(msg) ? 'PresentMon needs admin rights. Restart the app as administrator.' : (msg || 'PresentMon produced no output');
+      if (!parser.hasHeader) error = /access|denied|elevat|administrator|privilege/i.test(msg) ? 'PresentMon needs admin rights. Restart the app as administrator.' : (msg || 'PresentMon produced no output');
       resolve({ code, error, lostEvents: /events were lost/i.test(msg) });
     });
   });
@@ -163,4 +205,4 @@ function cleanupSessions(presentmon) {
   }));
 }
 
-module.exports = { stream, endStream, cleanupSessions, summarizePresent, describePresent, SESSIONS };
+module.exports = { stream, csvParser, endStream, cleanupSessions, summarizePresent, describePresent, SESSIONS };

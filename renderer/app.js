@@ -335,7 +335,7 @@ function statCells({ runs, median: m, spread, smooth }) {
 
 // Smoothness (1.0.8): stutters a minute (slow frames, leaving out the
 // benchmark's own scene cuts) and the share of steady frames.
-const STUTTER_TIP = 'Frames that took over 2.5× as long as the frames around them, each minute. Slow frames at the same spot in other runs are the benchmark’s own scene changes and aren’t counted. Lower is smoother.';
+const STUTTER_TIP = 'Hitches each minute: frames that took over 2.5× as long as the frames around them, with slow frames in a row counted once. Slow frames at the same spot in other runs are the benchmark’s own scene changes and aren’t counted. Lower is smoother.';
 const STEADY_TIP = 'Share of frames within 20% of the frames around them (the surrounding second). Higher is smoother.';
 const fmtRate = (v) => (Number.isFinite(v) ? (v === 0 ? '0' : v < 0.01 ? '<0.01' : v.toFixed(v < 10 ? 2 : 1)) : '—');
 const fmtSteady = (v) => (Number.isFinite(v) ? `${v >= 99.95 && v < 100 ? '99.9' : v.toFixed(1)}%` : '—');

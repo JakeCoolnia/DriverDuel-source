@@ -298,3 +298,25 @@ test('service: old runs get smoothness from their saved frame times in the backg
     removeDir(dir);
   }
 });
+
+test('slow frames in a row are one stutter (decided 2026-12-18)', () => {
+  const { countStutters } = require('../shared/smoothness.cjs');
+  const f = (atS, ms = 40) => ({ atS, ms });
+  assert.equal(countStutters([]), 0);
+  // A hitch of 70 slow frames back to back: one stutter.
+  const burst = Array.from({ length: 70 }, (_, i) => f(5 + i * 0.08, 80));
+  assert.equal(countStutters(burst), 1);
+  // Within 0.5 s of the last one ending: the same stutter; further apart: a new one.
+  assert.equal(countStutters([f(10), f(10.4), f(10.9)]), 1);
+  assert.equal(countStutters([f(10), f(10.6)]), 2);
+  assert.equal(countStutters([f(20), f(10)]), 2, 'order doesn’t matter');
+  // Through a test's labels: a burst counts once in stutters, each frame in its cause's count.
+  const ft = steadyRun(60, 4, 7);
+  for (let i = 0; i < 10; i++) slowAt(ft, 30 + i * 0.05, 30);
+  slowAt(ft, 45, 30);
+  const [r] = labelRuns([{ index: 1, analysis: analyzeRun(ft) }]);
+  assert.equal(r.slow.length, 11);
+  assert.equal(r.counts.unknown, 11);
+  assert.equal(r.stutters, 2);
+  assert.ok(Math.abs(r.stuttersPerMin - 2) < 0.05);
+});

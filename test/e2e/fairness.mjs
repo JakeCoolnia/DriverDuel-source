@@ -94,7 +94,10 @@ export async function fairness() {
       const marks = await page.eval("return document.querySelectorAll('[data-graph=\"610.00\"] svg.chart-line path.stall-mark').length");
       assert.ok(marks > 10, `stutter marks: ${marks}`);
       const t = await text('[data-graph="610.00"]');
-      assert.match(t, /610\.00: \d+ stutters\./);
+      // 70 single slow frames, each on its own (bursts counting once is in test/v108.test.cjs).
+      const stutters = Number((/610\.00: (\d+) stutters?\./.exec(t) || [])[1]);
+      const slowFrames = Number((/Unknown\s*(\d+)/.exec(await text('[data-graph="610.00"] table.causes')) || [])[1]);
+      assert.ok(stutters === 70 && slowFrames === 70, `${stutters} stutters from ${slowFrames} slow frames`);
       assert.doesNotMatch(t, /benchmark’s own scene/, 'nothing at the same spot in the other runs');
       assert.match(await text('[data-graph="610.00"] table.causes'), /Unknown\s*\d+\s*At 0:05, 80\.0 ms against a typical [\d.]+ ms: PresentMon gave no GPU numbers for this run\. At 0:06/);
       assert.match(await page.eval("return [...document.querySelectorAll('[data-graph=\"610.00\"] .legend')].map((l) => l.textContent).join(' ')"), /stutter \(hover for its likely cause\)/);

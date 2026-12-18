@@ -7,7 +7,8 @@
 //   Against the whole run's median, a benchmark whose FPS changes from scene to
 //   scene looked unsteady (Heaven: 76.9% against 98.8%).
 // - Steady frames: within 20% of the typical frame.
-// - Slow frame (a stutter): longer than 2.5× the typical frame.
+// - Slow frame: longer than 2.5× the typical frame. A stutter is one or more
+//   slow frames in a row (within 0.5 s of each other), not at a benchmark scene.
 // - Cause, one label each, picked in this order:
 //     scene      a slow frame at the same spot (±0.5 s) in another run: the
 //                benchmark's own scene cut, not counted as a stutter
@@ -27,6 +28,7 @@ const GPU_IDLE_SHARE = 0.4;
 const CLOCK_DROP = 0.9;
 const CLOCK_NEAR_S = 0.75;
 const SAME_SPOT_S = 0.5;
+const SAME_STUTTER_S = 0.5;
 const LABELS = ['scene', 'first-run', 'clock', 'gpu', 'game', 'unknown'];
 
 function insertSorted(a, v) {
@@ -109,6 +111,22 @@ function analyzeRun(frameTimes, { gpuBusy = [], gpuWait = [], clockSamples = [] 
   return { steadyPct: (steady / ft.length) * 100, minutes: end[ft.length - 1] / 60000, slow, hasGpu: withGpu > ft.length / 2 };
 }
 
+/**
+ * Stutters among slow frames (not benchmark scenes): slow frames in a row, each
+ * starting within 0.5 s of the one before it ending, are one stutter (decided
+ * with the user on 2026-12-18: one hitch is one stutter, however many frames).
+ */
+function countStutters(slow) {
+  const s = [...slow].sort((a, b) => a.atS - b.atS);
+  let n = 0;
+  let prevEnd = -Infinity;
+  for (const f of s) {
+    if (f.atS - prevEnd > SAME_STUTTER_S) n++;
+    prevEnd = Math.max(prevEnd, f.atS + f.ms / 1000);
+  }
+  return n;
+}
+
 const clockDropped = (s) => Number.isFinite(s.clock) && Number.isFinite(s.usualClock) && s.clock < s.usualClock * CLOCK_DROP;
 
 /**
@@ -145,7 +163,7 @@ function labelRuns(runs) {
       return { ...s, label };
     });
     const counts = Object.fromEntries(LABELS.map((l) => [l, slow.filter((s) => s.label === l).length]));
-    const stutters = slow.length - counts.scene;
+    const stutters = countStutters(slow.filter((s) => s.label !== 'scene'));
     return {
       index: r.index, test: r.test, slow, counts, stutters,
       stuttersPerMin: r.analysis.minutes > 0 ? stutters / r.analysis.minutes : null,
@@ -186,4 +204,4 @@ function describeSlow(s, others = 0) {
   return [LABEL_TEXT[s.label], detail];
 }
 
-module.exports = { analyzeRun, labelRuns, describeSlow, median, typicalFrames, gpuSide, LABELS, LABEL_TEXT, SLOW_FACTOR, STEADY_WITHIN };
+module.exports = { analyzeRun, labelRuns, countStutters, describeSlow, median, typicalFrames, gpuSide, LABELS, LABEL_TEXT, SLOW_FACTOR, STEADY_WITHIN };

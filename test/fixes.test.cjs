@@ -44,6 +44,16 @@ test('worst second skips loading, the last partial second and seconds without a 
   assert.equal(worstSecond([null, null, null, null, null, null, null, 5], 5), null);
 });
 
+test('worst second: settling counts from the first frame (FurMark fills video memory first)', () => {
+  // Real 2026-12-18 leg: 15 s with no frames, a half-filled first second (16), then 35–39.
+  const furmark = [...Array(15).fill(null), 16, 38, 38, 37, 37, 38, 35, 38, 36, 37, 38];
+  assert.equal(worstSecond(furmark, 0, 5), 35);
+  assert.equal(worstSecond(furmark, 5), 16, 'the old rule counted from the start');
+  // Heaven: its 30 s of loading still decide when there's less before the first frame.
+  const heaven = [null, null, null, null, 0, 0, 0, 101, 93, ...Array(25).fill(200), 180, 200, 190];
+  assert.equal(worstSecond(heaven, 30, 5), 180);
+});
+
 test('stress legs: exact series shown as they are; older ones as 15-second averages, worst second unknown', () => {
   const series = [0, 0, 74, ...Array(30).fill(237), 0, 478, ...Array(30).fill(237), 120];
   const old = legForDisplay({ benchKey: 'furmark-gl@2560x1440', seriesExact: 0, hitches: 0, minSecondFps: null }, series);

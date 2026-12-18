@@ -204,12 +204,20 @@ function smoothSeries(series, { width = 15, noLongFrames = false } = {}) {
 }
 
 /**
- * Lowest FPS in any whole second, skipping the first skipS seconds (loading)
- * and the last, partial second. Seconds without a recording (null) are left
- * out. null if there's nothing to go on.
+ * Lowest FPS in any whole second, skipping the first skipS seconds (loading),
+ * the first settleS seconds after the first frame (clocks ramping, and a
+ * partial first second) and the last, partial second. Seconds without a
+ * recording (null) are left out. null if there's nothing to go on.
+ *
+ * settleS counts from the first frame: FurMark draws nothing while it fills
+ * video memory (about 15 s with a 12 GB load), and its half-filled first
+ * second showed as the leg's lowest (16 FPS against a real 35).
  */
-function worstSecond(series, skipS = 5) {
-  const v = (series || []).slice(skipS, -1).filter(Number.isFinite);
+function worstSecond(series, skipS = 5, settleS = 0) {
+  const s = series || [];
+  const first = s.findIndex(Number.isFinite);
+  if (first < 0) return null;
+  const v = s.slice(Math.max(skipS, first + settleS), -1).filter(Number.isFinite);
   return v.length ? Math.min(...v) : null;
 }
 

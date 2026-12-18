@@ -1078,8 +1078,9 @@ class Runner extends EventEmitter {
         if (how) hows.set(how, (hows.get(how) || 0) + 1);
         frames++;
         countFrame(t, ft);
-        // Loading (Heaven builds its world for several seconds) isn't a hitch.
-        if (ft > HITCH_MS && t - startedAt > Math.max(s.settleS, bench.loadS || 0) * 1000) {
+        // Loading (Heaven builds its world for several seconds, FurMark fills
+        // video memory before its first frame) isn't a hitch.
+        if (ft > HITCH_MS && t - startedAt > (bench.loadS || 0) * 1000 && t - firstFrameAt > s.settleS * 1000) {
           hitches++;
           // One event per long frame is plenty; cap so a bad run can't flood the log.
           if (hitches <= 20) local.push({ kind: 'hitch', severity: 'warn', at: t, source: 'PresentMon', eventId: 0, message: `${Math.round(ft)} ms frame` });
@@ -1177,7 +1178,7 @@ class Runner extends EventEmitter {
     const series = Array.from(perSecond.slice(0, Math.ceil(ranS)), (v) => (v === undefined ? null : v));
     this.db.endStabilityLeg(legId, {
       endedAt, ranS, result, note: setupError || (cancelled ? 'Stopped by you' : null), frames, hitches, hangs: hang ? 1 : 0,
-      avgFps: frames && ranS ? frames / ranS : null, minSecondFps: worstSecond(series, Math.max(s.settleS, bench.loadS || 0)),
+      avgFps: frames && ranS ? frames / ranS : null, minSecondFps: worstSecond(series, bench.loadS || 0, s.settleS),
       tempMax: telemetry && telemetry.tempMax, clockAvg: telemetry && telemetry.gpuClockAvg, powerAvg: telemetry && telemetry.powerAvg,
       throttle: telemetry && telemetry.throttle, fpsSeries: series, seriesExact: true,
     });

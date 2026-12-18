@@ -479,9 +479,11 @@ function legForDisplay(leg, raw) {
   if (!exact) {
     return { ...leg, seriesExact: false, fpsSeries: smoothSeries(raw, { noLongFrames: leg.hitches === 0 }), minSecondFps: null };
   }
+  // Worked out again from the saved seconds, so legs saved before 1.0.8 (which
+  // counted FurMark's half-loaded first second) show their real lowest too.
   const bench = getBenchmark(String(leg.benchKey).split('@')[0]);
-  const skipS = Math.max(DEFAULTS.settleS, (bench && bench.loadS) || 0);
-  const minSecondFps = Number.isFinite(leg.minSecondFps) ? leg.minSecondFps : worstSecond(raw, skipS);
+  const fromSeries = worstSecond(raw, (bench && bench.loadS) || 0, DEFAULTS.settleS);
+  const minSecondFps = fromSeries !== null ? fromSeries : (Number.isFinite(leg.minSecondFps) ? leg.minSecondFps : null);
   return { ...leg, seriesExact: true, fpsSeries: raw, minSecondFps };
 }
 

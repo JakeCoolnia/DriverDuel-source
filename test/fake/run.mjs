@@ -68,7 +68,14 @@ const SCENARIOS = {
       // How frames reached the screen, per run and per stress leg.
       assert.ok(db.runs.every((r) => r.present_mode === 'Hardware: Independent Flip (DXGI, sync interval 0, tearing allowed)' && r.runtime === 'DXGI'), db.runs.map((r) => r.present_mode).join(' / '));
       assert.ok(out.some((o) => o.type === 'log' && /: frames reached the screen as Hardware: Independent Flip/.test(o.message)), 'present mode logged');
-      assert.ok(out.some((o) => o.type === 'log' && o.message.startsWith('Stress 1/3: frames reached the screen as Hardware: Independent Flip')), 'stress present mode logged');
+      // A stress leg says it early, once loading is over, not after the whole leg.
+      const logs = out.filter((o) => o.type === 'log').map((o) => o.message);
+      const early = logs.findIndex((m) => m.startsWith('Stress 1/3: frames reach the screen as Hardware: Independent Flip'));
+      const leg1End = logs.findIndex((m) => m.startsWith('Stress 1/3: pass'));
+      assert.ok(early >= 0 && early < leg1End, `stress present mode logged at the start: ${logs.filter((m) => m.startsWith('Stress 1/3')).join(' / ')}`);
+      assert.ok(!logs.some((m) => m.startsWith('Stress 1/3: over the whole leg')), 'not again when it didn’t change');
+      // Heaven's 30 s of loading are longer than this 15 s leg: said at the end instead.
+      assert.ok(logs.some((m) => /^Stress \d\/3: frames reached the screen as /.test(m)), 'a short leg still says it at the end');
       // Timing is only logged when a step is slow; nothing is slow here.
       const slow = out.filter((o) => o.type === 'log' && /took longer than usual/.test(o.message));
       assert.deepEqual(slow.map((o) => o.message), [], 'no slow steps');

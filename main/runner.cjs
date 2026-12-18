@@ -1028,6 +1028,12 @@ class Runner extends EventEmitter {
     let frames = 0;
     let hitches = 0;
     const hows = new Map();
+    // How frames reached the screen once loading was over: logged a few
+    // seconds in, at the start of the leg, and again at the end only if it
+    // changed (it used to be logged only at the end, after 30 min).
+    const settledHows = new Map();
+    let settledAt = null;
+    let shownHow = null;
     let lastFrameAt = null;
     let firstFrameAt = null;
     let hang = false;
@@ -1080,7 +1086,12 @@ class Runner extends EventEmitter {
         countFrame(t, ft);
         // Loading (Heaven builds its world for several seconds, FurMark fills
         // video memory before its first frame) isn't a hitch.
-        if (ft > HITCH_MS && t - startedAt > (bench.loadS || 0) * 1000 && t - firstFrameAt > s.settleS * 1000) {
+        const settled = t - startedAt > (bench.loadS || 0) * 1000 && t - firstFrameAt > s.settleS * 1000;
+        if (settled) {
+          if (settledAt === null) settledAt = t;
+          if (how) settledHows.set(how, (settledHows.get(how) || 0) + 1);
+        }
+        if (ft > HITCH_MS && settled) {
           hitches++;
           // One event per long frame is plenty; cap so a bad run can't flood the log.
           if (hitches <= 20) local.push({ kind: 'hitch', severity: 'warn', at: t, source: 'PresentMon', eventId: 0, message: `${Math.round(ft)} ms frame` });
@@ -1105,6 +1116,10 @@ class Runner extends EventEmitter {
       const t = steady.now();
       const elapsed = (t - startedAt) / 1000;
       if (exitedAt || this.cancelled) return;
+      if (shownHow === null && settledAt !== null && t - settledAt >= 3000) {
+        shownHow = presentmon.describePresent(presentmon.summarizePresent(settledHows)) || '';
+        if (shownHow) this.log(`Stress ${index}/${count}: frames reach the screen as ${shownHow}`);
+      }
       if (lastFrameAt === null && elapsed > 45) {
         const why = programLogReason(bench, toolPath, startedAt);
         setupError = why
@@ -1139,8 +1154,10 @@ class Runner extends EventEmitter {
     const pmDone = (await rec.stop(PM_GRACE_MS)) || { code: null };
     const legTiming = { firstFrameS: firstFrameAt ? (firstFrameAt - startedAt) / 1000 : null, recordingStopS: (steady.now() - this.lastClosedAt) / 1000 };
     this.children.delete(child);
-    const how = presentmon.describePresent(presentmon.summarizePresent(hows));
-    if (how) this.log(`Stress ${index}/${count}: frames reached the screen as ${how}`);
+    // At the end only if it wasn't logged at the start (a short leg), or it changed since.
+    const how = presentmon.describePresent(presentmon.summarizePresent(settledHows.size ? settledHows : hows));
+    if (how && !shownHow) this.log(`Stress ${index}/${count}: frames reached the screen as ${how}`);
+    else if (how && how !== shownHow) this.log(`Stress ${index}/${count}: over the whole leg, frames reached the screen as ${how} (at the start: ${shownHow})`);
     const otherGpu = this.otherGpuUse(await gpuBefore, await gpuAfter, path.basename(toolPath), 'leg');
     if (otherGpu) this.log(`⚠ Stress ${index}/${count}: ${otherGpu}`);
     const away = foreground.describeAway(foreground.awayTime(this.monitor.timeline, path.basename(toolPath), startedAt + Math.max(s.settleS, bench.loadS || 0) * 1000, exitedAt || steady.now()));

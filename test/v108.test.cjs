@@ -220,3 +220,81 @@ test('results file: smoothness saved with the run, slow frames read back; old ru
     removeDir(dir);
   }
 });
+
+test('each likely cause is said in words', () => {
+  const { describeSlow } = require('../shared/smoothness.cjs');
+  const base = { atS: 10, ms: 34, typicalMs: 5, gpuBusy: 0.24, side: 'game', clock: 2400, usualClock: 3100, reasons: 'Power limit' };
+  assert.deepEqual(describeSlow({ ...base, label: 'scene' }, 2), ['Benchmark scene', 'at the same spot in other runs too, so it’s the benchmark’s own (not counted)']);
+  assert.equal(describeSlow({ ...base, label: 'first-run' })[0], 'First run only');
+  assert.equal(describeSlow({ ...base, label: 'clock' })[1], 'the GPU clock was 2400 MHz then, against its usual 3100 MHz (Power limit)');
+  assert.equal(describeSlow({ ...base, label: 'game' })[1], 'the GPU was busy only 0.2 ms of the 34.0 ms frame, waiting on the game or CPU');
+  assert.equal(describeSlow({ ...base, gpuBusy: 33, side: 'gpu', label: 'gpu' })[1], 'the GPU was busy 33.0 ms of the 34.0 ms frame');
+  assert.equal(describeSlow({ ...base, gpuBusy: null, side: null, label: 'unknown' })[1], 'PresentMon gave no GPU numbers for this run');
+  assert.equal(describeSlow({ ...base, gpuBusy: 20, side: 'unknown', label: 'unknown' })[1], 'the GPU was neither clearly busy nor clearly idle');
+});
+
+test('first run only is checked within each test, scene cuts across all runs', () => {
+  const runs = [];
+  for (const test of [1, 2]) {
+    for (const index of [1, 2, 3]) {
+      const ft = steadyRun(20, 4, test * 10 + index);
+      if (test === 2 && index === 1) for (const s of [2, 5, 9]) slowAt(ft, s, 30); // only test 2's first run
+      if (test === 1 && index === 2) slowAt(ft, 14, 30); // the same spot as...
+      if (test === 2 && index === 3) slowAt(ft, 14.2, 30); // ...this one in the other test
+      runs.push({ index, test, analysis: analyzeRun(ft) });
+    }
+  }
+  const out = labelRuns(runs);
+  assert.deepEqual(out[3].slow.map((s) => s.label), ['first-run', 'first-run', 'first-run']);
+  assert.deepEqual(out[1].slow.map((s) => s.label), ['scene']);
+  assert.deepEqual(out[5].slow.map((s) => s.label), ['scene']);
+  assert.equal(out[0].slow.length, 0);
+});
+
+test('service: old runs get smoothness from their saved frame times in the background, once; each benchmark shows the median', async () => {
+  const { ResultsDb } = require('../main/db.cjs');
+  const { tempDir, removeDir } = require('./tmpdir.cjs');
+  const { computeMetrics } = require('../shared/metrics.cjs');
+  const path = require('node:path');
+  const { Service } = require('../main/service.cjs');
+  const dir = tempDir('v108svc');
+  const file = path.join(dir, 'results.db');
+  const db = new ResultsDb(file);
+  const sid = db.startSession('600.01', 'RTX 5080');
+  const stutterAt = [[5], [5, 12, 20, 27], [5, 33]]; // 5 s: in every run (the benchmark's own)
+  stutterAt.forEach((at, i) => {
+    const ft = steadyRun(40, 4, i + 1);
+    for (const s of at) slowAt(ft, s, 40);
+    // Saved the way 1.0.7 saved runs: frame times, no smoothness.
+    db.insertRun({ sessionId: sid, driverVersion: '600.01', benchKey: 'heaven@2560x1440', benchName: 'Heaven', runIndex: i + 1, isWarmup: false, valid: true, startedAt: 1000 + i, capped: false, ...computeMetrics(ft), frameTimes: ft });
+  });
+  db.close();
+  let svc;
+  try {
+    svc = new Service({ dataDir: dir, appToolsDir: dir });
+    // The leaderboard doesn't wait: "—" first, then the window is told to show it.
+    const ready = new Promise((resolve) => { svc.onSmoothReady = resolve; });
+    const first = svc.leaderboard().rows.find((r) => r.version === '600.01').benches[0];
+    assert.equal(first.smooth, null);
+    await ready;
+    assert.ok(svc.leaderboard().rows.find((r) => r.version === '600.01').benches[0].smooth.runs === 3);
+    const runs = svc.scoringRuns();
+    const sum = svc.smoothSummary(svc.scoredRuns(runs, '600.01', 'heaven@2560x1440'));
+    assert.equal(sum.runs, 3);
+    // Stutters: 0, 3 and 1 in 40 s each = 0, 4.5, 1.5 a minute; median 1.5.
+    assert.ok(Math.abs(sum.stuttersPerMin - 1.5) < 0.05, `stutters/min ${sum.stuttersPerMin}`);
+    assert.ok(sum.steadyPct > 95);
+    // Saved, so the next start doesn't work it out again.
+    const again = svc.db.listRuns();
+    assert.ok(again.every((r) => Number.isFinite(r.steadyPct) && r.smoothGpu === false));
+    assert.equal(svc.db.slowFrames(again[1].id).length, 4);
+    const g = svc.frameGraph({ version: '600.01', benchKey: 'heaven@2560x1440', runId: again[1].id });
+    assert.equal(g.smooth.stutters, 3);
+    assert.deepEqual(g.smooth.slow.map((s) => s.label), ['scene', 'unknown', 'unknown', 'unknown']);
+    assert.equal(g.smooth.slow[1].cause, 'Unknown');
+    assert.match(g.smooth.slow[1].detail, /no GPU numbers/);
+  } finally {
+    if (svc) svc.db.close();
+    removeDir(dir);
+  }
+});

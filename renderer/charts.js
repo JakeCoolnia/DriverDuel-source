@@ -108,10 +108,10 @@ export function barChart({ groups, legend = [], ref = null, ariaLabel = 'Bar cha
 }
 
 /**
- * FPS over time with a crosshair. series: [{ name, x: [], y: [], slowMs?: [], stalls?: [] }]
+ * FPS over time with a crosshair. series: [{ name, x: [], y: [], slowMs?: [], slow?: [] }]
  * (colours by position; slowMs is the slowest frame per point, for the hover
- * readout; stalls from shared/stalls.cjs, marked under the lines: filled = only
- * in this run, hollow = at the same point in the other runs too). hrefs: [{ y, label, series }], dashed
+ * readout; slow: the run's slow frames { t, ms, label, cause, detail }, marked
+ * under the lines: grey dot = benchmark scene, triangle = stutter). hrefs: [{ y, label, series }], dashed
  * level lines in the series' colour, labelled at the right edge.
  */
 export function lineChart({ series, hrefs = [], yUnit = 'FPS', height = 230, ariaLabel = 'Chart', names = true }) {
@@ -128,7 +128,7 @@ export function lineChart({ series, hrefs = [], yUnit = 'FPS', height = 230, ari
   const yMax = axis.max;
   const sx = (v) => m.l + ((v - x0) / ((x1 - x0) || 1)) * (W - m.l - m.r);
   const sy = (v) => H - m.b - ((Math.min(v, yMax) - yMin) / ((yMax - yMin) || 1)) * (H - m.t - m.b);
-  const data = { yUnit, x0, x1, yMin, yMax, W, H, m, series: series.map((s) => ({ name: s.name, x: s.x, y: s.y, slowMs: s.slowMs || null, stalls: s.stalls || [] })) };
+  const data = { yUnit, x0, x1, yMin, yMax, W, H, m, series: series.map((s) => ({ name: s.name, x: s.x, y: s.y, slowMs: s.slowMs || null, slow: s.slow || null })) };
   let svg = `<svg class="chart chart-line" viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(ariaLabel)}" data-chart="${esc(JSON.stringify(data))}">`;
   for (const t of axis.ticks) {
     svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${r1(sy(t))}" y2="${r1(sy(t))}" class="grid"/><text x="${m.l - 8}" y="${r1(sy(t)) + 4}" class="tick" text-anchor="end">${esc(fmtTick(t))}</text>`;
@@ -153,26 +153,26 @@ export function lineChart({ series, hrefs = [], yUnit = 'FPS', height = 230, ari
     svg += `<line x1="${W - m.r}" x2="${W - m.r + 6}" y1="${r1(sy(h.y))}" y2="${r1(h.ly - 4)}" style="stroke:${color}" class="level"/>`;
     svg += `<text x="${W - m.r + 9}" y="${r1(h.ly)}" class="val">${esc(h.label)}</text>`;
   }
-  // Stalls: one row of marks per series, just above the time axis.
+  // Slow frames: one row of marks per series, just above the time axis.
+  // Benchmark-scene ones are small grey dots (drawn first, so a stutter's mark sits on top).
   const kinds = new Set();
   series.forEach((s, si) => {
     const y = H - m.b - 7 - si * 11;
-    for (const st of s.stalls || []) {
-      if (st.t < x0 || st.t > x1) continue;
-      const x = r1(sx(st.t));
-      const kind = !st.others ? 'alone' : st.oneOff ? 'once' : 'same';
-      kinds.add(kind);
-      svg += kind === 'alone'
-        ? `<circle cx="${x}" cy="${y}" r="3.5" class="stall-mark" style="stroke:${SERIES[si]}" fill="none"/>`
-        : `<path d="M${x} ${y - 4}L${r1(x + 4.5)} ${y + 4}L${r1(x - 4.5)} ${y + 4}Z" class="stall-mark" style="stroke:${SERIES[si]};fill:${kind === 'once' ? SERIES[si] : 'none'}"/>`;
+    const marks = (s.slow || []).filter((f) => f.t >= x0 && f.t <= x1).sort((a, b) => (a.label === 'scene' ? 0 : 1) - (b.label === 'scene' ? 0 : 1));
+    for (const f of marks) {
+      const x = r1(sx(f.t));
+      const scene = f.label === 'scene';
+      kinds.add(scene ? 'scene' : 'stutter');
+      svg += scene
+        ? `<circle cx="${x}" cy="${y}" r="2.5" class="slow-scene"/>`
+        : `<path d="M${x} ${y - 4}L${r1(x + 4.5)} ${y + 4}L${r1(x - 4.5)} ${y + 4}Z" class="stall-mark" style="stroke:${SERIES[si]};fill:${SERIES[si]}"/>`;
     }
   });
   svg += `<line class="crosshair" x1="0" x2="0" y1="${m.t}" y2="${H - m.b}" visibility="hidden"/>`;
   svg += '<g class="cross-dots"></g></svg>';
   const stallKeys = [
-    ['once', '<svg width="11" height="10" aria-hidden="true"><path d="M5.5 1L10 9H1Z" fill="currentColor" stroke="currentColor"/></svg>', 'stall only in this run'],
-    ['same', '<svg width="11" height="10" aria-hidden="true"><path d="M5.5 1L10 9H1Z" fill="none" stroke="currentColor"/></svg>', 'stall at the same point in the other runs'],
-    ['alone', '<svg width="10" height="10" aria-hidden="true"><circle cx="5" cy="5" r="3.5" fill="none" stroke="currentColor"/></svg>', 'stall (no other run to compare)'],
+    ['scene', '<svg width="10" height="10" aria-hidden="true"><circle cx="5" cy="5" r="2.5" class="slow-scene"/></svg>', 'slow frame at the benchmark’s own scene change (other runs too)'],
+    ['stutter', '<svg width="11" height="10" aria-hidden="true"><path d="M5.5 1L10 9H1Z" fill="currentColor" stroke="currentColor"/></svg>', 'stutter (hover for its likely cause)'],
   ].filter(([k]) => kinds.has(k)).map(([, icon, text]) => `<span class="stall-key">${icon}${text}</span>`).join('');
   const legend = series.length > 1 || stallKeys
     ? `<div class="legend">${series.length > 1 && names ? series.map((s, i) => `<span><i style="background:${SERIES[i]}"></i>${esc(s.name)}</span>`).join('') : ''}${hrefs.length && series.length > 1 ? '<span><i class="dash"></i>1% low of each run</span>' : ''}${stallKeys}</div>`
@@ -288,12 +288,17 @@ function lineHover(svg, e) {
     const y = s.y[i];
     const note = s.slowMs && Number.isFinite(s.slowMs[i]) ? ` · slowest frame ${s.slowMs[i].toFixed(1)} ms` : '';
     rows.push({ value: `${y.toFixed(0)} ${d.yUnit}`, label: `${s.name}${note}`, color: SERIES[si] });
-    // A stall near this point: say whether the other runs had it too.
     const step = s.x.length > 1 ? (s.x[s.x.length - 1] - s.x[0]) / (s.x.length - 1) : 1;
-    const st = (s.stalls || []).filter((x) => x.t > s.x[i] - step * 1.5 && x.t <= s.x[i] + step * 0.5).sort((a, b) => b.worstMs - a.worstMs)[0];
-    if (st) {
-      const where = !st.others ? 'no other run to compare' : st.oneOff ? 'only in this run' : `also in ${st.inOthers} of ${st.others} other run${st.others === 1 ? '' : 's'}`;
-      rows.push({ value: `${Math.round(st.worstMs)} ms`, label: `Stall${st.frames > 1 ? ` (${st.frames} slow frames)` : ''}: ${where}`, color: SERIES[si] });
+    // Slow frames near this point: each stutter with its likely cause (up to
+    // three, slowest first), then how many were at the benchmark's own scenes.
+    const near = (s.slow || []).filter((f) => f.t > s.x[i] - step * 1.5 && f.t <= s.x[i] + step * 0.5);
+    const stutters = near.filter((f) => f.label !== 'scene').sort((a, b) => b.ms - a.ms);
+    for (const f of stutters.slice(0, 3)) rows.push({ value: `${f.ms.toFixed(1)}\u00a0ms`, label: `Stutter, likely cause ${f.cause}: ${f.detail}`, color: SERIES[si] });
+    if (stutters.length > 3) rows.push({ value: `+${stutters.length - 3}`, label: 'more stutters here', color: SERIES[si] });
+    const scenes = near.filter((f) => f.label === 'scene');
+    if (scenes.length) {
+      const worst = Math.max(...scenes.map((f) => f.ms));
+      rows.push({ value: `${worst.toFixed(1)}\u00a0ms`, label: `${scenes.length === 1 ? 'Slow frame' : `${scenes.length} slow frames`} at the benchmark’s own scene change (in other runs too, not counted)`, color: SERIES[si] });
     }
     const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
     dot.setAttribute('cx', sx(s.x[i]));

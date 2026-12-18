@@ -31,7 +31,8 @@ export async function budgets() {
   await c.check(`window code ${rendererKB.toFixed(1)} KB (limit ${BUDGET.rendererKB} KB)`, () => assert.ok(rendererKB <= BUDGET.rendererKB));
 
   const data = tempDir('budget');
-  seed(data, { drivers: 30, runs: 5, frameCount: 18000 });
+  // Saved like runs from before 1.0.8: the start must not wait while their smoothness is worked out.
+  seed(data, { drivers: 30, runs: 5, frameCount: 18000, smooth: false });
   const dbMB = statSync(path.join(data, 'results.db')).size / 1048576;
   const t0 = Date.now();
   const app = await launch(data, { port: 9347, inspect: 9348 });

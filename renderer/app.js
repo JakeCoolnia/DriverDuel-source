@@ -327,15 +327,25 @@ function incompleteTip(lb, version) {
   return d ? `No benchmark in common with every other driver. It has: ${d.has.join(', ')}.` : 'Not ranked';
 }
 
-// Runs, min / avg / max, lows (with their averages), spread.
-function statCells({ runs, median: m, spread }) {
+// Runs, min / avg / max, lows (with their averages), spread, smoothness.
+function statCells({ runs, median: m, spread, smooth }) {
   const td = (v, alt) => `<td class="num">${fmt(v)}${alt === undefined ? '' : ` <span class="alt">(${fmt(alt)})</span>`}</td>`;
-  return `<td class="num">${runs}</td>${td(m.minFps)}${td(m.avgFps)}${td(m.maxFps)}${td(m.p1Low, m.p1LowAvg)}${td(m.p01Low, m.p01LowAvg)}<td class="num">${fmt(spread.avgFps)}%</td>`;
+  return `<td class="num">${runs}</td>${td(m.minFps)}${td(m.avgFps)}${td(m.maxFps)}${td(m.p1Low, m.p1LowAvg)}${td(m.p01Low, m.p01LowAvg)}<td class="num">${fmt(spread.avgFps)}%</td>${smoothCells(smooth)}`;
+}
+
+// Smoothness (1.0.8): stutters a minute (slow frames, leaving out the
+// benchmark's own scene cuts) and the share of steady frames.
+const STUTTER_TIP = 'Frames that took over 2.5× as long as the frames around them, each minute. Slow frames at the same spot in other runs are the benchmark’s own scene changes and aren’t counted. Lower is smoother.';
+const STEADY_TIP = 'Share of frames within 20% of the frames around them (the surrounding second). Higher is smoother.';
+const fmtRate = (v) => (Number.isFinite(v) ? (v === 0 ? '0' : v < 0.01 ? '<0.01' : v.toFixed(v < 10 ? 2 : 1)) : '—');
+const fmtSteady = (v) => (Number.isFinite(v) ? `${v >= 99.95 && v < 100 ? '99.9' : v.toFixed(1)}%` : '—');
+function smoothCells(s) {
+  return `<td class="num">${s ? fmtRate(s.stuttersPerMin) : '—'}</td><td class="num">${s ? fmtSteady(s.steadyPct) : '—'}</td>`;
 }
 
 function driverDetail(r) {
   let html = `<table><thead><tr><th>Benchmark</th><th class="num">Runs</th><th class="num">Min</th><th class="num">Avg</th><th class="num">Max</th>
-    <th class="num">1% low</th><th class="num">0.1% low</th><th class="num">Spread</th><th class="num">vs baseline</th><th></th></tr></thead><tbody>`;
+    <th class="num">1% low</th><th class="num">0.1% low</th><th class="num">Spread</th><th class="num" title="${esc(STUTTER_TIP)}">Stutters<br>/ min</th><th class="num" title="${esc(STEADY_TIP)}">Steady</th><th class="num">vs baseline</th><th></th></tr></thead><tbody>`;
   const NOT_SCORED = {
     capped: ['only capped runs', 'Every run was frame-capped. Test again with V-Sync and frame limiters off.'],
     'base-capped': ['baseline only capped', 'The baseline’s runs of this benchmark were all frame-capped, so there is nothing to compare with.'],
@@ -354,12 +364,12 @@ function driverDetail(r) {
       ${!b.capped && b.warnings && b.warnings.length ? `<span class="badge warn" title="${esc(b.warnings.join('\n'))}">check</span>` : ''}
       </td>`;
     html += b.capped
-      ? '<td class="num">0</td><td class="small faint" colspan="6">No uncapped runs yet</td>'
+      ? '<td class="num">0</td><td class="small faint" colspan="8">No uncapped runs yet</td>'
       : statCells(b);
     html += `<td class="num">${vs}</td><td style="text-align:right"><button class="btn small quiet ${on ? 'on' : ''}" data-graph-open="${esc(r.version)}" data-bench="${esc(b.key)}" aria-pressed="${on}">${icon('graph')}Frame times</button></td></tr>`;
     // A run pulled down by stalls only it had, with its graph.
     if (b.stallNote) {
-      html += `<tr class="note-row"><td colspan="10" class="small"><span style="color:var(--warn)">⚠ ${esc(b.stallNote)}</span>
+      html += `<tr class="note-row"><td colspan="12" class="small"><span style="color:var(--warn)">⚠ ${esc(b.stallNote)}</span>
         ${(b.stallRuns || []).map((x) => `<button class="btn small link" data-graph-run="${x.id}" data-version="${esc(r.version)}" data-bench="${esc(b.key)}">Graph of ${esc(x.label)}</button>`).join(' ')}</td></tr>`;
     }
     // Capped runs: their own row, never mixed into the numbers above.
@@ -691,36 +701,77 @@ async function loadGraphInto(version) {
   el.innerHTML = `<div class="graph-card">
     <div class="row-between"><h2 style="margin:0">Frame times · ${esc(g.run.benchName)}</h2><button class="btn small quiet" data-graph-close="${esc(version)}">${icon('close')}Close</button></div>
     <p class="small faint" style="margin:4px 0 10px">${esc(name(g))}: ${esc(runText(g))}${sel.runId == null ? ' (the run closest to its median 1% low)' : ''}${g.baseline ? ` · compared with ${esc(name(g.baseline))}: ${esc(runText(g.baseline))}` : ''}</p>
-    <table class="compact"><thead><tr><th>Driver</th><th class="num">Avg</th><th class="num">1% low</th><th class="num">0.1% low</th><th class="num">Min</th><th class="num">Max</th><th class="num">Slowest frame</th><th class="num" title="Frames that took over 2.5× as long as a typical frame">Stutters</th><th class="num">Frames</th></tr></thead><tbody>
+    <table class="compact"><thead><tr><th>Driver</th><th class="num">Avg</th><th class="num">1% low</th><th class="num">0.1% low</th><th class="num">Min</th><th class="num">Max</th><th class="num">Slowest<br>frame</th><th class="num" title="Frames that took over 2.5× as long as the run’s typical frame, scene changes included">Spikes</th><th class="num" title="${esc(STUTTER_TIP)}">Stutters<br>/ min</th><th class="num" title="${esc(STEADY_TIP)}">Steady</th><th class="num">Frames</th></tr></thead><tbody>
     ${both.map((x, i) => `<tr><td><i class="key" style="background:${SERIES[i]}"></i>${esc(name(x))}</td><td class="num">${fmt(x.run.avgFps)}</td><td class="num">${fmt(x.run.p1Low)}</td><td class="num">${fmt(x.run.p01Low)}</td>
-      <td class="num">${fmt(x.run.minFps)}</td><td class="num">${fmt(x.run.maxFps)}</td><td class="num">${fmt(x.run.longestFrameMs)} ms</td><td class="num">${x.run.spikes ?? '—'}</td><td class="num">${x.run.frames ?? '—'}</td></tr>`).join('')}</tbody></table>
+      <td class="num">${fmt(x.run.minFps)}</td><td class="num">${fmt(x.run.maxFps)}</td><td class="num">${fmt(x.run.longestFrameMs)} ms</td><td class="num">${x.run.spikes ?? '—'}</td>${smoothCells(x.smooth)}<td class="num">${x.run.frames ?? '—'}</td></tr>`).join('')}</tbody></table>
     ${compare ? `<h3>Compared with the baseline</h3><p class="small faint">Longer is better. Bars start at zero; the right-hand column gives the difference.</p>${compare}` : ''}
-    <h3>FPS over the run</h3><p class="small faint">Each point is the average FPS over ${g.fps.stepS === 1 ? 'one second' : `${g.fps.stepS} seconds`}. The dashed lines are each run’s 1% low: the FPS its slowest 1% of frames ran at. The further a line sits below its curve, the more uneven the frames. Hover for the slowest frame at each point.</p>
-    <div class="graph-legend">${both.map((x, i) => stallLine(x, name(x), i)).join('')}</div>
+    <h3>FPS over the run</h3><p class="small faint">Each point is the average FPS over ${g.fps.stepS === 1 ? 'one second' : `${g.fps.stepS} seconds`}. The dashed lines are each run’s 1% low: the FPS its slowest 1% of frames ran at. The further a line sits below its curve, the more uneven the frames. The marks under the lines are slow frames. Hover for the slowest frame at each point and the likely cause of a stutter.</p>
+    <div class="graph-legend">${both.map((x, i) => smoothLine(x, name(x), i)).join('')}</div>
     ${lineChart({
-      names: false, // each driver is named in its stall line above
-      series: both.map((x) => ({ name: name(x), x: x.fps.t, y: x.fps.fps, slowMs: x.fps.slowMs, stalls: x.stalls })),
+      names: false, // each driver is named in its line above
+      series: both.map((x) => ({ name: name(x), x: x.fps.t, y: x.fps.fps, slowMs: x.fps.slowMs, slow: x.smooth ? x.smooth.slow : null })),
       hrefs: both.map((x, i) => ({ y: x.run.p1Low, series: i, label: `1% low ${fmt(x.run.p1Low, 0)}` })),
       ariaLabel: 'FPS over the run',
     })}
+    ${both.some((x) => x.smooth) ? causesTable(both, name) : ''}
   </div>`;
   const close = el.querySelector('[data-graph-close]');
   close.onclick = (e) => { e.stopPropagation(); state.graphs.delete(version); hideTip(); renderLeaderboard(); };
 }
 
-// Per driver: its stalls, and if its other runs had them.
-function stallLine(x, who, i) {
-  const st = x.stalls || [];
+const clockText = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+// Per driver: its stutters and slow frames at the benchmark's own scenes.
+function smoothLine(x, who, i) {
+  const s = x.smooth;
   const key = `<i class="key" style="background:${SERIES[i]}"></i>`;
-  if (!st.length) return `<p class="small muted stall-line">${key}${esc(who)}: no stalls (no frame took 3× as long as a typical one).</p>`;
-  const once = st.filter((s) => s.oneOff).length;
-  const worst = Math.round(Math.max(...st.map((s) => s.worstMs)));
-  let text = `${st.length} stall${st.length === 1 ? '' : 's'}, the worst ${worst} ms.`;
-  if (!x.otherRuns) text += ' No other run to compare with.';
-  else if (once === 0) text += ` Every one is at the same point in the other run${x.otherRuns === 1 ? '' : 's'} too, so it’s part of the benchmark and the same for every driver.`;
-  else if (once === st.length) text += ` None of them happened in the other run${x.otherRuns === 1 ? '' : 's'}: something on the PC interrupted this run.`;
-  else text += ` ${once} only happened in this run (filled marks); the rest are at the same point in the other runs too, part of the benchmark.`;
-  return `<p class="small muted stall-line">${key}${esc(who)}: ${esc(text)}</p>`;
+  if (!s) return `<p class="small muted stall-line">${key}${esc(who)}</p>`;
+  if (!s.slow.length) return `<p class="small muted stall-line">${key}${esc(who)}: no slow frames (none took over 2.5× as long as the frames around it).</p>`;
+  const bits = [];
+  bits.push(s.stutters ? plural(s.stutters, 'stutter') : 'no stutters');
+  if (s.counts.scene) bits.push(`${plural(s.counts.scene, 'slow frame')} at the benchmark’s own scene changes, not counted`);
+  return `<p class="small muted stall-line">${key}${esc(who)}: ${esc(bits.join('; '))}.</p>`;
+}
+
+// C: the likely cause of each driver's slow frames, one line per label it has.
+const CAUSE_ORDER = ['scene', 'first-run', 'clock', 'gpu', 'game', 'unknown'];
+function causesTable(both, name) {
+  let rows = '';
+  const notes = [];
+  both.forEach((x, i) => {
+    const s = x.smooth;
+    if (!s) return;
+    const key = `<i class="key" style="background:${SERIES[i]}"></i>`;
+    if (!s.slow.length) {
+      rows += `<tr><td>${key}${esc(name(x))}</td><td colspan="3" class="faint">No slow frames</td></tr>`;
+      return;
+    }
+    for (const label of CAUSE_ORDER) {
+      const list = s.slow.filter((f) => f.label === label);
+      if (!list.length) continue;
+      let detail;
+      if (label === 'scene') detail = 'Not counted. Other runs slow down at these spots too.';
+      else {
+        // Up to three examples, each from a different second (the slowest frame in it).
+        const bySecond = new Map();
+        for (const f of list) {
+          const k = clockText(f.t);
+          if (!bySecond.has(k) || f.ms > bySecond.get(k).ms) bySecond.set(k, f);
+        }
+        const shown = [...bySecond].slice(0, 3).map(([at, f]) => `At ${at}, ${f.ms.toFixed(1)} ms against a typical ${f.typicalMs.toFixed(1)} ms: ${f.detail}.`);
+        const rest = list.length - shown.length;
+        detail = shown.join(' ') + (rest > 0 ? ` And ${plural(rest, 'more slow frame')} (hover the marks on the chart).` : '');
+      }
+      rows += `<tr><td>${key}${esc(name(x))}</td><td>${label === 'scene' ? 'Benchmark scene' : esc(list[0].cause)}</td><td class="num">${list.length}</td><td class="small muted">${esc(detail)}</td></tr>`;
+    }
+    if (!s.hasGpu) notes.push(name(x));
+  });
+  const note = notes.length
+    ? `<p class="small faint">${esc(notes.join(' and '))}: recorded without GPU busy numbers (a run from before DriverDuel 1.0.8), so its causes go by timing only.</p>`
+    : '';
+  return `<h3>Likely causes of slow frames</h3><p class="small faint">Strong clues, not proof. Each slow frame gets one label, checked in this order: benchmark scene, first run only, clock drop, GPU, game/CPU.</p>
+    <table class="compact causes"><thead><tr><th>Driver</th><th>Likely cause</th><th class="num">Slow frames</th><th>Details</th></tr></thead><tbody>${rows}</tbody></table>${note}`;
 }
 
 function bindGoto() {
@@ -1397,6 +1448,10 @@ api.onRunResult(async (r) => {
   renderLeaderboard();
 });
 api.onStability(async () => {
+  await refreshLeaderboard();
+  renderLeaderboard();
+});
+api.onLeaderboardChanged(async () => {
   await refreshLeaderboard();
   renderLeaderboard();
 });

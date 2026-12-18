@@ -15,6 +15,7 @@ const { fpsOverTime, representativeRun } = require('../shared/frametimes.cjs');
 const { methodCheck, methodNote, METHOD_MARKS, RETEST_AFTER } = require('../shared/method.cjs');
 const { parseChangelog, whatsNew } = require('../shared/whatsnew.cjs');
 const { findStalls, compareStalls, stallHits, stallNote } = require('../shared/stalls.cjs');
+const { analyzeRun, labelRuns, describeSlow, median } = require('../shared/smoothness.cjs');
 const { driftCheck, normalizeRemindDays, REMIND_CHOICES } = require('../shared/drift.cjs');
 const { windowsBuild } = require('./system.cjs');
 const { driverStability, smoothSeries, worstSecond, PRESETS } = require('../shared/stability.cjs');
@@ -40,6 +41,11 @@ const ACCENTS = ['blue', 'teal', 'violet', 'amber'];
 // After a crash, Windows logs the blue screen / unexpected restart when it
 // boots again, which can be well after the test window.
 const CRASH_LOOKAHEAD_MS = 6 * 3600 * 1000;
+
+// Smoothness for runs from before 1.0.8 (smoothOf): starts once the window is
+// up, in slices short enough that the window never waits on it.
+const SMOOTH_START_MS = 1500;
+const SMOOTH_SLICE_MS = 40;
 
 class Service {
   constructor({ dataDir, appToolsDir, defaultResolution }) {
@@ -174,6 +180,7 @@ class Service {
     // A run whose 0.1% low is far below the others': say whether stalls only it had explain it.
     for (const row of lb.rows) {
       for (const b of row.benches || []) {
+        if (!b.capped) b.smooth = this.smoothSummary(this.scoredRuns(runs, row.version, b.key));
         if (!(b.runs >= 2 && b.spread && b.spread.p01Low > 10)) continue;
         const sr = this.stallRuns(this.scoredRuns(runs, row.version, b.key));
         b.stallNote = stallNote(sr);
@@ -210,9 +217,16 @@ class Service {
     const pack = (r) => {
       const ft = this.db.frameTimes(r.id);
       const group = this.scoredRuns(runs, r.driverVersion, r.benchKey);
-      const mine = group.some((x) => x.id === r.id) ? this.stallRuns(group).find((x) => x.id === r.id) : this.stallRuns([r])[0];
+      const inGroup = group.some((x) => x.id === r.id);
+      const smooth = (inGroup ? this.smoothRuns(group, true).find((x) => x && x.id === r.id) : this.smoothRuns([r], true)[0]) || null;
       return {
-        stalls: mine.stalls,
+        smooth: smooth && { steadyPct: smooth.steadyPct, stuttersPerMin: smooth.stuttersPerMin, stutters: smooth.stutters, counts: smooth.counts, hasGpu: smooth.hasGpu,
+          // Scene cuts (Heaven has ~120 a run) need no words: the window says those itself.
+          slow: smooth.slow.map((s) => {
+            const f = { t: s.atS, ms: +s.ms.toFixed(1), typicalMs: +s.typicalMs.toFixed(2), label: s.label };
+            if (s.label !== 'scene') [f.cause, f.detail] = describeSlow(s, group.length - 1);
+            return f;
+          }) },
         otherRuns: Math.max(0, group.length - (group.some((x) => x.id === r.id) ? 1 : 0)),
         run: { id: r.id, version: r.driverVersion, benchKey: r.benchKey, benchName: r.benchName, runIndex: r.runIndex, startedAt: r.startedAt,
           avgFps: r.avgFps, p1Low: r.p1Low, p01Low: r.p01Low, minFps: r.minFps, maxFps: r.maxFps, longestFrameMs: r.longestFrameMs, frames: r.frames, spikes: r.spikes },
@@ -251,6 +265,84 @@ class Service {
       id: r.id, runIndex: r.runIndex, p01Low: r.p01Low, stalls: marked[i],
       label: tests > 1 ? `run ${r.runIndex} of the test on ${when(r)}` : `run ${r.runIndex}`,
     }));
+  }
+
+  /**
+   * One run's smoothness (shared/smoothness.cjs analyzeRun's shape), or null
+   * without saved frame times. Runs from before 1.0.8 get it worked out from
+   * their frame times once and saved (no GPU numbers, so their causes go by
+   * timing): right away with `now`, else in the background (null until then),
+   * so a big results file doesn't hold up the leaderboard.
+   */
+  smoothOf(r, now = false) {
+    if (!this.smoothCache) this.smoothCache = new Map();
+    if (this.smoothCache.has(r.id)) return this.smoothCache.get(r.id);
+    let a = null;
+    const slow = Number.isFinite(r.steadyPct) ? this.db.slowFrames(r.id) : null;
+    if (slow && Number.isFinite(r.durationS)) {
+      a = { steadyPct: r.steadyPct, minutes: r.durationS / 60, slow, hasGpu: r.smoothGpu };
+    } else if (!now) {
+      this.queueSmooth(r.id);
+      return null;
+    } else {
+      const ft = this.db.frameTimes(r.id);
+      a = ft && ft.length >= 2 ? analyzeRun(Array.from(ft)) : null;
+      if (a) this.db.setSmoothness(r.id, { steadyPct: a.steadyPct, slowFrames: a.slow, smoothGpu: false });
+    }
+    this.smoothCache.set(r.id, a);
+    return a;
+  }
+
+  // Old runs waiting for their smoothness: worked out a few at a time (never
+  // during a test), then onSmoothReady tells the window to show them.
+  queueSmooth(id) {
+    if (!this.smoothQueue) this.smoothQueue = new Set();
+    this.smoothQueue.add(id);
+    if (!this.smoothTimer) this.smoothNext(SMOOTH_START_MS);
+  }
+
+  // The next slice; never keeps the app open on its own.
+  smoothNext(ms) {
+    this.smoothTimer = setTimeout(() => this.workSmooth(), ms);
+    if (this.smoothTimer.unref) this.smoothTimer.unref();
+  }
+
+  workSmooth() {
+    if (this.runner && this.runner.active) { this.smoothNext(5000); return; }
+    const until = Date.now() + SMOOTH_SLICE_MS;
+    try {
+      for (const id of this.smoothQueue) {
+        this.smoothQueue.delete(id);
+        const r = this.db.getRun(id);
+        if (r) this.smoothOf(r, true);
+        if (Date.now() > until) break;
+      }
+    } catch {
+      // The results file was closed (the app is quitting): the rest waits for next time.
+      this.smoothQueue.clear();
+      this.smoothTimer = null;
+      return;
+    }
+    if (this.smoothQueue.size) { this.smoothNext(0); return; }
+    this.smoothTimer = null;
+    if (this.onSmoothReady) this.onSmoothReady();
+  }
+
+  // The runs' smoothness, with each slow frame's likely cause (compared across
+  // them); null for a run without it (yet). Not ready for every run: all null.
+  smoothRuns(runs, now = false) {
+    const each = runs.map((r) => this.smoothOf(r, now));
+    if (each.some((a, i) => !a && !this.smoothCache.has(runs[i].id))) return runs.map(() => null);
+    const labelled = labelRuns(runs.map((r, i) => ({ index: r.runIndex, test: r.sessionId, analysis: each[i] })));
+    let k = 0;
+    return runs.map((r, i) => (each[i] ? { id: r.id, ...labelled[k++] } : null));
+  }
+
+  // A driver's smoothness on one benchmark: the median of its counted runs.
+  smoothSummary(runs, now = false) {
+    const s = this.smoothRuns(runs, now).filter(Boolean);
+    if (!s.length) return null;
+    return { runs: s.length, stuttersPerMin: median(s.map((x) => x.stuttersPerMin)), steadyPct: median(s.map((x) => x.steadyPct)) };
   }
 
   // Same rule as the leaderboard: the chosen baseline if it has results, else the first driver tested.

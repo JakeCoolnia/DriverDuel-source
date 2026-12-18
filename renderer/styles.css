@@ -272,6 +272,8 @@ table.compact td, table.compact th { padding: 6px 10px; }
 .tool-missing { margin-top: 6px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .tool-how { color: var(--warn); margin-top: 4px; max-width: 620px; }
 .stall-mark { stroke-width: 1.5; }
+.slow-scene { fill: var(--faint); }
+table.causes td:nth-child(4) { white-space: normal; line-height: 1.45; }
 .stall-key { display: inline-flex; align-items: center; gap: 6px; }
 .stall-key svg { color: var(--muted); }
 .stall-line { margin: 2px 0; }

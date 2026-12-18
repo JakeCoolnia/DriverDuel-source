@@ -299,6 +299,8 @@ function registerIpc() {
   svc.runner.on('run', (r) => send('run:result', r));
   svc.runner.on('stability', (r) => send('run:stability', r));
   svc.gpuPath.then((p) => send('app:gpuPath', p));
+  // Older runs' smoothness, worked out in the background after start: show it.
+  svc.onSmoothReady = () => send('lb:changed');
 
   ipcMain.handle('state:get', () => svc.state());
   ipcMain.handle('settings:update', (_e, patch) => { const r = svc.updateSettings(patch); if (updater) updater.applySettings(); return r; });

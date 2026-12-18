@@ -50,4 +50,5 @@ contextBridge.exposeInMainWorld('gdt', {
   onRunResult: on('run:result'),
   onDriverSig: on('drivers:sig'),
   onGpuPath: on('app:gpuPath'),
+  onLeaderboardChanged: on('lb:changed'),
 });

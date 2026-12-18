@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { ResultsDb } = require('../../main/db.cjs');
 const { computeMetrics } = require('../../shared/metrics.cjs');
+const { analyzeRun } = require('../../shared/smoothness.cjs');
 
 const DAY = 86400000;
 const START = Date.UTC(2026, 10, 18, 9, 0, 0);
@@ -46,7 +47,7 @@ function frames(n, fps, lowFactor, stutter, seed) {
 
 // whatsNewSeen: the version whose notes were last shown (null: the What's new card shows).
 const APP_VERSION = require('../../package.json').version;
-function seed(dataDir, { drivers = 4, runs = 3, frameCount = 12000, drift = true, whatsNewSeen = APP_VERSION } = {}) {
+function seed(dataDir, { drivers = 4, runs = 3, frameCount = 12000, drift = true, whatsNewSeen = APP_VERSION, smooth = true } = {}) {
   fs.mkdirSync(dataDir, { recursive: true });
   const file = path.join(dataDir, 'results.db');
   for (const f of [file, `${file}-wal`, `${file}-shm`]) fs.rmSync(f, { force: true });
@@ -65,6 +66,12 @@ function seed(dataDir, { drivers = 4, runs = 3, frameCount = 12000, drift = true
         const ft = frames(isWarmup ? 2000 : frameCount, b.fps * avgF * (1 + ((vi * 7 + k) % 5 - 2) * 0.002), lowF * factor, stutter / factor, seedN++);
         const m = computeMetrics(ft);
         delete m.medianFrameMs;
+        // Saved like a 1.0.8 run (smooth: false saves it like an older run, whose
+        // smoothness the app works out in the background).
+        if (smooth && !isWarmup) {
+          const a = analyzeRun(ft);
+          Object.assign(m, { steadyPct: a.steadyPct, slowFrames: a.slow, smoothGpu: false });
+        }
         db.insertRun({
           sessionId: id, driverVersion: version, benchKey: b.key, benchName: b.name, runIndex: k, isWarmup, valid: true,
           startedAt: t, source: 'presentmon', exitCode: 0, ...m, frameTimes: isWarmup ? null : ft,

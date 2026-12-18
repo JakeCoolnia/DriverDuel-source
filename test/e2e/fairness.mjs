@@ -88,13 +88,16 @@ export async function fairness() {
       assert.match(t, /The score uses the median of the runs, so this one run doesn’t change it\./);
       assert.match(t, /Graph of run 2/);
     });
-    await c.check('the graph marks the stalls as only in this run', async () => {
+    await c.check('the graph marks the slow frames only this run had as stutters', async () => {
       await page.eval("document.querySelector('tr.note-row [data-graph-run]').click(); return true;");
       await until(page, "return document.querySelector('[data-graph=\"610.00\"] svg.chart-line')", 10000, 'the chart');
-      const filled = await page.eval("return [...document.querySelectorAll('[data-graph=\"610.00\"] .stall-mark')].filter((m) => m.getAttribute('fill') !== 'none').length");
-      assert.ok(filled > 10, `filled marks: ${filled}`);
-      assert.match(await text('[data-graph="610.00"]'), /None of them happened in the other runs: something on the PC interrupted this run\./);
-      assert.match(await page.eval("return [...document.querySelectorAll('[data-graph=\"610.00\"] .legend')].map((l) => l.textContent).join(' ')"), /stall only in this run/);
+      const marks = await page.eval("return document.querySelectorAll('[data-graph=\"610.00\"] svg.chart-line path.stall-mark').length");
+      assert.ok(marks > 10, `stutter marks: ${marks}`);
+      const t = await text('[data-graph="610.00"]');
+      assert.match(t, /610\.00: \d+ stutters\./);
+      assert.doesNotMatch(t, /benchmark’s own scene/, 'nothing at the same spot in the other runs');
+      assert.match(await text('[data-graph="610.00"] table.causes'), /Unknown\s*\d+\s*At 0:05, 80\.0 ms against a typical [\d.]+ ms: PresentMon gave no GPU numbers for this run\. At 0:06/);
+      assert.match(await page.eval("return [...document.querySelectorAll('[data-graph=\"610.00\"] .legend')].map((l) => l.textContent).join(' ')"), /stutter \(hover for its likely cause\)/);
     });
     await c.check('no errors in the window', () => assert.deepEqual(app.errors, []));
   } finally {

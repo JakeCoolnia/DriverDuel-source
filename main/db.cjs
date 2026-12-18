@@ -237,6 +237,11 @@ class ResultsDb {
     });
   }
 
+  // Smoothness for a run from before 1.0.8, worked out later from its saved frame times.
+  setSmoothness(runId, { steadyPct, slowFrames, smoothGpu }) {
+    this.db.prepare('UPDATE runs SET steady_pct = ?, slow_frames = ?, smooth_gpu = ? WHERE id = ?').run(steadyPct, packSlow(slowFrames), smoothGpu ? 1 : 0, runId);
+  }
+
   // A run's slow frames as saved (unlabelled), or null for runs from before 1.0.8.
   slowFrames(runId) {
     const row = this.db.prepare('SELECT slow_frames FROM runs WHERE id = ?').get(runId);

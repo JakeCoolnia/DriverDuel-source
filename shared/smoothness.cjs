@@ -112,31 +112,34 @@ function analyzeRun(frameTimes, { gpuBusy = [], gpuWait = [], clockSamples = [] 
 const clockDropped = (s) => Number.isFinite(s.clock) && Number.isFinite(s.usualClock) && s.clock < s.usualClock * CLOCK_DROP;
 
 /**
- * Labels every slow frame of one benchmark's runs in one test (needs them all:
- * the benchmark-scene and first-run labels compare runs). runs: [{ index,
- * analysis }] with analysis from analyzeRun. Returns per run { index, slow (each
- * with .label), stutters (slow frames not at a benchmark scene), stuttersPerMin,
- * steadyPct, counts by label }.
+ * Labels every slow frame of one benchmark's runs on one driver (needs them
+ * all: the benchmark-scene and first-run labels compare runs). runs: [{ index,
+ * test?, analysis }] with analysis from analyzeRun; index is the run's number in
+ * its test. A slow frame at the same spot in any other run is a benchmark scene;
+ * the first-run check compares the runs of each test. Returns per run { index,
+ * test, slow (each with .label), stutters (slow frames not at a benchmark scene),
+ * stuttersPerMin, steadyPct, hasGpu, counts by label }.
  */
 function labelRuns(runs) {
   const ok = runs.filter((r) => r.analysis);
   const multi = ok.length >= 2;
   const matched = ok.map((r) => r.analysis.slow.map((s) => multi && ok.some((o) => o !== r && o.analysis.slow.some((x) => Math.abs(x.atS - s.atS) <= SAME_SPOT_S))));
-  // First run only: the earliest run has 3 or more unmatched slow frames, and
-  // at least 3× as many as the later runs have on average.
-  let firstRun = -1; // position in ok of the run whose slow frames are first-run ones
-  if (multi) {
-    const order = ok.map((r, i) => i).sort((a, b) => ok[a].index - ok[b].index);
-    const unmatched = (i) => matched[i].filter((m) => !m).length;
+  // First run only: a test's earliest run has 3 or more unmatched slow frames,
+  // and at least 3× as many as that test's later runs have on average.
+  const firstRuns = new Set(); // positions in ok of runs whose slow frames are first-run ones
+  const unmatched = (i) => matched[i].filter((m) => !m).length;
+  for (const test of new Set(ok.map((r) => r.test))) {
+    const order = ok.map((r, i) => i).filter((i) => ok[i].test === test).sort((a, b) => ok[a].index - ok[b].index);
+    if (order.length < 2) continue;
     const first = unmatched(order[0]);
     const later = order.slice(1).reduce((s, i) => s + unmatched(i), 0) / (order.length - 1);
-    if (first >= 3 && first >= 3 * later) firstRun = order[0];
+    if (first >= 3 && first >= 3 * later) firstRuns.add(order[0]);
   }
   return ok.map((r, ri) => {
     const slow = r.analysis.slow.map((s, si) => {
       let label;
       if (matched[ri][si]) label = 'scene';
-      else if (firstRun === ri) label = 'first-run';
+      else if (firstRuns.has(ri)) label = 'first-run';
       else if (clockDropped(s)) label = 'clock';
       else label = s.side === 'gpu' || s.side === 'game' ? s.side : 'unknown';
       return { ...s, label };
@@ -144,11 +147,43 @@ function labelRuns(runs) {
     const counts = Object.fromEntries(LABELS.map((l) => [l, slow.filter((s) => s.label === l).length]));
     const stutters = slow.length - counts.scene;
     return {
-      index: r.index, slow, counts, stutters,
+      index: r.index, test: r.test, slow, counts, stutters,
       stuttersPerMin: r.analysis.minutes > 0 ? stutters / r.analysis.minutes : null,
       steadyPct: r.analysis.steadyPct,
+      hasGpu: !!r.analysis.hasGpu,
     };
   });
 }
 
-module.exports = { analyzeRun, labelRuns, typicalFrames, gpuSide, LABELS, SLOW_FACTOR, STEADY_WITHIN };
+// Middle value (null for none): a driver's smoothness on a benchmark is its runs' median.
+function median(values) {
+  const v = values.filter(Number.isFinite).sort((a, b) => a - b);
+  return v.length ? medianOf(v) : null;
+}
+
+// What each label means, as the window says it ("likely cause": strong clues, not proof).
+const LABEL_TEXT = {
+  scene: 'Benchmark scene',
+  'first-run': 'First run only',
+  clock: 'Clock drop',
+  gpu: 'GPU',
+  game: 'Game/CPU',
+  unknown: 'Unknown',
+};
+
+/**
+ * One slow frame in words: [cause, detail]. Used for hover text and the list.
+ */
+function describeSlow(s, others = 0) {
+  const detail = {
+    scene: `at the same spot in ${others > 1 ? 'other runs' : 'another run'} too, so it’s the benchmark’s own (not counted)`,
+    'first-run': 'only the first run had slow frames like this (shaders being built the first time)',
+    clock: `the GPU clock was ${Math.round(s.clock)} MHz then, against its usual ${Math.round(s.usualClock)} MHz${s.reasons ? ` (${s.reasons})` : ''}`,
+    gpu: Number.isFinite(s.gpuBusy) ? `the GPU was busy ${s.gpuBusy.toFixed(1)} ms of the ${s.ms.toFixed(1)} ms frame` : 'the GPU was busy for most of the frame',
+    game: Number.isFinite(s.gpuBusy) ? `the GPU was busy only ${s.gpuBusy.toFixed(1)} ms of the ${s.ms.toFixed(1)} ms frame, waiting on the game or CPU` : 'the GPU sat idle waiting on the game or CPU',
+    unknown: s.side === null ? 'PresentMon gave no GPU numbers for this run' : 'the GPU was neither clearly busy nor clearly idle',
+  }[s.label];
+  return [LABEL_TEXT[s.label], detail];
+}
+
+module.exports = { analyzeRun, labelRuns, describeSlow, median, typicalFrames, gpuSide, LABELS, LABEL_TEXT, SLOW_FACTOR, STEADY_WITHIN };

@@ -30,6 +30,19 @@ function toastXml({ title, body }) {
   return `<toast activationType="protocol" launch="${SHOW_TEST_LINK}"><visual><binding template="ToastGeneric">${lines.map((l) => `<text>${esc(l)}</text>`).join('')}</binding></visual></toast>`;
 }
 
+// Only the installed copy shows notifications. Windows needs a Start menu
+// shortcut for them, and Electron points the DriverDuel shortcut at whichever
+// copy shows one, so a test copy that did would take over the Start menu
+// shortcut (and leave it broken once that copy is gone). The installer puts
+// "Uninstall DriverDuel.exe" beside the app; test and development copies have none.
+const UNINSTALLER = 'Uninstall DriverDuel.exe';
+function isInstalledCopy(execPath, exists) {
+  if (typeof execPath !== 'string') return false;
+  const cut = Math.max(execPath.lastIndexOf('\\'), execPath.lastIndexOf('/'));
+  if (cut <= 0) return false;
+  return !!exists(`${execPath.slice(0, cut)}\\${UNINSTALLER}`);
+}
+
 // A test's log as a text file: a heading, then "time  message" per line.
 function logText(lines, { driverVersion = '', startedAt = null } = {}) {
   const t = (at) => new Date(at).toLocaleTimeString();
@@ -37,4 +50,4 @@ function logText(lines, { driverVersion = '', startedAt = null } = {}) {
   return `${head}\n\n${lines.map((l) => `${t(l.at)}  ${l.message}`).join('\n')}\n`;
 }
 
-module.exports = { endNotice, logText, toastXml, isShowTestLink, SHOW_TEST_LINK };
+module.exports = { endNotice, logText, toastXml, isShowTestLink, isInstalledCopy, SHOW_TEST_LINK };

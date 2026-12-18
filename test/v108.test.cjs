@@ -352,3 +352,15 @@ test('the run list is kept until the results file changes, and callers get their
     removeDir(dir);
   }
 });
+
+test('only the installed copy shows notifications (a test copy would take over the Start menu shortcut)', () => {
+  const { isInstalledCopy } = require('../shared/notify.cjs');
+  const files = new Set(['C:\\Users\\me\\AppData\\Local\\Programs\\DriverDuel\\Uninstall DriverDuel.exe']);
+  const exists = (p) => files.has(p);
+  assert.equal(isInstalledCopy('C:\\Users\\me\\AppData\\Local\\Programs\\DriverDuel\\DriverDuel.exe', exists), true, 'installed');
+  assert.equal(isInstalledCopy('C:\\src\\gpu-driver-tester\\release\\win-unpacked\\DriverDuel.exe', exists), false, 'unpacked build');
+  assert.equal(isInstalledCopy('C:\\src\\gpu-driver-tester\\node_modules\\electron\\dist\\electron.exe', exists), false, 'development');
+  for (const odd of ['', 'DriverDuel.exe', '\\DriverDuel.exe', undefined, null]) assert.equal(isInstalledCopy(odd, exists), false, String(odd));
+  // The real check, against this PC: the test runner (node.exe) has no uninstaller beside it.
+  assert.equal(isInstalledCopy(process.execPath, require('node:fs').existsSync), false);
+});

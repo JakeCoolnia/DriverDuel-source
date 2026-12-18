@@ -9,7 +9,7 @@ const { downloadUrl, setProgramFiles } = require('./tools.cjs');
 const shortcut = require('./shortcut.cjs');
 const { createUpdater } = require('./updater.cjs');
 const { pickDataDir } = require('./datadir.cjs');
-const { endNotice, logText, toastXml, isShowTestLink } = require('../shared/notify.cjs');
+const { endNotice, logText, toastXml, isShowTestLink, isInstalledCopy } = require('../shared/notify.cjs');
 let updater = null;
 
 // The installed app refuses to start with Chromium's remote-debugging switches:
@@ -267,7 +267,9 @@ function createWindow() {
 // that starts hands the link to the open window, which comes back on Run test
 // (or, with none open, it opens there). See shared/notify.cjs for why.
 // Test hook: --notify-log <file> writes each one to a file instead (also in
-// command-line mode, which otherwise shows none).
+// command-line mode, which otherwise shows none). Only the installed copy
+// shows real ones (see isInstalledCopy): a test copy would take over the
+// Start menu shortcut.
 let lastToast = null; // the newest one; shown again, it replaces the one before
 let showTestOnLoad = process.argv.some(isShowTestLink);
 function showTestPage() {
@@ -284,7 +286,7 @@ function notifyAtEnd(service) {
     if (p.phase !== 'end' || !service.settings().notifyOnFinish) return;
     const n = endNotice(p);
     if (file) { fs.appendFileSync(file, `${JSON.stringify(n)}\n`); return; }
-    if (!Notification.isSupported()) return;
+    if (!Notification.isSupported() || !isInstalledCopy(process.execPath, fs.existsSync)) return;
     const toast = new Notification({ title: n.title, body: n.body, toastXml: toastXml(n) });
     if (lastToast) lastToast.close();
     lastToast = toast;

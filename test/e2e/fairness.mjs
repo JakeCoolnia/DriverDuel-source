@@ -2,11 +2,10 @@
 // they all have (with a banner saying which), and a run pulled down by stalls
 // only it had (a note with a Graph button, marks on the chart).
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { launch, until, checker, wait } from './cdp.mjs';
+import { tempDir, removeDir } from '../tmpdir.cjs';
 
 const { ResultsDb } = createRequire(import.meta.url)('../../main/db.cjs');
 
@@ -58,7 +57,7 @@ function seed(dir) {
 
 export async function fairness() {
   const c = checker('fairness');
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'gdt-fair-'));
+  const dir = tempDir('fair');
   seed(dir);
   const app = await launch(dir, { port: 9363 });
   const { page } = app;
@@ -101,7 +100,7 @@ export async function fairness() {
   } finally {
     await app.close();
     await wait(800);
-    try { rmSync(dir, { recursive: true, force: true }); } catch { /* in use */ }
+    removeDir(dir);
   }
   return c.done();
 }

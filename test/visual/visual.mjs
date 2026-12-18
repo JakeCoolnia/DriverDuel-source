@@ -5,12 +5,12 @@
 //   node test/visual/visual.mjs --update   save new reference shots after a deliberate change
 // Reference shots: test/visual/baseline/ · this run and diffs: test/visual/output/
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, copyFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launch, until, screenshot, wait, electronPath } from '../e2e/cdp.mjs';
+import { tempDir, removeDir } from '../tmpdir.cjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const UPDATE = process.argv.includes('--update');
@@ -50,9 +50,9 @@ function pinResolution(dir) {
 
 export async function visual({ update = UPDATE } = {}) {
   mkdirSync(baseDir, { recursive: true });
-  rmSync(outDir, { recursive: true, force: true });
+  removeDir(outDir);
   mkdirSync(outDir, { recursive: true });
-  const data = mkdtempSync(path.join(os.tmpdir(), 'gdt-visual-'));
+  const data = tempDir('visual');
   seed(data);
   pinResolution(data);
   addLog(data);
@@ -152,11 +152,11 @@ export async function visual({ update = UPDATE } = {}) {
     }
   } finally {
     await app.close();
-    try { rmSync(data, { recursive: true, force: true }); } catch { /* in use */ }
+    removeDir(data);
   }
 
   // A PC with none of the tools installed: Download and Choose… on both pages.
-  const bare = mkdtempSync(path.join(os.tmpdir(), 'gdt-visual-bare-'));
+  const bare = tempDir('visual-bare');
   mkdirSync(path.join(bare, 'pf', 'x86'), { recursive: true });
   pinResolution(path.join(bare, 'app'));
   const app2 = await launch(path.join(bare, 'app'), { port: 9343, args: ['--program-files', path.join(bare, 'pf')] });
@@ -172,7 +172,7 @@ export async function visual({ update = UPDATE } = {}) {
     await shoot2('settings-missing-tools');
   } finally {
     await app2.close();
-    try { rmSync(bare, { recursive: true, force: true }); } catch { /* in use */ }
+    removeDir(bare);
   }
 
   if (update) {

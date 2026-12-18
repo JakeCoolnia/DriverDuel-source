@@ -3,14 +3,14 @@
 // no browser opens) and Choose…, and the app finds a tool once it's installed,
 // by Check again or by coming back to the window.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import os from 'node:os';
 import path from 'node:path';
 import { launch, until, checker, wait, root } from './cdp.mjs';
+import { tempDir, removeDir } from '../tmpdir.cjs';
 
 export async function tools() {
-  const data = mkdtempSync(path.join(os.tmpdir(), 'gdt-e2e-tools-'));
+  const data = tempDir('e2e-tools');
   // Empty Program Files folders, so nothing is found.
   const pf = path.join(data, 'pf');
   const pf86 = path.join(pf, 'x86');
@@ -100,7 +100,7 @@ export async function tools() {
     });
   } finally {
     await app.close();
-    rmSync(data, { recursive: true, force: true });
+    removeDir(data);
   }
   return c.done();
 }

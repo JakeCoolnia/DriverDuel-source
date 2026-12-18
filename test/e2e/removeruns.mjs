@@ -1,11 +1,10 @@
 // Leaving out and deleting runs and tests, in the window, on the demo data
 // (614.09: one test of 12 runs; 610.47: 24 runs over two tests).
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { launch, until, checker, wait } from './cdp.mjs';
+import { tempDir, removeDir } from '../tmpdir.cjs';
 
 const req = createRequire(import.meta.url);
 const { seed } = req('../tools/seed.cjs');
@@ -13,7 +12,7 @@ const { ResultsDb } = req('../../main/db.cjs');
 
 export async function removeruns() {
   const c = checker('removeruns');
-  const data = mkdtempSync(path.join(os.tmpdir(), 'gdt-remove-'));
+  const data = tempDir('remove');
   seed(data);
   const app = await launch(data, { port: 9369 });
   const { page } = app;
@@ -88,7 +87,7 @@ export async function removeruns() {
   } finally {
     await app.close();
     await wait(500);
-    try { rmSync(data, { recursive: true, force: true }); } catch { /* in use */ }
+    removeDir(data);
   }
   return c.done();
 }

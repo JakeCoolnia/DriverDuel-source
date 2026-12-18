@@ -4,11 +4,9 @@
 // garbage collection, the window's JS heap, DOM nodes and event listeners,
 // and the main process's heap. After warm-up they must stay flat.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import os from 'node:os';
-import path from 'node:path';
 import { launch, until, checker, measure, mainMemory, wait } from './cdp.mjs';
+import { tempDir, removeDir } from '../tmpdir.cjs';
 
 const { seed } = createRequire(import.meta.url)('../tools/seed.cjs');
 const ROUNDS = Number(process.env.LEAK_ROUNDS || 20);
@@ -44,7 +42,7 @@ async function round(page) {
 }
 
 export async function leaks() {
-  const data = mkdtempSync(path.join(os.tmpdir(), 'gdt-leaks-'));
+  const data = tempDir('leaks');
   seed(data);
   const app = await launch(data, { port: 9345, inspect: 9346 });
   const { page, main } = app;
@@ -78,7 +76,7 @@ export async function leaks() {
     await c.check('no errors in the window', async () => { assert.deepEqual(app.errors, []); });
   } finally {
     await app.close();
-    try { rmSync(data, { recursive: true, force: true }); } catch { /* in use */ }
+    removeDir(data);
   }
   return c.done();
 }

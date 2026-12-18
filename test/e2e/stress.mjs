@@ -3,16 +3,14 @@
 // the last one loaded, baseline and weight changes in a burst — then checks
 // the window ended up consistent and threw nothing.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import os from 'node:os';
-import path from 'node:path';
 import { launch, until, checker, wait } from './cdp.mjs';
+import { tempDir, removeDir } from '../tmpdir.cjs';
 
 const { seed } = createRequire(import.meta.url)('../tools/seed.cjs');
 
 export async function stress() {
-  const data = mkdtempSync(path.join(os.tmpdir(), 'gdt-stress-'));
+  const data = tempDir('stress');
   const t = Date.now();
   seed(data, { drivers: 30, runs: 5, frameCount: 18000 });
   console.log(`  (seeded 30 drivers × 4 benchmarks × 5 runs × 18 000 frames in ${((Date.now() - t) / 1000).toFixed(1)} s)`);
@@ -123,7 +121,7 @@ export async function stress() {
     });
   } finally {
     await app.close();
-    try { rmSync(data, { recursive: true, force: true }); } catch { /* in use */ }
+    removeDir(data);
   }
   return c.done();
 }

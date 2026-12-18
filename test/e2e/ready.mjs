@@ -3,11 +3,12 @@
 // anyway and Cancel; with nothing using the GPU the test starts at once.
 // Runs against the fake tools, so no real benchmark starts.
 import assert from 'node:assert/strict';
-import { rmSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { launch, until, checker, wait } from './cdp.mjs';
 import { buildBin, fakeDataDir, fakeEnv } from '../fake/harness.mjs';
+import { removeDir } from '../tmpdir.cjs';
 
 const { ResultsDb } = createRequire(import.meta.url)('../../main/db.cjs');
 
@@ -97,7 +98,7 @@ export async function ready() {
   } finally {
     await wait(1000);
     for (const d of [...dirs, bin]) {
-      try { rmSync(d, { recursive: true, force: true }); } catch { /* in use */ }
+      removeDir(d);
     }
   }
   return c.done();

@@ -1,16 +1,14 @@
 // Step 4 features, driven in a real window on demo data:
 // per-benchmark charts, frame-time graphs, editable weights, drift check.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import os from 'node:os';
-import path from 'node:path';
 import { launch, until, checker, wait } from './cdp.mjs';
+import { tempDir, removeDir } from '../tmpdir.cjs';
 
 const { seed } = createRequire(import.meta.url)('../tools/seed.cjs');
 
 export async function features() {
-  const data = mkdtempSync(path.join(os.tmpdir(), 'gdt-e2e-'));
+  const data = tempDir('e2e');
   seed(data);
   const app = await launch(data, { port: 9341 });
   const { page } = app;
@@ -220,7 +218,7 @@ export async function features() {
     });
   } finally {
     await app.close();
-    try { rmSync(data, { recursive: true, force: true }); } catch { /* still in use */ }
+    removeDir(data);
   }
   return c.done();
 }

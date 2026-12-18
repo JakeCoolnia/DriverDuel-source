@@ -2,13 +2,12 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { tempDir, removeDir } = require('./tmpdir.cjs');
 const { ResultsDb } = require('../main/db.cjs');
 
 function tmpDb() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gdt-db-'));
+  const dir = tempDir('db');
   return { db: new ResultsDb(path.join(dir, 'r.db')), dir };
 }
 
@@ -21,7 +20,7 @@ test('settings round-trip', () => {
   db.setSetting('baseline', null);
   assert.equal(db.getSetting('baseline', 'x'), 'x');
   db.close();
-  fs.rmSync(dir, { recursive: true, force: true });
+  removeDir(dir);
 });
 
 test('runs keep their metrics and raw frame times', () => {
@@ -38,7 +37,7 @@ test('runs keep their metrics and raw frame times', () => {
   assert.equal(runs[0].valid, true);
   assert.deepEqual(db.frameTimes(id), [4, 4.5, 5]);
   db.close();
-  fs.rmSync(dir, { recursive: true, force: true });
+  removeDir(dir);
 });
 
 test('a session whose driver changed has none of its runs counted', () => {
@@ -50,5 +49,5 @@ test('a session whose driver changed has none of its runs counted', () => {
   assert.equal(r.valid, false);
   assert.equal(r.error, 'Driver changed');
   db.close();
-  fs.rmSync(dir, { recursive: true, force: true });
+  removeDir(dir);
 });

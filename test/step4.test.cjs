@@ -2,9 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { tempDir, removeDir } = require('./tmpdir.cjs');
 const { fpsOverTime, representativeRun } = require('../shared/frametimes.cjs');
 const { driftCheck, driftBetweenSessions, normalizeRemindDays } = require('../shared/drift.cjs');
 const { buildLeaderboard, normalizeWeights, DEFAULT_WEIGHTS } = require('../shared/scoring.cjs');
@@ -161,7 +160,7 @@ test('drift reminder choices: only offered values, else 14 days', () => {
 // --- database ------------------------------------------------------------------
 
 test('database: sessions keep the Windows build; older databases get the column', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gdt-db4-'));
+  const dir = tempDir('db4');
   const file = path.join(dir, 'r.db');
   // An older database without os_build.
   const { DatabaseSync } = require('node:sqlite');
@@ -180,5 +179,5 @@ test('database: sessions keep the Windows build; older databases get the column'
   assert.equal(db.getRun(999), null);
   assert.deepEqual(db.frameTimes(runId), [10, 10.5]);
   db.close();
-  fs.rmSync(dir, { recursive: true, force: true });
+  removeDir(dir);
 });

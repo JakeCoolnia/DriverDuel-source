@@ -149,11 +149,10 @@ test('retest: a clear result needs nothing', () => {
 // --- leaving a test out -------------------------------------------------------------
 
 test('a test can be left out and counted again; older databases get the column', () => {
-  const fs = require('node:fs');
-  const os = require('node:os');
   const path = require('node:path');
+  const { tempDir, removeDir } = require('./tmpdir.cjs');
   const { ResultsDb } = require('../main/db.cjs');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gdt-excl-'));
+  const dir = tempDir('excl');
   const db = new ResultsDb(path.join(dir, 'r.db'));
   const a = db.startSession('600.00', 'GPU');
   const b = db.startSession('600.00', 'GPU');
@@ -164,7 +163,7 @@ test('a test can be left out and counted again; older databases get the column',
   assert.equal(db.listSessions()[1].excluded, false);
   assert.equal(db.setSessionExcluded(999, true), false);
   db.close();
-  fs.rmSync(dir, { recursive: true, force: true });
+  removeDir(dir);
 });
 
 test('retest: two steady drivers within the smallest noise are a real tie, nothing to retest', () => {

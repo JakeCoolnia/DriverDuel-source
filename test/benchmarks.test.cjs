@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { tempDir, removeDir } = require('./tmpdir.cjs');
 const { FrameLog } = require('../shared/framelog.cjs');
 const { parseHeavenResult, parseSuperpositionResult } = require('../shared/unigine.cjs');
 const { BENCHMARKS, getBenchmark, benchKey, benchLabel } = require('../main/benchmarks.cjs');
@@ -112,15 +113,14 @@ test('stall check: busy GPU means recording dropped (restart once), idle GPU mea
 });
 
 test('Heaven gets its own settings file, given relative to its bin folder', () => {
-  const os = require('node:os');
   const { Runner } = require('../main/runner.cjs');
   const r = new Runner({ db: null, tools: {} });
-  r.workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gdt-heaven-'));
+  r.workDir = tempDir('heaven');
   const bin = path.join(path.parse(r.workDir).root, 'Program Files (x86)', 'Unigine', 'Heaven Benchmark 4.0', 'bin');
   const rel = r.engineConfigFor(getBenchmark('heaven'), path.join(bin, 'Heaven.exe'));
   assert.ok(rel.startsWith('../'));
   assert.ok(!rel.includes(String.fromCharCode(92)), 'forward slashes only');
   assert.equal(fs.readFileSync(path.resolve(bin, rel), 'utf8').length, 852);
   assert.equal(r.engineConfigFor(getBenchmark('superposition'), path.join(bin, 'x.exe')), null);
-  fs.rmSync(r.workDir, { recursive: true, force: true });
+  removeDir(r.workDir);
 });

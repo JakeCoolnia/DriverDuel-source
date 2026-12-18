@@ -7,8 +7,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { tempDir, removeDir } = require('./tmpdir.cjs');
 const { DatabaseSync } = require('node:sqlite');
 const { ResultsDb } = require('../main/db.cjs');
 const { smoothSeries, worstSecond } = require('../shared/stability.cjs');
@@ -178,7 +178,7 @@ test('low GPU load is a cap only when frames bunch at a limit', () => {
 });
 
 test('database: older runs get the capped flag from their warning; older legs are marked not exact', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gdt-fix-'));
+  const dir = tempDir('fix');
   const file = path.join(dir, 'r.db');
   let db = new ResultsDb(file);
   const sid = db.startSession('617.14', 'GPU', '26300.9974');
@@ -205,7 +205,7 @@ test('database: older runs get the capped flag from their warning; older legs ar
   const rid = db.insertRun(run({ sessionId: sid, driverVersion: '617.14', capped: true }));
   assert.equal(db.getRun(rid).capped, true);
   db.close();
-  fs.rmSync(dir, { recursive: true, force: true });
+  removeDir(dir);
 });
 
 // --- a benchmark that never draws --------------------------------------------------
@@ -232,7 +232,7 @@ function heavenLog(at, extra = '') {
 }
 
 test('Heaven’s own log says why it couldn’t start (real log from 2026-12-08)', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gdt-heaven-'));
+  const dir = tempDir('heaven');
   const exe = path.join(dir, 'Heaven.exe');
   fs.writeFileSync(path.join(dir, 'log.html'), heavenLog(new Date()));
   const why = programLogReason(HEAVEN, exe, Date.now() - 1000);
@@ -243,11 +243,11 @@ test('Heaven’s own log says why it couldn’t start (real log from 2026-12-08)
   assert.equal(programLogReason(getBenchmark('superposition'), exe, 0), null);
   fs.rmSync(path.join(dir, 'log.html'));
   assert.equal(programLogReason(HEAVEN, exe, 0), null);
-  fs.rmSync(dir, { recursive: true, force: true });
+  removeDir(dir);
 });
 
 test('A failed start is read from Heaven’s log, only this launch’s lines (2026-12-09)', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gdt-heaven-'));
+  const dir = tempDir('heaven');
   const exe = path.join(dir, 'Heaven.exe');
   const file = path.join(dir, 'log.html');
   // "Covered or still switching" (0x087A0001): failed, and worth one more try.
@@ -267,7 +267,7 @@ test('A failed start is read from Heaven’s log, only this launch’s lines (20
   assert.equal(programStartFailed(HEAVEN, exe, Date.now() - 1000), null);
   // Benchmarks without a start-failure check: nothing.
   assert.equal(programStartFailed(getBenchmark('superposition'), exe, 0), null);
-  fs.rmSync(dir, { recursive: true, force: true });
+  removeDir(dir);
 });
 
 test('A full-screen benchmark rests longer after the last program closed', async () => {

@@ -3,12 +3,11 @@
 // note and marks, the notification setting, and the driverduel://test link a
 // notification click opens.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import { launch, until, checker, wait, electronPath, root } from './cdp.mjs';
+import { tempDir, removeDir } from '../tmpdir.cjs';
 
 const req = createRequire(import.meta.url);
 const { seed } = req('../tools/seed.cjs');
@@ -17,7 +16,7 @@ const { version } = req('../../package.json');
 
 export async function v107() {
   const c = checker('v107');
-  const data = mkdtempSync(path.join(os.tmpdir(), 'gdt-107-'));
+  const data = tempDir('107');
   // An older copy updated to this one: results, and no notes seen yet.
   const { versions } = seed(data, { whatsNewSeen: null });
   const file = path.join(data, 'results.db');
@@ -143,7 +142,7 @@ export async function v107() {
   } finally {
     await app.close();
     await wait(500);
-    try { rmSync(data, { recursive: true, force: true }); } catch { /* in use */ }
+    removeDir(data);
   }
   return c.done();
 }

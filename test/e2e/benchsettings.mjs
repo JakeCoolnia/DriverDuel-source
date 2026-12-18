@@ -2,12 +2,13 @@
 // a changed choice is saved, shown as "Custom settings", reaches the benchmark's
 // command line and saves results under their own name. Runs against the fake tools.
 import assert from 'node:assert/strict';
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { until, checker, wait } from './cdp.mjs';
 import { buildBin } from '../fake/harness.mjs';
 import { open } from './ready.mjs';
+import { removeDir } from '../tmpdir.cjs';
 
 const { ResultsDb } = createRequire(import.meta.url)('../../main/db.cjs');
 
@@ -97,7 +98,7 @@ export async function benchsettings() {
   } finally {
     await wait(1000);
     for (const d of [data, bin].filter(Boolean)) {
-      try { rmSync(d, { recursive: true, force: true }); } catch { /* in use */ }
+      removeDir(d);
     }
   }
   return c.done();

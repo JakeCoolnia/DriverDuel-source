@@ -12,6 +12,9 @@ import { retest } from './retest.mjs';
 import { teststress } from './teststress.mjs';
 import { removeruns } from './removeruns.mjs';
 import { v107 } from './v107.mjs';
+import { sweepStale } from '../tmpdir.cjs';
+
+sweepStale();
 
 let failed = 0;
 for (const [name, fn] of [['features', features], ['stress', stress], ['teststress', teststress], ['leaks', leaks], ['tools', tools], ['ready', ready], ['benchsettings', benchsettings], ['fairness', fairness], ['retest', retest], ['removeruns', removeruns], ['v107', v107]]) {

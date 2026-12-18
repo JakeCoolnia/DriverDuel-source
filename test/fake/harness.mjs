@@ -1,10 +1,10 @@
 // Builds the fake tools and sets up a data folder that uses them.
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { copyFileSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tempDir } from '../tmpdir.cjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { ResultsDb } = createRequire(import.meta.url)('../../main/db.cjs');
@@ -13,7 +13,7 @@ const TOOLS = ['presentmon', 'furmark', 'heaven', 'superposition', 'nvidia-smi']
 
 // Compiles stub.cs once and copies it under every tool's name.
 export function buildBin() {
-  const bin = mkdtempSync(path.join(os.tmpdir(), 'gdt-fakebin-'));
+  const bin = tempDir('fakebin');
   const stub = path.join(bin, 'stub.exe');
   const r = spawnSync(CSC, ['-nologo', '-optimize', `-out:${stub}`, path.join(here, 'stub.cs')], { encoding: 'utf8' });
   if (r.status !== 0) throw new Error(`Couldn't build the fake tools: ${r.stdout}${r.stderr}`);
@@ -32,7 +32,7 @@ export function leftovers(bin) {
 
 // A data folder whose settings point every tool at the fakes.
 export function fakeDataDir(bin, name) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), `gdt-fake-${name}-`));
+  const dir = tempDir(`fake-${name}`);
   const db = new ResultsDb(path.join(dir, 'results.db'));
   db.setSetting('presentmonPath', path.join(bin, 'presentmon.exe'));
   db.setSetting('furmarkPath', path.join(bin, 'furmark.exe'));

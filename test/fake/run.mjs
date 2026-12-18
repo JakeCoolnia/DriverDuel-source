@@ -6,11 +6,14 @@
 //   node test/fake/run.mjs [scenario ...]     (default: all)
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { electronPath, root, wait } from '../e2e/cdp.mjs';
 import { buildBin, leftovers, fakeDataDir, fakeEnv } from './harness.mjs';
+import { keepDir, removeDir, sweepStale } from '../tmpdir.cjs';
+
+sweepStale();
 
 function readDb(dir) {
   const db = new DatabaseSync(path.join(dir, 'results.db'), { readOnly: true });
@@ -496,7 +499,8 @@ await Promise.all(Array.from({ length: 4 }, async () => {
     const r = await runScenario(n, bin);
     results.push(r);
     console.log(`  ${r.error ? '✕' : '✓'} ${n} (${Math.round(r.ms / 1000)} s)${r.error ? `: ${r.error}\n      data: ${r.dir}` : ''}`);
-    if (!r.error) rmSync(r.dir, { recursive: true, force: true });
+    if (r.error) keepDir(r.dir); // kept to look into; removed by a run a day later
+    else removeDir(r.dir);
   }
 }));
 failed = results.filter((r) => r.error).length;
@@ -509,6 +513,6 @@ if (left.length) {
 } else {
   console.log('  ✓ no fake processes left running');
 }
-try { rmSync(bin, { recursive: true, force: true }); } catch { /* in use */ }
+removeDir(bin);
 console.log(`fake tools: ${results.length - results.filter((r) => r.error).length} of ${results.length} scenarios passed`);
 process.exit(failed ? 1 : 0);

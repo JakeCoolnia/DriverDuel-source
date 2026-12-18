@@ -4,8 +4,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { tempDir, removeDir } = require('./tmpdir.cjs');
 const { DatabaseSync } = require('node:sqlite');
 const { ResultsDb } = require('../main/db.cjs');
 const { Service } = require('../main/service.cjs');
@@ -14,8 +14,8 @@ const { parseChangelog, whatsNew } = require('../shared/whatsnew.cjs');
 const { endNotice, logText, toastXml, isShowTestLink } = require('../shared/notify.cjs');
 
 function tmp() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gdt-107-'));
-  return { dir, file: path.join(dir, 'r.db'), done: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  const dir = tempDir('107');
+  return { dir, file: path.join(dir, 'r.db'), done: () => removeDir(dir) };
 }
 
 // Counted runs of one benchmark: { version, method, avg, p1, p01 }.

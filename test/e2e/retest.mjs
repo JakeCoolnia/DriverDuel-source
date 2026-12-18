@@ -3,11 +3,12 @@
 // OpenGL result and a FurMark Vulkan result made noisy by one bad test: leaving
 // that test out settles Vulkan, and Retest then reruns only OpenGL.
 import assert from 'node:assert/strict';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { launch, until, checker, wait } from './cdp.mjs';
 import { buildBin, fakeDataDir, fakeEnv } from '../fake/harness.mjs';
+import { removeDir } from '../tmpdir.cjs';
 
 const { ResultsDb } = createRequire(import.meta.url)('../../main/db.cjs');
 
@@ -106,7 +107,7 @@ export async function retest() {
     await app.close();
     await wait(1000);
     for (const d of [data, bin]) {
-      try { rmSync(d, { recursive: true, force: true }); } catch { /* in use */ }
+      removeDir(d);
     }
   }
   return c.done();

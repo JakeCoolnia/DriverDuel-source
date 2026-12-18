@@ -4,11 +4,11 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { tempDir } = require('./tmpdir.cjs');
 const { pickDataDir } = require('../main/datadir.cjs');
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'gdt-datadir-'));
+const tmp = () => tempDir('datadir');
 const withResults = (dir) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'results.db'), 'db'); };
 
 test('first start moves the old folder, with everything in it', () => {

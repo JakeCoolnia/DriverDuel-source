@@ -4,13 +4,13 @@
 //   node test/budgets.mjs
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launch, until, checker, measure, mainMemory, wait } from './e2e/cdp.mjs';
 import { buildBin, fakeDataDir, fakeEnv } from './fake/harness.mjs';
+import { tempDir, removeDir } from './tmpdir.cjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
@@ -30,7 +30,7 @@ export async function budgets() {
   const rendererKB = kb(['renderer/app.js', 'renderer/charts.js', 'renderer/styles.css', 'renderer/index.html']);
   await c.check(`window code ${rendererKB.toFixed(1)} KB (limit ${BUDGET.rendererKB} KB)`, () => assert.ok(rendererKB <= BUDGET.rendererKB));
 
-  const data = mkdtempSync(path.join(os.tmpdir(), 'gdt-budget-'));
+  const data = tempDir('budget');
   seed(data, { drivers: 30, runs: 5, frameCount: 18000 });
   const dbMB = statSync(path.join(data, 'results.db')).size / 1048576;
   const t0 = Date.now();
@@ -72,7 +72,7 @@ export async function budgets() {
     await c.check('no errors in the window', () => assert.deepEqual(app.errors, []));
   } finally {
     await app.close();
-    try { rmSync(data, { recursive: true, force: true }); } catch { /* in use */ }
+    removeDir(data);
   }
   await whileTesting(c);
   return c.done();
@@ -122,7 +122,7 @@ async function whileTesting(c) {
   } finally {
     await app.close();
     await wait(1000);
-    try { rmSync(data, { recursive: true, force: true }); rmSync(bin, { recursive: true, force: true }); } catch { /* in use */ }
+    removeDir(data); removeDir(bin);
   }
 }
 

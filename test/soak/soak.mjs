@@ -10,13 +10,13 @@
 // or more (shorter runs report numbers but don't judge them).
 //   node test/soak/soak.mjs --minutes 120
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { electronPath, root, launch, until, measure, mainMemory, wait } from '../e2e/cdp.mjs';
 import { buildBin, leftovers, fakeDataDir, fakeEnv } from '../fake/harness.mjs';
+import { tempDir, removeDir } from '../tmpdir.cjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { seed } = createRequire(import.meta.url)('../tools/seed.cjs');
@@ -78,13 +78,13 @@ async function soakMain(endAt, samples) {
   const db = new DatabaseSync(path.join(dir, 'results.db'), { readOnly: true });
   const legs = db.prepare('SELECT result, ran_s FROM stability_legs').all();
   db.close();
-  try { rmSync(dir, { recursive: true, force: true }); rmSync(bin, { recursive: true, force: true }); } catch { /* in use */ }
+  removeDir(dir); removeDir(bin);
   return { legs, left };
 }
 
 // --- B: a long test's updates into the window ----------------------------------
 async function soakWindow(endAt, samples) {
-  const data = mkdtempSync(path.join(os.tmpdir(), 'gdt-soakwin-'));
+  const data = tempDir('soakwin');
   seed(data);
   const app = await launch(data, { port: 9351, inspect: 9352 });
   const { page, main } = app;
@@ -136,7 +136,7 @@ async function soakWindow(endAt, samples) {
   await main.send('Runtime.evaluate', { expression: 'clearInterval(globalThis.__soak)' });
   const errors = [...app.errors];
   await app.close();
-  try { rmSync(data, { recursive: true, force: true }); } catch { /* in use */ }
+  removeDir(data);
   return { errors };
 }
 

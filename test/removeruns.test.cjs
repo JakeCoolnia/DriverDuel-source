@@ -3,14 +3,13 @@
 // runs or whole tests for good.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { tempDir, removeDir } = require('./tmpdir.cjs');
 const { ResultsDb } = require('../main/db.cjs');
 const { Service } = require('../main/service.cjs');
 
 function setup() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gdt-remove-'));
+  const dir = tempDir('remove');
   const db = new ResultsDb(path.join(dir, 'r.db'));
   const add = (session, i, fps) => db.insertRun({
     sessionId: session, driverVersion: '600.00', benchKey: 'a', benchName: 'A', runIndex: i, isWarmup: false, valid: true,
@@ -22,7 +21,7 @@ function setup() {
   const r2 = [add(t2, 1, 99)];
   // The service's own methods, on this database (no tools, no PC checks).
   const svc = Object.assign(Object.create(Service.prototype), { db });
-  const done = () => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); };
+  const done = () => { db.close(); removeDir(dir); };
   return { db, svc, t1, t2, r, r2, done };
 }
 

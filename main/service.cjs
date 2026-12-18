@@ -46,6 +46,8 @@ const CRASH_LOOKAHEAD_MS = 6 * 3600 * 1000;
 // up, in slices short enough that the window never waits on it.
 const SMOOTH_START_MS = 1500;
 const SMOOTH_SLICE_MS = 40;
+// "18 Dec, 7:42 pm" for naming a run's test; one formatter, as making one per run is slow.
+const RUN_WHEN = new Intl.DateTimeFormat([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 
 class Service {
   constructor({ dataDir, appToolsDir, defaultResolution }) {
@@ -260,7 +262,7 @@ class Service {
     const marked = compareStalls(lists);
     // Runs from more than one test: name the test too, as "run 1" alone could be any of them.
     const tests = new Set(runs.map((r) => r.sessionId)).size;
-    const when = (r) => new Date(r.startedAt).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+    const when = (r) => RUN_WHEN.format(new Date(r.startedAt));
     return runs.map((r, i) => ({
       id: r.id, runIndex: r.runIndex, p01Low: r.p01Low, stalls: marked[i],
       label: tests > 1 ? `run ${r.runIndex} of the test on ${when(r)}` : `run ${r.runIndex}`,

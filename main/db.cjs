@@ -220,8 +220,22 @@ class ResultsDb {
     return Number(this.db.prepare(sql).run(...values).lastInsertRowid);
   }
 
-  // All runs (or one) without raw frame times or slow frames, camelCase.
+  /**
+   * All runs (or one) without raw frame times or slow frames, camelCase.
+   * All runs are read once and kept until the results file changes: columns
+   * stored after a run's frame times (added in later versions) make SQLite
+   * walk the frame times' pages to reach them, about 50 µs a run. Each call
+   * gets its own copies, so callers can change them freely.
+   */
   listRuns(id = null) {
+    if (id !== null) return this.readRuns(id);
+    // Rows inserted, changed or deleted through this connection (the app's only one).
+    const stamp = this.db.prepare('SELECT total_changes() AS n').get().n;
+    if (!this.runsCache || this.runsCache.stamp !== stamp) this.runsCache = { stamp, rows: this.readRuns(null) };
+    return this.runsCache.rows.map((r) => ({ ...r }));
+  }
+
+  readRuns(id) {
     const cols = Object.entries(RUN_COLUMNS).filter(([k]) => k !== 'frameTimes' && k !== 'slowFrames');
     const sql = `SELECT id, ${cols.map(([, c]) => c).join(', ')} FROM runs ${id === null ? '' : 'WHERE id = ?'} ORDER BY started_at`;
     const rows = id === null ? this.db.prepare(sql).all() : this.db.prepare(sql).all(id);

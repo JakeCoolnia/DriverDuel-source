@@ -320,3 +320,35 @@ test('slow frames in a row are one stutter (decided 2026-12-18)', () => {
   assert.equal(r.stutters, 2);
   assert.ok(Math.abs(r.stuttersPerMin - 2) < 0.05);
 });
+
+test('the run list is kept until the results file changes, and callers get their own copies', () => {
+  const { ResultsDb } = require('../main/db.cjs');
+  const { tempDir, removeDir } = require('./tmpdir.cjs');
+  const path = require('node:path');
+  const dir = tempDir('dd-runs-cache-');
+  const db = new ResultsDb(path.join(dir, 'results.db'));
+  try {
+    const sid = db.startSession('621.47', 'GPU');
+    const base = { sessionId: sid, driverVersion: '621.47', benchKey: 'k', benchName: 'K', isWarmup: false, valid: true, source: 'presentmon' };
+    const a = db.insertRun({ ...base, runIndex: 1, startedAt: 1, avgFps: 100 });
+    assert.equal(db.listRuns().length, 1);
+    // A caller changing what it got doesn't change the next caller's list.
+    db.listRuns()[0].avgFps = 1;
+    assert.equal(db.listRuns()[0].avgFps, 100);
+    // Every kind of write shows at once.
+    db.insertRun({ ...base, runIndex: 2, startedAt: 2, avgFps: 90 });
+    assert.equal(db.listRuns().length, 2);
+    db.setRunLeftOut(a, true);
+    assert.equal(db.listRuns()[0].leftOut, true);
+    db.setSmoothness(a, { steadyPct: 97.5, slowFrames: [], smoothGpu: false });
+    assert.equal(db.listRuns()[0].steadyPct, 97.5);
+    db.invalidateSession(sid, 'driver changed');
+    assert.ok(db.listRuns().every((r) => !r.valid));
+    db.deleteRuns([a]);
+    assert.deepEqual(db.listRuns().map((r) => r.runIndex), [2]);
+    assert.equal(db.getRun(a), null);
+  } finally {
+    db.db.close();
+    removeDir(dir);
+  }
+});

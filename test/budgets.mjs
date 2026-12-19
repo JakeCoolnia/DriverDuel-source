@@ -29,6 +29,9 @@ export async function budgets() {
   const kb = (files) => files.reduce((t, f) => t + statSync(path.join(root, f)).size, 0) / 1024;
   const rendererKB = kb(['renderer/app.js', 'renderer/charts.js', 'renderer/styles.css', 'renderer/index.html']);
   await c.check(`window code ${rendererKB.toFixed(1)} KB (limit ${BUDGET.rendererKB} KB)`, () => assert.ok(rendererKB <= BUDGET.rendererKB));
+  // Loaded when a frame-time graph first opens (renderer/graph.js), not at start.
+  const graphKB = kb(['renderer/graph.js']);
+  await c.check(`frame-time graph code ${graphKB.toFixed(1)} KB (limit ${BUDGET.graphCodeKB} KB)`, () => assert.ok(graphKB <= BUDGET.graphCodeKB));
 
   const data = tempDir('budget');
   // Saved like runs from before 1.0.8: the start must not wait while their smoothness is worked out.

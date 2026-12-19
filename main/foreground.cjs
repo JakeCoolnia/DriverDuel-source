@@ -16,6 +16,12 @@
 // time per program ("GPU Engine" performance counters); the helper reads them
 // when a run's measured part starts and after the benchmark closes, never in
 // between.
+//
+// While a run is counted (1.0.9), the helper also notes the program using the
+// most CPU each second, apart from the benchmark, PresentMon and DriverDuel,
+// when it uses 10% or more of one core: a Game/CPU stutter can then name it.
+// One call to Windows lists every process's CPU time, so this costs well
+// under a millisecond a second.
 
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -48,6 +54,7 @@ public static class GdtMonitor {
   [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
   [StructLayout(LayoutKind.Sequential)] struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
   [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO li);
+  [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int cls, IntPtr buf, int len, out int needed);
 
   // Milliseconds since the last keyboard or mouse input anywhere on the PC.
   static long IdleMs() {
@@ -179,6 +186,81 @@ public static class GdtMonitor {
     Say("gpuend\t" + tag);
   }
 
+  // CPU time (100 ns units) of every process, by pid, from one system call
+  // (SystemProcessInformation). Names without ".exe", lower case.
+  static IntPtr cpuBuf = IntPtr.Zero;
+  static int cpuLen = 0;
+  static Dictionary<uint, long> CpuTimes(Dictionary<uint, string> names) {
+    var times = new Dictionary<uint, long>();
+    for (int tries = 0; tries < 4; tries++) {
+      if (cpuBuf == IntPtr.Zero) { cpuLen = Math.Max(cpuLen, 1 << 20); cpuBuf = Marshal.AllocHGlobal(cpuLen); }
+      int needed;
+      int st = NtQuerySystemInformation(5, cpuBuf, cpuLen, out needed);
+      if (st == unchecked((int)0xC0000004)) { Marshal.FreeHGlobal(cpuBuf); cpuBuf = IntPtr.Zero; cpuLen = Math.Max(needed, cpuLen) * 2; continue; }
+      if (st != 0) return times;
+      long off = 0;
+      while (true) {
+        IntPtr e = new IntPtr(cpuBuf.ToInt64() + off);
+        uint pid = (uint)Marshal.ReadIntPtr(e, 80).ToInt64();
+        long t = Marshal.ReadInt64(e, 40) + Marshal.ReadInt64(e, 48);
+        if (pid != 0) {
+          times[pid] = t;
+          if (names != null && !names.ContainsKey(pid)) {
+            int len = Marshal.ReadInt16(e, 56);
+            IntPtr s = Marshal.ReadIntPtr(e, 64);
+            string n = len > 0 && s != IntPtr.Zero ? Marshal.PtrToStringUni(s, len / 2) : "";
+            if (n.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) n = n.Substring(0, n.Length - 4);
+            names[pid] = n.ToLowerInvariant();
+          }
+        }
+        uint next = (uint)Marshal.ReadInt32(e, 0);
+        if (next == 0) break;
+        off += next;
+      }
+      return times;
+    }
+    return times;
+  }
+
+  // Each second while on: "cpu<tab>pid<tab>% of one core<tab>name<tab>description"
+  // for the busiest process not in the skip list, if it used 10% or more.
+  static Dictionary<uint, long> cpuLast;
+  static long cpuLastAt;
+  static readonly Dictionary<uint, string> cpuNames = new Dictionary<uint, string>();
+  static readonly Dictionary<uint, string> cpuLabels = new Dictionary<uint, string>();
+  static HashSet<string> cpuSkip;
+  static void CpuTick() {
+    long now = Stopwatch.GetTimestamp();
+    var times = CpuTimes(cpuNames);
+    if (cpuLast != null) {
+      double wall = (now - cpuLastAt) * 1e7 / Stopwatch.Frequency; // 100 ns units
+      uint best = 0;
+      long bestUsed = 0;
+      foreach (var kv in times) {
+        long before;
+        if (!cpuLast.TryGetValue(kv.Key, out before)) continue;
+        string n;
+        cpuNames.TryGetValue(kv.Key, out n);
+        if (n == null || cpuSkip.Contains(n)) continue;
+        long used = kv.Value - before;
+        if (used > bestUsed) { bestUsed = used; best = kv.Key; }
+      }
+      double pct = wall > 0 ? bestUsed * 100.0 / wall : 0;
+      if (best != 0 && pct >= 10) {
+        string label;
+        if (!cpuLabels.TryGetValue(best, out label)) {
+          string d = Describe(best);
+          int tab = d.IndexOf('\t');
+          label = tab >= 0 ? d.Substring(tab + 1) : "";
+          cpuLabels[best] = label;
+        }
+        Say("cpu\t" + best + "\t" + pct.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + "\t" + Clean(cpuNames[best]) + "\t" + Clean(label));
+      }
+    }
+    cpuLast = times;
+    cpuLastAt = now;
+  }
+
   static readonly Queue<string> Commands = new Queue<string>();
 
   // The whole loop runs here, compiled: polling from PowerShell itself cost
@@ -208,6 +290,15 @@ public static class GdtMonitor {
         if (a[0] == "focus" && a.Length > 1) target = a[1];
         if (a[0] == "gpu" && a.Length > 2) GpuSnapshot(a[1], a[2] == "1");
         if (a[0] == "idle" && a.Length > 1) Say("idle\t" + a[1] + "\t" + IdleMs());
+        // "cpu<tab>name,name,..." starts the busiest-program check (skipping
+        // those programs); "cpu" alone stops it.
+        if (a[0] == "cpu") {
+          if (a.Length > 1 && a[1].Length > 0) {
+            cpuSkip = new HashSet<string>(a[1].ToLowerInvariant().Split(','));
+            cpuSkip.Add("idle");
+            cpuLast = null;
+          } else cpuSkip = null;
+        }
         uint fpid;
         if (a[0] == "front" && a.Length > 2 && uint.TryParse(a[2], out fpid)) Say("front\t" + a[1] + "\t" + Front(fpid));
       }
@@ -225,6 +316,7 @@ public static class GdtMonitor {
           target = null;
         }
       }
+      if (cpuSkip != null && i % 4 == 0) CpuTick();
       if (i % 8 == 0 && app.HasExited) return;
       Thread.Sleep(250);
     }
@@ -253,6 +345,7 @@ function startMonitor() {
     `[Console]::OutputEncoding = [Text.Encoding]::UTF8; $parent = ${process.pid}; ${SCRIPT}`], { env, windowsHide: true });
   lowerPriority(child.pid);
   const timeline = [];
+  const busy = [];
   const focusWaiters = new Map();
   const snaps = new Map();
   const idles = new Map();
@@ -273,7 +366,8 @@ function startMonitor() {
     buf = lines.pop();
     for (const line of lines) {
       const f = line.split('\t');
-      if (f[0] === 'fg') timeline.push({ at: steady.now(), pid: Number(f[1]), proc: f[2] || '', label: (f[3] || '').trim() || f[2] || '' });
+      if (f[0] === 'cpu') busy.push({ at: steady.now(), pid: Number(f[1]), pct: Number(f[2]), proc: f[3] || '', label: (f[4] || '').trim() || f[3] || '' });
+      else if (f[0] === 'fg') timeline.push({ at: steady.now(), pid: Number(f[1]), proc: f[2] || '', label: (f[3] || '').trim() || f[2] || '' });
       else if (f[0] === 'focus') {
         const cb = focusWaiters.get(f[1]);
         focusWaiters.delete(f[1]);
@@ -316,6 +410,13 @@ function startMonitor() {
   const send = (line) => { if (!gone) child.stdin.write(`${line}\n`); };
   return {
     timeline,
+    busy,
+    // The busiest other program each second (into busy), skipping these
+    // programs (names or paths); watchCpu(null) stops.
+    watchCpu(skip) {
+      if (!skip) { send('cpu'); return; }
+      send(`cpu\t${[...new Set(skip.map(exeBase).filter(Boolean))].join(',')}`);
+    },
     focus(exeName, cb) {
       const target = exeBase(exeName);
       if (cb) focusWaiters.set(target, cb);
@@ -458,6 +559,9 @@ function fakeMonitor(schedule = []) {
   let launch = 0;
   let snaps = 0;
   const timeline = [];
+  const busy = [];
+  const timers = [];
+  const later = (s, fn) => { const t = setTimeout(fn, s * 1000); if (t.unref) t.unref(); timers.push(t); };
   const usage = new Map(); // pid → { proc, label, eng }
   const snapshot = () => ({
     at: steady.now(),
@@ -465,8 +569,27 @@ function fakeMonitor(schedule = []) {
   });
   return {
     timeline,
+    busy,
+    // { busy: N, label, proc, pct, atS, forS }: another program is busy for
+    // forS seconds, atS seconds after the check for launch N starts (just
+    // before that launch).
+    watchCpu(skip) {
+      if (!skip) return;
+      for (const x of schedule.filter((e) => e.busy === launch + 1)) {
+        for (let k = 0; k < (x.forS || 1); k++) {
+          later((x.atS || 0) + k, () => busy.push({ at: steady.now(), pid: 300, pct: x.pct || 40, proc: x.proc || 'fakebusy', label: x.label || x.proc || 'fakebusy' }));
+        }
+      }
+    },
     focus(exeName, cb) {
       launch++;
+      // { away: N, label, atS, forS }: another window is active for forS
+      // seconds, atS seconds after launch N.
+      for (const x of schedule.filter((e) => e.away === launch)) {
+        const own = { pid: 1, proc: exeBase(exeName), label: exeBase(exeName) };
+        later(x.atS, () => timeline.push({ at: steady.now(), pid: 2, proc: x.proc || 'fakeother', label: x.label }));
+        later(x.atS + (x.forS || 0.3), () => timeline.push({ at: steady.now(), ...own }));
+      }
       const other = schedule.find((x) => x.watch === launch);
       timeline.push(other
         ? { at: steady.now(), pid: 2, proc: 'fakeother', label: other.label }
@@ -504,7 +627,7 @@ function fakeMonitor(schedule = []) {
       }
       return Promise.resolve(snapshot());
     },
-    stop() {},
+    stop() { for (const t of timers) clearTimeout(t); },
   };
 }
 

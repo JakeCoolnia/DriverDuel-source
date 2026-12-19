@@ -1,0 +1,253 @@
+'use strict';
+
+// The Stutters list under the frame-time graph (1.0.9; decided with the user
+// on 2026-12-20, see PLAN-1.0.9.md): every stutter of one driver on one
+// benchmark, with when it happened, its likely cause, the clue behind it and,
+// only where there's a simple fix, a tip. DriverDuel only suggests: it never
+// changes a setting.
+//
+// Built on shared/smoothness.cjs: its labels (and the Stutters / min numbers)
+// stay as they are. This adds what else happened on the PC at that moment,
+// saved with each run (runClues), and the other driver's runs:
+//   driver    a spot that's slow in this driver's runs, while the other driver
+//             (same benchmark settings) is smooth there in every run; listed,
+//             though Stutters / min counts repeated spots as benchmark scenes
+//   window    another window became active within 1 s
+//   event     a Windows event within 2 s (Windows Update, a Defender scan, a
+//             driver or hardware report)
+//   then smoothness.cjs's own: first-run, clock, game, gpu, unknown.
+
+const { LABEL_TEXT } = require('./smoothness.cjs');
+
+const SAME_STUTTER_S = 0.5; // slow frames this close are one stutter (as countStutters)
+const SAME_SPOT_S = 0.5; // the same spot in another run (as smoothness.cjs)
+const WINDOW_NEAR_S = 1;
+const EVENT_NEAR_S = 2;
+const BUSY_NEAR_S = 1;
+const MAX_ROWS = 100; // a very uneven test lists its first 100
+
+const exeBase = (n) => String(n || '').split(/[\\/]/).pop().replace(/\.exe$/i, '').toLowerCase();
+
+// --- What else happened during a run (saved with it) -------------------------
+
+// Windows Update and Defender entries (eventlog.cjs activityEvents reads them):
+// a Defender scan (about once a day here, 15-60 s) and an update's install run
+// from their start entry to their end one; a download start is a moment.
+const ACTIVITY = [
+  { provider: 'Microsoft-Windows-WindowsUpdateClient', start: [43], end: [19, 20], point: [44], kind: 'update' },
+  { provider: 'Microsoft-Windows-Windows Defender', start: [1000], end: [1001, 1002], point: [], kind: 'defender' },
+];
+const ACTIVITY_TEXT = {
+  update: 'Windows Update was installing an update',
+  'update-point': 'Windows Update started downloading an update',
+  defender: 'A Microsoft Defender scan was running',
+};
+function classifyActivity(raw) {
+  const out = [];
+  for (const e of raw || []) {
+    const id = Number(e.id);
+    const a = ACTIVITY.find((x) => x.provider === e.provider && [...x.start, ...x.end, ...x.point].includes(id));
+    if (a) out.push({ at: e.at, kind: a.kind, phase: a.start.includes(id) ? 'start' : a.end.includes(id) ? 'end' : 'point' });
+  }
+  return out.sort((x, y) => x.at - y.at);
+}
+
+// classifyActivity's entries as stretches of time [{ from, to, kind, text }]:
+// a start without an end lasts until `until`.
+function activitySpans(list, until) {
+  const spans = [];
+  const open = new Map();
+  for (const e of list) {
+    if (e.phase === 'point') spans.push({ from: e.at, to: e.at, kind: e.kind, text: ACTIVITY_TEXT[`${e.kind}-point`] || ACTIVITY_TEXT[e.kind] });
+    else if (e.phase === 'start') { if (!open.has(e.kind)) open.set(e.kind, e.at); }
+    else if (open.has(e.kind)) { spans.push({ from: open.get(e.kind), to: e.at, kind: e.kind, text: ACTIVITY_TEXT[e.kind] }); open.delete(e.kind); }
+  }
+  for (const [kind, from] of open) spans.push({ from, to: until, kind, text: ACTIVITY_TEXT[kind] });
+  return spans;
+}
+
+/**
+ * One run's clues, saved with it: from `start` to `end` (the counted part, app
+ * clock ms), what the PC was doing. atS is seconds from `start`.
+ *   timeline   the monitor's active-window changes [{ at, proc, label }]
+ *   busy       the busiest other program each second [{ at, pct, proc, label }]
+ *   events     stability events [{ at, kind, severity, message }] (KIND_LABELS words in `words`)
+ *   activity   classifyActivity's entries, from a while before the run
+ *              (a scan that started earlier may still be running)
+ *   gpuUsers   other programs that used the GPU during the run [{ label }]
+ */
+function runClues({ start, end, exeName, selfNames = [], timeline = [], busy = [], events = [], activity = [], gpuUsers = [], words = {} }) {
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  const atS = (at) => Math.round(((at - start) / 1000) * 10) / 10;
+  const inRun = (at, pad = 0) => at >= start - pad * 1000 && at <= end + pad * 1000;
+  const own = new Set([exeBase(exeName), ...selfNames.map(exeBase)]);
+  const windows = [];
+  for (const w of timeline) {
+    if (!inRun(w.at, WINDOW_NEAR_S)) continue;
+    // Back to the benchmark: the end of an interruption (the window clue is its start).
+    windows.push({ atS: atS(w.at), proc: w.proc || '', label: w.label || w.proc || 'another program', back: own.has(exeBase(w.proc)) || undefined });
+  }
+  return {
+    busy: busy.filter((b) => inRun(b.at)).map((b) => ({ atS: atS(b.at), pct: Math.round(b.pct), proc: b.proc, label: b.label || b.proc })),
+    windows,
+    events: [
+      ...events.filter((e) => inRun(e.at, EVENT_NEAR_S)).map((e) => ({ atS: atS(e.at), kind: e.kind, severity: e.severity, text: words[e.kind] || e.kind })),
+      ...activitySpans(activity, end).filter((x) => x.to >= start - EVENT_NEAR_S * 1000 && x.from <= end + EVENT_NEAR_S * 1000)
+        .map((x) => ({ atS: atS(Math.max(x.from, start)), endS: x.to > x.from ? atS(Math.min(x.to, end)) : undefined, kind: x.kind, severity: 'info', text: x.text })),
+    ].sort((a, b) => a.atS - b.atS),
+    gpu: gpuUsers.map((g) => g.label).filter(Boolean).slice(0, 3),
+  };
+}
+
+// --- The list ------------------------------------------------------------------
+
+// Slow frames in a row (each starting within 0.5 s of the last one ending) as one.
+function groupFrames(frames) {
+  const s = [...frames].sort((a, b) => a.atS - b.atS);
+  const out = [];
+  let cur = null;
+  for (const f of s) {
+    if (cur && f.atS - cur.endS <= SAME_STUTTER_S) {
+      cur.frames.push(f);
+      cur.endS = Math.max(cur.endS, f.atS + f.ms / 1000);
+    } else {
+      cur = { frames: [f], atS: f.atS, endS: f.atS + f.ms / 1000 };
+      out.push(cur);
+    }
+  }
+  for (const g of out) g.worst = g.frames.reduce((w, f) => (f.ms > w.ms ? f : w));
+  return out;
+}
+
+// Clues within pad seconds of a stutter (from t0 to t1); a clue with endS lasts that long.
+const near = (list, t0, t1, pad) => (list || []).filter((x) => x.atS <= t1 + pad && (x.endS ?? x.atS) >= t0 - pad);
+const closest = (list, t) => list.reduce((b, x) => (!b || Math.abs(x.atS - t) < Math.abs(b.atS - t) ? x : b), null);
+function clockTip(reasons) {
+  const r = String(reasons || '');
+  if (/Thermal/i.test(r)) return 'The GPU hit its temperature limit: check the case airflow and that the GPU fans speed up under load.';
+  if (/Power/i.test(r)) return 'The GPU hit its power limit: set Windows’ power mode to Best performance, and check the GPU’s power cables are pushed fully in.';
+  if (/Hardware slowdown/i.test(r)) return 'The GPU slowed itself down (usually heat or power delivery): check temperatures and the power cables.';
+  return null;
+}
+
+function eventTip(e) {
+  if (e.kind === 'update') return 'Pause Windows Update while testing (Settings → Windows Update → Pause updates).';
+  if (e.kind === 'defender') return 'Let the scan finish before testing, or test when no scan is due.';
+  if (String(e.kind).startsWith('whea')) return 'Hardware errors often come from an unstable overclock or memory setting: test at stock settings.';
+  if (e.severity === 'fail' || e.severity === 'warn') return 'The driver reported a problem then (see the test’s log). If it happens again on this driver, it may not be stable.';
+  return null;
+}
+
+/**
+ * One stutter: its label, why (the clue), and a tip (or null). base is
+ * smoothness.cjs's label for its slowest frame.
+ */
+function explain(g, clues, { otherGpu = [] } = {}) {
+  const w = g.worst;
+  const t0 = g.atS;
+  const t1 = g.endS;
+  const switched = near((clues && clues.windows) || [], t0, t1, WINDOW_NEAR_S).filter((x) => !x.back);
+  if (switched.length) {
+    const x = closest(switched, t0);
+    return { label: 'window', why: `${x.label} became the active window`, tip: `Close ${x.label}, or don’t click or type anything until the test ends.` };
+  }
+  const events = near((clues && clues.events) || [], t0, t1, EVENT_NEAR_S);
+  if (events.length) {
+    const e = events.find((x) => x.severity === 'fail' || x.severity === 'warn') || closest(events, t0);
+    return { label: 'event', why: e.text, tip: eventTip(e) };
+  }
+  const busy = closest(near((clues && clues.busy) || [], t0, t1, BUSY_NEAR_S), t0);
+  const busyWhy = busy ? `${busy.label} was using ${busy.pct}% of a CPU core` : null;
+  const gpuOthers = [...new Set([...((clues && clues.gpu) || []), ...otherGpu])];
+  switch (w.label) {
+    case 'first-run':
+      return { label: 'first-run', why: 'only the first run had slow frames like this (shaders being built the first time)', tip: null };
+    case 'clock':
+      return { label: 'clock', why: `the GPU clock was ${Math.round(w.clock)} MHz, against its usual ${Math.round(w.usualClock)} MHz${w.reasons ? ` (${w.reasons})` : ''}`, tip: clockTip(w.reasons) };
+    case 'game':
+      return {
+        label: 'game',
+        why: [Number.isFinite(w.gpuBusy) ? `the GPU was busy only ${w.gpuBusy.toFixed(1)} ms of the ${w.ms.toFixed(1)} ms frame, waiting on the game or CPU` : 'the GPU sat idle, waiting on the game or CPU', busyWhy].filter(Boolean).join('; '),
+        tip: busy ? `Close ${busy.label} before testing.` : null,
+      };
+    case 'gpu':
+      return {
+        label: 'gpu',
+        why: [Number.isFinite(w.gpuBusy) ? `the GPU was busy ${w.gpuBusy.toFixed(1)} ms of the ${w.ms.toFixed(1)} ms frame` : 'the GPU was busy for most of the frame', gpuOthers.length ? `${gpuOthers.join(', ')} also used the GPU during this run` : null].filter(Boolean).join('; '),
+        tip: gpuOthers.length ? `Close ${gpuOthers.join(' and ')} before testing.` : null,
+      };
+    default:
+      return {
+        label: 'unknown',
+        why: [w.side === null ? 'PresentMon gave no GPU numbers for this run' : 'the GPU was neither clearly busy nor clearly idle', busyWhy].filter(Boolean).join('; '),
+        tip: busy ? `Close ${busy.label} before testing.` : null,
+      };
+  }
+}
+
+const WORDS = {
+  ...LABEL_TEXT,
+  driver: 'This driver',
+  window: 'Another window',
+  event: 'Windows event',
+};
+
+/**
+ * The list for one driver on one benchmark.
+ *   runs   this driver's runs, labelled by smoothness.cjs labelRuns, each
+ *          { id, runIndex, name ('run 2' or with its test), minutes, slow, clues }
+ *   other  the other driver's runs on the same benchmark settings (or null):
+ *          { version, runs: [{ minutes, slow }] }
+ * Returns { rows, scenes: [{ atS, runs }], more, hasClues }; rows are oldest
+ * run first, then by time, each { n, runId, runIndex, run, atS, endS, ms,
+ * typicalMs, frames, label, cause, why, tip }; a 'driver' row covers a spot in
+ * several runs (runIds, run names joined).
+ */
+function stutterList(runs, other = null) {
+  const rows = [];
+  const scenes = [];
+  // Repeated spots (smoothness.cjs's "scene"): a benchmark scene, unless only
+  // this driver has it. Every run's scene frames, in time order; frames within
+  // 0.5 s of the one before are the same spot.
+  const frames = runs.flatMap((r) => r.slow.filter((f) => f.label === 'scene').map((f) => ({ f, run: r }))).sort((x, y) => x.f.atS - y.f.atS);
+  const spots = [];
+  for (const x of frames) {
+    const last = spots[spots.length - 1];
+    if (last && x.f.atS - last.toS <= SAME_SPOT_S) { last.list.push(x); last.toS = x.f.atS; } else spots.push({ atS: x.f.atS, toS: x.f.atS, list: [x] });
+  }
+  const otherRuns = other && other.runs ? other.runs.filter((r) => r && Array.isArray(r.slow)) : [];
+  for (const s of spots) {
+    const inRuns = [...new Set(s.list.map((x) => x.run))].sort((p, q) => p.runIndex - q.runIndex);
+    const covered = otherRuns.filter((r) => r.minutes * 60 > s.toS + 1);
+    const smoothThere = covered.length >= 1 && covered.length === otherRuns.length
+      && covered.every((r) => !r.slow.some((f) => f.atS >= s.atS - SAME_SPOT_S && f.atS <= s.toS + SAME_SPOT_S));
+    if (!smoothThere) { scenes.push({ atS: s.atS, runs: inRuns.length }); continue; }
+    const worst = s.list.reduce((m, x) => (x.f.ms > m.f.ms ? x : m));
+    const own = s.list.filter((x) => x.run === worst.run).map((x) => x.f);
+    const g = groupFrames(own).find((y) => y.frames.includes(worst.f));
+    rows.push({
+      runId: worst.run.id, runIndex: worst.run.runIndex, runIds: inRuns.map((r) => r.id),
+      run: inRuns.length === runs.length && runs.length > 1 ? `all ${runs.length} runs` : inRuns.map((r) => r.name).join(', '),
+      atS: worst.f.atS, endS: g.endS, ms: worst.f.ms, typicalMs: worst.f.typicalMs, frames: g.frames.length,
+      label: 'driver',
+      why: `at the same spot in ${inRuns.length} of this driver’s runs, while ${other.version} is smooth there in all ${otherRuns.length === 1 ? 'its run' : `${otherRuns.length} of its runs`}`,
+      tip: 'Nothing to fix on the PC: this stutter comes with the driver.',
+    });
+  }
+  // Everything else: one row per stutter, in each run.
+  for (const r of runs) {
+    for (const g of groupFrames(r.slow.filter((f) => f.label !== 'scene'))) {
+      const e = explain(g, r.clues);
+      rows.push({ runId: r.id, runIndex: r.runIndex, run: r.name, atS: g.atS, endS: g.endS, ms: g.worst.ms, typicalMs: g.worst.typicalMs, frames: g.frames.length, ...e });
+    }
+  }
+  const order = new Map(runs.map((r, i) => [r.id, i]));
+  rows.sort((a, b) => (order.get(a.runId) - order.get(b.runId)) || (a.atS - b.atS));
+  const shown = rows.slice(0, MAX_ROWS).map((x, i) => ({
+    n: i + 1, ...x, atS: Math.round(x.atS * 100) / 100, endS: Math.round(x.endS * 100) / 100,
+    ms: Math.round(x.ms * 10) / 10, typicalMs: Math.round(x.typicalMs * 100) / 100, cause: WORDS[x.label],
+  }));
+  return { rows: shown, more: rows.length - shown.length, scenes, hasClues: runs.some((r) => r.clues) };
+}
+
+module.exports = { stutterList, runClues, classifyActivity, activitySpans, groupFrames, explain, WORDS };

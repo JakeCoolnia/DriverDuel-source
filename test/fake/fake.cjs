@@ -92,6 +92,7 @@ async function presentMon() {
   let next = null; // the frame being drawn: shown once its frame time has passed
   let n = 0;
   let stuttered = false;
+  const clueStutters = [6, 10, 14]; // stutter-clues: game-side stutters at these seconds
   for (;;) {
     await sleep(50);
     if (has(`term-${session}`)) { if (pending) process.stdout.write(pending); log(`#${instance} terminated cleanly`); return 0; }
@@ -124,7 +125,9 @@ async function presentMon() {
         if (scenario === 'start-loading' && at < 4) { if (n % 3 === 0) ft = 40; if (at < 2) composed = true; }
         if (scenario === 'start-stutter' && at > 1.5 && !stuttered) { stuttered = true; ft = 200; }
         if (scenario === 'never-steady' && n % 40 === 0) ft = 40;
-        next = { ft, composed };
+        // stutter-clues: 150 ms frames with the GPU nearly idle (waiting on the game/CPU).
+        if (scenario === 'stutter-clues' && clueStutters.length && at > clueStutters[0]) { clueStutters.shift(); next = { ft: 150, composed, gpuBusy: 5 }; }
+        else next = { ft, composed };
       }
       if (shownS + next.ft / 1000 > el) break;
       const startS = shownS;

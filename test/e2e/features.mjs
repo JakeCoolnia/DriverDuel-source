@@ -87,8 +87,8 @@ export async function features() {
       await until(page, "return document.querySelector('[data-graph=\"614.09\"] .graph-card')");
       assert.equal(await page.eval("return document.querySelectorAll('[data-graph=\"614.09\"] svg.chart-line').length"), 1);
       assert.equal(await page.eval("return document.querySelectorAll('[data-graph=\"614.09\"] svg.chart-bars').length"), 1);
-      assert.match(await text('[data-graph="614.09"] table.compact:not(.causes) thead'), /Spikes.*Stutters\s*\/ min.*Steady/s);
-      assert.equal(await page.eval("return document.querySelectorAll('[data-graph=\"614.09\"] table.compact:not(.causes) tbody tr').length"), 2);
+      assert.match(await text('[data-graph="614.09"] table.compact:not(.causes):not(.stutters) thead'), /Spikes.*Stutters\s*\/ min.*Steady/s);
+      assert.equal(await page.eval("return document.querySelectorAll('[data-graph=\"614.09\"] table.compact:not(.causes):not(.stutters) tbody tr').length"), 2);
       // The likely causes of slow frames, for each driver (1.0.8).
       assert.match(await text('[data-graph="614.09"] table.causes'), /Likely cause/);
       assert.match(await text('[data-graph="614.09"]'), /Likely causes of slow frames/);
@@ -116,7 +116,7 @@ export async function features() {
       const g = '[data-graph="614.09"]';
       assert.equal(await page.eval(`return document.querySelectorAll('${g} svg.chart-line line.level').length`), 4); // line + label leader, per driver
       const labels = await page.eval(`return [...document.querySelectorAll('${g} svg.chart-line text.val')].map((t) => t.textContent)`);
-      const table = await page.eval(`return [...document.querySelectorAll('${g} table.compact:not(.causes) tbody tr')].map((r) => Math.round(Number(r.children[2].textContent)))`);
+      const table = await page.eval(`return [...document.querySelectorAll('${g} table.compact:not(.causes):not(.stutters) tbody tr')].map((r) => Math.round(Number(r.children[2].textContent)))`);
       assert.deepEqual(labels.sort(), table.map((v) => `1% low ${v}`).sort());
       // The FPS axis starts at zero.
       assert.equal(await page.eval(`return JSON.parse(document.querySelector('${g} svg.chart-line').dataset.chart).yMin`), 0);
@@ -147,7 +147,7 @@ export async function features() {
       // One line, and no key of drivers (the legend, if any, only explains the slow-frame marks).
       assert.equal(await page.eval("return document.querySelectorAll('[data-graph=\"610.47\"] svg.chart-line polyline').length"), 1);
       assert.doesNotMatch(await page.eval("return [...document.querySelectorAll('[data-graph=\"610.47\"] .legend')].map((l) => l.textContent).join(' ')"), /1% low of each run|baseline/);
-      assert.equal(await page.eval("return document.querySelectorAll('[data-graph=\"610.47\"] table.compact:not(.causes) tbody tr').length"), 1);
+      assert.equal(await page.eval("return document.querySelectorAll('[data-graph=\"610.47\"] table.compact:not(.causes):not(.stutters) tbody tr').length"), 1);
       assert.match(await text('[data-graph="610.47"]'), /FurMark 2 \(OpenGL\)/);
     });
 

@@ -100,6 +100,13 @@ export async function visual({ update = UPDATE } = {}) {
     await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: r[0], y: r[1] });
     await shoot('frame-times-hover');
     await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
+    // The Stutters list (1.0.9), one row picked: the graph above marks it.
+    await page.eval("document.querySelector('[data-graph=\"614.09\"] [data-stutter=\"1\"]').click(); return true;");
+    await until(page, "return document.querySelector('[data-graph=\"614.09\"] tr.stutter-row.active')");
+    await scrollTo('[data-graph="614.09"] table.stutters');
+    await shoot('stutters');
+    await scrollTo('[data-graph="614.09"] svg.chart-line');
+    await shoot('stutters-graph');
     await go('test');
     await shoot('run-test');
     await go('drivers');
@@ -143,6 +150,8 @@ export async function visual({ update = UPDATE } = {}) {
       await shoot(`theme-${theme}-charts`);
       await scrollTo('[data-graph="614.09"] .graph-card');
       await shoot(`theme-${theme}-frame-times`);
+      await scrollTo('[data-graph="614.09"] table.stutters');
+      await shoot(`theme-${theme}-stutters`);
       await go('test');
       await shoot(`theme-${theme}-run-test`);
       await go('drivers');

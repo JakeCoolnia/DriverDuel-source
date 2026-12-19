@@ -141,6 +141,15 @@ async function runCli() {
           return due.map(({ afterS, sent: _sent, ...e }) => ({ source: 'test', eventId: 0, ...e, at: Math.max(fromMs + 1, Math.min(toMs - 1, t0 + afterS * 1000)) }));
         };
       }
+      // Test hook: Windows Update / Defender entries from a file instead of the
+      // Event Log ([{ afterS, kind, phase }], seconds after the first run starts).
+      const fakeActivity = argValue('--fake-activity');
+      if (fakeActivity) {
+        let t0 = null;
+        svc.runner.on('progress', (p) => { if (p.phase === 'run' && t0 === null) t0 = Date.now(); });
+        const list = JSON.parse(fs.readFileSync(fakeActivity, 'utf8'));
+        svc.runner.readActivity = async () => list.map(({ afterS, ...e }) => ({ ...e, at: (t0 ?? Date.now()) + afterS * 1000 }));
+      }
       if (argValue('--cancel-after')) setTimeout(() => svc.runner.cancel(), Number(argValue('--cancel-after')) * 1000);
       svc.runner.on('log', (l) => write('log', l));
       // Live FPS every few seconds (every tick would flood the file).

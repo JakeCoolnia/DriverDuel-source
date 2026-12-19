@@ -112,9 +112,11 @@ export function barChart({ groups, legend = [], ref = null, ariaLabel = 'Bar cha
  * (colours by position; slowMs is the slowest frame per point, for the hover
  * readout; slow: the run's slow frames { t, ms, label, cause, detail }, marked
  * under the lines: grey dot = benchmark scene, triangle = stutter). hrefs: [{ y, label, series }], dashed
- * level lines in the series' colour, labelled at the right edge.
+ * level lines in the series' colour, labelled at the right edge. pins: the
+ * Stutters list's numbers for the first series' stutters [{ t, n, active }];
+ * the active one also gets a line through the chart.
  */
-export function lineChart({ series, hrefs = [], yUnit = 'FPS', height = 230, ariaLabel = 'Chart', names = true }) {
+export function lineChart({ series, hrefs = [], pins = [], yUnit = 'FPS', height = 230, ariaLabel = 'Chart', names = true }) {
   const W = 760;
   const H = height;
   const m = { l: 48, r: 108, t: 24, b: 28 };
@@ -168,6 +170,17 @@ export function lineChart({ series, hrefs = [], yUnit = 'FPS', height = 230, ari
         : `<path d="M${x} ${y - 4}L${r1(x + 4.5)} ${y + 4}L${r1(x - 4.5)} ${y + 4}Z" class="stall-mark" style="stroke:${SERIES[si]};fill:${SERIES[si]}"/>`;
     }
   });
+  // The Stutters list's numbers over the first series' marks (crowded ones
+  // skipped; never the active one, which also gets a line through the chart).
+  const pinY = H - m.b - 15 - (series.length - 1) * 11;
+  let lastX = -Infinity;
+  for (const p of pins.filter((q) => q.t >= x0 && q.t <= x1).sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0) || a.t - b.t)) {
+    const x = r1(sx(p.t));
+    if (p.active) svg += `<line x1="${x}" x2="${x}" y1="${m.t}" y2="${H - m.b}" class="pin-line"/>`;
+    else if (Math.abs(x - lastX) < 16) continue;
+    else lastX = x;
+    svg += `<text x="${x}" y="${pinY}" class="pin${p.active ? ' active' : ''}" text-anchor="middle">${esc(String(p.n))}</text>`;
+  }
   svg += `<line class="crosshair" x1="0" x2="0" y1="${m.t}" y2="${H - m.b}" visibility="hidden"/>`;
   svg += '<g class="cross-dots"></g></svg>';
   const stallKeys = [

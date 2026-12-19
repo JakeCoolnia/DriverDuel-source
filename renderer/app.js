@@ -1,4 +1,4 @@
-import { barChart, lineChart, bindChartHover, hideTip, SERIES, METRIC_COLORS } from './charts.js';
+import { barChart, bindChartHover, hideTip, METRIC_COLORS } from './charts.js';
 
 const api = window.gdt;
 
@@ -668,110 +668,12 @@ function bindGraphButtons(root) {
   });
 }
 
+// The frame-time graph and its Stutters list (graph.js), loaded the first time one opens.
+let graphCode = null;
 async function loadGraphInto(version) {
-  const sel = state.graphs.get(version);
-  const el = document.querySelector(`[data-graph="${CSS.escape(version)}"]`);
-  if (!sel || !el) return;
-  let g;
-  try {
-    g = await api.frameGraph({ version, benchKey: sel.benchKey, runId: sel.runId });
-  } catch (err) {
-    el.innerHTML = `<div class="small down">Couldn’t load frame times: ${esc(err.message)}</div>`;
-    return;
-  }
-  if (!el.isConnected || state.graphs.get(version) !== sel) return;
-  if (!g) { el.innerHTML = '<div class="small faint" style="margin-top:10px">No counted run with saved frame times.</div>'; return; }
-  const both = g.baseline ? [g, g.baseline] : [g];
-  const name = (x) => `${x.run.version}${x === g.baseline ? ' (baseline)' : ''}`;
-  const runText = (x) => `run ${x.run.runIndex} · ${new Date(x.run.startedAt).toLocaleString()}`;
-  const compare = g.baseline ? barChart({
-    groups: BAR_METRICS.map(([m, label]) => {
-      const a = g.run[m];
-      const bv = g.baseline.run[m];
-      const pct = Number.isFinite(a) && bv > 0 ? ((a - bv) / bv) * 100 : NaN;
-      return {
-        label, bars: [{ value: a, color: SERIES[0] }, { value: bv, color: SERIES[1] }],
-        note: Number.isFinite(pct) ? `${signed(pct)} vs baseline` : '', noteClass: !Number.isFinite(pct) || Math.abs(pct) < 0.5 ? 'faint' : pct > 0 ? 'up' : 'down',
-        tip: [label, `${name(g)}: ${fmt(a)} FPS`, `${name(g.baseline)}: ${fmt(bv)} FPS`],
-      };
-    }),
-    legend: both.map((x, i) => ({ name: name(x), color: SERIES[i] })),
-    ariaLabel: 'This run compared with the baseline run',
-  }) : '';
-  el.innerHTML = `<div class="graph-card">
-    <div class="row-between"><h2 style="margin:0">Frame times · ${esc(g.run.benchName)}</h2><button class="btn small quiet" data-graph-close="${esc(version)}">${icon('close')}Close</button></div>
-    <p class="small faint" style="margin:4px 0 10px">${esc(name(g))}: ${esc(runText(g))}${sel.runId == null ? ' (the run closest to its median 1% low)' : ''}${g.baseline ? ` · compared with ${esc(name(g.baseline))}: ${esc(runText(g.baseline))}` : ''}</p>
-    <table class="compact"><thead><tr><th>Driver</th><th class="num">Avg</th><th class="num">1% low</th><th class="num">0.1% low</th><th class="num">Min</th><th class="num">Max</th><th class="num">Slowest<br>frame</th><th class="num" title="Frames that took over 2.5× as long as the run’s typical frame, scene changes included">Spikes</th><th class="num" title="${esc(STUTTER_TIP)}">Stutters<br>/ min</th><th class="num" title="${esc(STEADY_TIP)}">Steady</th><th class="num">Frames</th></tr></thead><tbody>
-    ${both.map((x, i) => `<tr><td><i class="key" style="background:${SERIES[i]}"></i>${esc(name(x))}</td><td class="num">${fmt(x.run.avgFps)}</td><td class="num">${fmt(x.run.p1Low)}</td><td class="num">${fmt(x.run.p01Low)}</td>
-      <td class="num">${fmt(x.run.minFps)}</td><td class="num">${fmt(x.run.maxFps)}</td><td class="num">${fmt(x.run.longestFrameMs)} ms</td><td class="num">${x.run.spikes ?? '—'}</td>${smoothCells(x.smooth)}<td class="num">${x.run.frames ?? '—'}</td></tr>`).join('')}</tbody></table>
-    ${compare ? `<h3>Compared with the baseline</h3><p class="small faint">Longer is better. Bars start at zero; the right-hand column gives the difference.</p>${compare}` : ''}
-    <h3>FPS over the run</h3><p class="small faint">Each point is the average FPS over ${g.fps.stepS === 1 ? 'one second' : `${g.fps.stepS} seconds`}. The dashed lines are each run’s 1% low: the FPS its slowest 1% of frames ran at. The further a line sits below its curve, the more uneven the frames. The marks under the lines are slow frames. Hover for the slowest frame at each point and the likely cause of a stutter.</p>
-    <div class="graph-legend">${both.map((x, i) => smoothLine(x, name(x), i)).join('')}</div>
-    ${lineChart({
-      names: false, // each driver is named in its line above
-      series: both.map((x) => ({ name: name(x), x: x.fps.t, y: x.fps.fps, slowMs: x.fps.slowMs, slow: x.smooth ? x.smooth.slow : null })),
-      hrefs: both.map((x, i) => ({ y: x.run.p1Low, series: i, label: `1% low ${fmt(x.run.p1Low, 0)}` })),
-      ariaLabel: 'FPS over the run',
-    })}
-    ${both.some((x) => x.smooth) ? causesTable(both, name) : ''}
-  </div>`;
-  const close = el.querySelector('[data-graph-close]');
-  close.onclick = (e) => { e.stopPropagation(); state.graphs.delete(version); hideTip(); renderLeaderboard(); };
-}
-
-const clockText = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
-const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-
-// Per driver: its stutters and slow frames at the benchmark's own scenes.
-function smoothLine(x, who, i) {
-  const s = x.smooth;
-  const key = `<i class="key" style="background:${SERIES[i]}"></i>`;
-  if (!s) return `<p class="small muted stall-line">${key}${esc(who)}</p>`;
-  if (!s.slow.length) return `<p class="small muted stall-line">${key}${esc(who)}: no slow frames (none took over 2.5× as long as the frames around it).</p>`;
-  const bits = [];
-  bits.push(s.stutters ? plural(s.stutters, 'stutter') : 'no stutters');
-  if (s.counts.scene) bits.push(`${plural(s.counts.scene, 'slow frame')} at the benchmark’s own scene changes, not counted`);
-  return `<p class="small muted stall-line">${key}${esc(who)}: ${esc(bits.join('; '))}.</p>`;
-}
-
-// C: the likely cause of each driver's slow frames, one line per label it has.
-const CAUSE_ORDER = ['scene', 'first-run', 'clock', 'gpu', 'game', 'unknown'];
-function causesTable(both, name) {
-  let rows = '';
-  const notes = [];
-  both.forEach((x, i) => {
-    const s = x.smooth;
-    if (!s) return;
-    const key = `<i class="key" style="background:${SERIES[i]}"></i>`;
-    if (!s.slow.length) {
-      rows += `<tr><td>${key}${esc(name(x))}</td><td colspan="3" class="faint">No slow frames</td></tr>`;
-      return;
-    }
-    for (const label of CAUSE_ORDER) {
-      const list = s.slow.filter((f) => f.label === label);
-      if (!list.length) continue;
-      let detail;
-      if (label === 'scene') detail = 'Not counted. Other runs slow down at these spots too.';
-      else {
-        // Up to three examples, each from a different second (the slowest frame in it).
-        const bySecond = new Map();
-        for (const f of list) {
-          const k = clockText(f.t);
-          if (!bySecond.has(k) || f.ms > bySecond.get(k).ms) bySecond.set(k, f);
-        }
-        const shown = [...bySecond].slice(0, 3).map(([at, f]) => `At ${at}, ${f.ms.toFixed(1)} ms against a typical ${f.typicalMs.toFixed(1)} ms: ${f.detail}.`);
-        const rest = list.length - shown.length;
-        detail = shown.join(' ') + (rest > 0 ? ` And ${plural(rest, 'more slow frame')} (hover the marks on the chart).` : '');
-      }
-      rows += `<tr><td>${key}${esc(name(x))}</td><td>${label === 'scene' ? 'Benchmark scene' : esc(list[0].cause)}</td><td class="num">${list.length}</td><td class="small muted">${esc(detail)}</td></tr>`;
-    }
-    if (!s.hasGpu) notes.push(name(x));
-  });
-  const note = notes.length
-    ? `<p class="small faint">${esc(notes.join(' and '))}: recorded without GPU busy numbers (a run from before DriverDuel 1.0.8), so its causes go by timing only.</p>`
-    : '';
-  return `<h3>Likely causes of slow frames</h3><p class="small faint">Strong clues, not proof. Each slow frame gets one label, checked in this order: benchmark scene, first run only, clock drop, GPU, game/CPU.</p>
-    <table class="compact causes"><thead><tr><th>Driver</th><th>Likely cause</th><th class="num">Slow frames</th><th>Details</th></tr></thead><tbody>${rows}</tbody></table>${note}`;
+  if (!state.graphs.has(version)) return;
+  graphCode ||= import('./graph.js');
+  (await graphCode).loadGraphInto(version);
 }
 
 function bindGoto() {
@@ -1481,3 +1383,6 @@ refreshAll().then(async () => {
 }).catch((err) => {
   document.querySelector('main').innerHTML = `<div class="banner bad">Couldn’t start: ${esc(err.message)}</div>`;
 });
+
+// For graph.js (loaded later; the same module, so the same state).
+export { state, api, esc, fmt, icon, BAR_METRICS, signed, smoothCells, STUTTER_TIP, STEADY_TIP, renderLeaderboard };

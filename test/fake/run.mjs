@@ -12,6 +12,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { electronPath, root, wait } from '../e2e/cdp.mjs';
 import { buildBin, leftovers, fakeDataDir, fakeEnv } from './harness.mjs';
 import { keepDir, removeDir, sweepStale } from '../tmpdir.cjs';
+import { createRequire } from 'node:module';
+
+const { Service } = createRequire(import.meta.url)('../../main/service.cjs');
 
 sweepStale();
 
@@ -20,7 +23,7 @@ function readDb(dir) {
   const q = (sql) => db.prepare(sql).all();
   const out = {
     sessions: q('SELECT * FROM sessions ORDER BY id'),
-    runs: q('SELECT id, bench_key, run_index, is_warmup, valid, error, warning, tool_result, avg_fps, p1_low, frames, util_avg, gpu_clock_avg, capped, present_mode, runtime, start_signal_s, start_wait_s, start_how, first_frame_s, length(frame_times) AS ft, steady_pct, slow_frames, smooth_gpu FROM runs ORDER BY id'),
+    runs: q('SELECT id, bench_key, run_index, is_warmup, valid, error, warning, tool_result, avg_fps, p1_low, frames, util_avg, gpu_clock_avg, capped, present_mode, runtime, start_signal_s, start_wait_s, start_how, first_frame_s, length(frame_times) AS ft, steady_pct, slow_frames, smooth_gpu, clues FROM runs ORDER BY id'),
     legs: q('SELECT * FROM stability_legs ORDER BY id'),
     events: q('SELECT * FROM stability_events ORDER BY id'),
     logs: q('SELECT session_id, message FROM session_logs ORDER BY rowid'),
@@ -370,6 +373,36 @@ const SCENARIOS = {
       assert.ok(!out.some((o) => o.type === 'log' && o.message.startsWith('⚠ Stress 2/2')), 'only the leg it happened in');
     },
   },
+  'stutter-clues': {
+    // 1.0.9: three stutters, each with a different clue saved with the run: a
+    // window taking focus, a busy background program, a Defender scan. The
+    // Stutters list names each, with its tip.
+    args: ['--bench', 'furmark-gl', '--warmup', '0', '--duration', '20', '--runs', '1'],
+    foreground: [
+      { away: 1, label: 'Discord', proc: 'discord', atS: 5.6, forS: 1 },
+      { busy: 1, label: 'Steam', proc: 'steam', pct: 45, atS: 9.5, forS: 2 },
+    ],
+    activity: [{ afterS: 13, kind: 'defender', phase: 'start' }, { afterS: 15.5, kind: 'defender', phase: 'end' }],
+    check({ db, dir }) {
+      const r = db.runs[0];
+      assert.equal(r.valid, 1, r.error);
+      const clues = JSON.parse(r.clues);
+      assert.ok(clues.windows.some((w) => w.label === 'Discord' && !w.back), JSON.stringify(clues.windows));
+      assert.ok(clues.busy.some((b) => b.label === 'Steam' && b.pct === 45), JSON.stringify(clues.busy));
+      assert.ok(clues.events.some((e) => e.kind === 'defender' && e.endS > e.atS), JSON.stringify(clues.events));
+      const svc = new Service({ dataDir: dir, appToolsDir: path.join(root, 'tools') });
+      try {
+        const st = svc.frameGraph({ version: db.sessions[0].driver_version, benchKey: r.bench_key }).stutters;
+        const got = st.rows.map((x) => `${x.label}: ${x.why} | ${x.tip}`);
+        assert.equal(st.rows.length, 3, got.join(' / '));
+        assert.match(got[0], /^window: Discord became the active window \| Close Discord/);
+        assert.match(got[1], /^game: .*Steam was using 45% of a CPU core \| Close Steam before testing\.$/);
+        assert.match(got[2], /^event: A Microsoft Defender scan was running \| Let the scan finish/);
+      } finally {
+        svc.db.db.close();
+      }
+    },
+  },
   tdr: {
     args: ['--bench', 'furmark-gl', ...BENCH, '--runs', '2'],
     events: [{ afterS: 9, kind: 'tdr', severity: 'fail', message: 'Display driver nvlddmkm stopped responding and has successfully recovered.' }],
@@ -449,6 +482,9 @@ async function runScenario(name, bin) {
     writeFileSync(path.join(dir, 'events.json'), JSON.stringify(sc.events));
     args.push('--fake-events', path.join(dir, 'events.json'));
   }
+  // Always: the real Event Log's Windows Update and Defender entries would vary.
+  writeFileSync(path.join(dir, 'activity.json'), JSON.stringify(sc.activity || []));
+  args.push('--fake-activity', path.join(dir, 'activity.json'));
   // Always: the real watcher would read (and move) the focus on this PC.
   writeFileSync(path.join(dir, 'foreground.json'), JSON.stringify(sc.foreground || []));
   args.push('--fake-foreground', path.join(dir, 'foreground.json'));
@@ -477,7 +513,7 @@ async function runScenario(name, bin) {
     const errs = [...out, ...out2].filter((o) => o.type === 'error');
     assert.equal(errs.length, 0, errs.map((e) => e.message).join(' / '));
     const db = readDb(dir);
-    sc.check({ db, out, out2, ms });
+    sc.check({ db, out, out2, ms, dir });
     if (!sc.killAfterS && db.sessions.length) {
       // Every test: its whole log saved with it, and one notification at the end.
       const shown = out.filter((o) => o.type === 'log').map((o) => o.message);

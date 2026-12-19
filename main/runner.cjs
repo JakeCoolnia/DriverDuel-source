@@ -17,7 +17,8 @@ const foreground = require('./foreground.cjs');
 const { startSampler } = require('./telemetry.cjs');
 const { killTree, powershell, processLassoRunning } = require('./proc.cjs');
 const steady = require('./clock.cjs');
-const { stabilityEvents } = require('./eventlog.cjs');
+const { stabilityEvents, activityEvents } = require('./eventlog.cjs');
+const { runClues } = require('../shared/stutters.cjs');
 const { legResult, worstSecond, PRESETS, KIND_LABELS, HANG_SECONDS, HITCH_MS } = require('../shared/stability.cjs');
 
 // Stress legs, in order. Heaven (looped) is added when that option is on.
@@ -115,6 +116,9 @@ function presentHint(present, before) {
 
 // Another window active this long during a run is worth a warning, capped or not.
 const AWAY_WARN_MS = 5000;
+// Windows Update and Defender entries are read from this long before a run:
+// a scan or install that started earlier may still be going.
+const ACTIVITY_LOOKBACK_MS = 10 * 60 * 1000;
 
 // A benchmark that hasn't drawn a single frame this long after it started
 // (plus its loading time) isn't going to. Seen when the screen was off: a
@@ -251,6 +255,7 @@ class Runner extends EventEmitter {
     this.eta = null; // the whole test's time-left estimate, while one runs
     this.sleeps = []; // when the PC went to sleep during this test (see noteSleep)
     this.readEvents = stabilityEvents; // swappable in tests
+    this.readActivity = activityEvents; // swappable in tests (Windows Update, Defender scans)
     this.startMonitor = foreground.startMonitor; // swappable in tests
     this.gpuPath = Promise.resolve([]); // set by the service once found
     this.uncappedHow = new Map();
@@ -586,11 +591,17 @@ class Runner extends EventEmitter {
     const sampler = startSampler();
     ctx.sampler = sampler;
     const ticker = setInterval(() => this.liveTick(bench, base, ctx, startedAt), 1000);
+    // The busiest other program each second, for the Stutters list (shared/stutters.cjs).
+    const toolPath = this.tools[bench.tool] ? this.tools[bench.tool].path : null;
+    const ownPrograms = [toolPath, this.tools.presentmon && this.tools.presentmon.path, process.execPath, 'nvidia-smi'].filter(Boolean);
+    const busyFrom = this.monitor && this.monitor.busy ? this.monitor.busy.length : 0;
+    if (this.monitor && this.monitor.watchCpu) this.monitor.watchCpu(ownPrograms);
     let out;
     try {
       out = await this.driveProgram(bench, ctx, s, durationS);
     } finally {
       clearInterval(ticker);
+      if (this.monitor && this.monitor.watchCpu) this.monitor.watchCpu(null);
     }
     const telemetry = sampler.stop({ from: ctx.start || 0, to: ctx.end || Infinity });
     this.checkCancelled();
@@ -666,10 +677,23 @@ class Runner extends EventEmitter {
     // Anything the driver or Windows logged during the run.
     let events = [];
     const eventsFrom = steady.now();
+    // Windows Update and Defender scans, read alongside (from a while before
+    // the run: a scan that started earlier may still be going).
+    const activity = this.readActivity(startedAt - ACTIVITY_LOOKBACK_MS, eventsFrom + 2000).catch(() => []);
     try {
       events = await this.events(startedAt, steady.now() + 2000, [out.exeName]);
     } catch (err) {
       this.log(`Couldn't read the Event Log: ${err.message}`);
+    }
+    if (!error && ctx.start && ctx.end) {
+      const gpuUsers = out.gpuBefore && out.gpuAfter
+        ? foreground.gpuUse(out.gpuBefore, out.gpuAfter, { exeName: out.exeName, selfNames: [process.execPath], minMs: Math.max(1000, 0.02 * (out.gpuAfter.at - out.gpuBefore.at)) })
+        : [];
+      run.clues = runClues({
+        start: ctx.start, end: ctx.end, exeName: out.exeName, selfNames: ownPrograms,
+        timeline: out.foreground || [], busy: this.monitor && this.monitor.busy ? this.monitor.busy.slice(busyFrom) : [],
+        events, activity: await activity, gpuUsers, words: KIND_LABELS,
+      });
     }
     if (out.timing) Object.assign(out.timing, { eventLogS: (steady.now() - eventsFrom) / 1000, eventWaitS: 2 });
     if (out.hang) events.push(out.hang);
@@ -698,7 +722,7 @@ class Runner extends EventEmitter {
       this.log(`${base.benchName}: frames reached the screen as ${run.presentMode}`);
     }
     if (run.warning) this.log(`⚠ ${run.warning}`);
-    const { frameTimes: _ft, slowFrames: _slow, ...summary } = run;
+    const { frameTimes: _ft, slowFrames: _slow, clues: _clues, ...summary } = run;
     this.emit('run', summary);
     if (becameCapped) throw new CappedError(becameCapped);
     run.noDraw = !!out.noDraw;

@@ -16,6 +16,7 @@ const { methodCheck, methodNote, METHOD_MARKS, RETEST_AFTER } = require('../shar
 const { parseChangelog, whatsNew } = require('../shared/whatsnew.cjs');
 const { findStalls, compareStalls, stallHits, stallNote } = require('../shared/stalls.cjs');
 const { analyzeRun, labelRuns, describeSlow, median } = require('../shared/smoothness.cjs');
+const { stutterList } = require('../shared/stutters.cjs');
 const { driftCheck, normalizeRemindDays, REMIND_CHOICES } = require('../shared/drift.cjs');
 const { windowsBuild } = require('./system.cjs');
 const { driverStability, smoothSeries, worstSecond, PRESETS } = require('../shared/stability.cjs');
@@ -242,7 +243,32 @@ class Service {
       const b = representativeRun(runs.filter((r) => r.driverVersion === baseline && r.benchKey === run.benchKey));
       if (b) base = pack(b);
     }
+    main.stutters = this.stutters(run, runs, base ? baseline : null);
     return { ...main, baseline: base };
+  }
+
+  /**
+   * The Stutters list (shared/stutters.cjs) for this run's driver on its
+   * benchmark: all its counted runs (or just this run, if it's left out), and
+   * the baseline's runs on the same benchmark settings to compare spots with.
+   */
+  stutters(run, runs, otherVersion) {
+    const group = this.scoredRuns(runs, run.driverVersion, run.benchKey);
+    const list = group.some((x) => x.id === run.id) ? group : [run];
+    const tests = new Set(list.map((r) => r.sessionId)).size;
+    const name = (r) => (tests > 1 ? `run ${r.runIndex} (${RUN_WHEN.format(new Date(r.startedAt))})` : `run ${r.runIndex}`);
+    const minutes = (r) => { const a = this.smoothOf(r, true); return a ? a.minutes : 0; };
+    const smooth = this.smoothRuns(list, true);
+    const mine = list.map((r, i) => smooth[i] && { id: r.id, runIndex: r.runIndex, name: name(r), minutes: minutes(r), slow: smooth[i].slow, clues: this.db.runClues(r.id) }).filter(Boolean);
+    if (!mine.length) return null;
+    let other = null;
+    if (otherVersion) {
+      const og = this.scoredRuns(runs, otherVersion, run.benchKey);
+      const os = this.smoothRuns(og, true);
+      const oruns = og.map((r, i) => os[i] && { minutes: minutes(r), slow: os[i].slow }).filter(Boolean);
+      if (oruns.length) other = { version: otherVersion, runs: oruns };
+    }
+    return { ...stutterList(mine, other), runs: mine.length, version: run.driverVersion, other: other ? other.version : null };
   }
 
   // The runs the scores use for one driver and benchmark: counted and uncapped.

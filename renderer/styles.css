@@ -284,3 +284,13 @@ tr.note-row > td { border-top: 0; padding-top: 0; }
 #page-test { padding-bottom: 0; }
 .section-head { display: flex; justify-content: space-between; align-items: center; margin: 28px 0 10px; }
 .section-head h2 { margin: 0; }
+/* Stutters list (graph.js) and its numbers on the frame-time graph */
+table.stutters td:nth-child(6), table.stutters td:nth-child(7) { white-space: normal; line-height: 1.45; min-width: 180px; }
+tr.stutter-row.active td { background: var(--info-bg); }
+tr.stutter-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cause-driver { font-weight: 600; }
+.chart text.pin { font-size: 10px; fill: var(--muted); }
+.chart text.pin.active { fill: var(--accent); font-weight: 700; }
+.chart .pin-line { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 3 3; }
+details.scenes { margin-top: 6px; }
+details.scenes summary { cursor: pointer; }

@@ -1,5 +1,6 @@
 {
   "rendererKB": 130,
+  "graphCodeKB": 20,
   "startupMs": 2000,
   "leaderboardMs": 150,
   "frameGraphMs": 100,

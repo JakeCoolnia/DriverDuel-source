@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { powershell } = require('./proc.cjs');
 const { classifyEvents } = require('../shared/stability.cjs');
+const { classifyActivity } = require('../shared/stutters.cjs');
 
 const SYSTEM_PROVIDERS = ['Display', 'nvlddmkm', 'Microsoft-Windows-WHEA-Logger', 'Microsoft-Windows-WER-SystemErrorReporting', 'Microsoft-Windows-Kernel-Power', 'EventLog'];
 const APP_PROVIDERS = ['Application Error'];
@@ -58,4 +59,26 @@ async function stabilityEvents(fromMs, toMs, exeNames, gpuPath = null) {
   return [...events, ...watchdogDumps(fromMs, toMs)].sort((a, b) => a.at - b.at);
 }
 
-module.exports = { readEvents, stabilityEvents, watchdogDumps };
+/**
+ * Windows Update and Microsoft Defender scan entries between two times, for the
+ * Stutters list (shared/stutters.cjs): [{ at, kind, text }]. Never fails: an
+ * unreadable log gives [].
+ */
+async function activityEvents(fromMs, toMs) {
+  const script = `
+$from = [DateTimeOffset]::FromUnixTimeMilliseconds(${Math.floor(fromMs)}).LocalDateTime
+$to = [DateTimeOffset]::FromUnixTimeMilliseconds(${Math.ceil(toMs)}).LocalDateTime
+$wu = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WindowsUpdateClient'; StartTime = $from; EndTime = $to } -ErrorAction SilentlyContinue)
+$df = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 1000,1001,1002; StartTime = $from; EndTime = $to } -ErrorAction SilentlyContinue)
+$r = foreach ($e in ($wu + $df)) { [pscustomobject]@{ at = ([DateTimeOffset]$e.TimeCreated).ToUnixTimeMilliseconds(); provider = $e.ProviderName; id = $e.Id } }
+ConvertTo-Json -InputObject @($r) -Compress -Depth 2`;
+  try {
+    const res = await powershell(script, { timeoutMs: 60000 });
+    const text = res.code === 0 ? res.stdout.trim() : '';
+    return classifyActivity(text ? JSON.parse(text) : []);
+  } catch {
+    return [];
+  }
+}
+
+module.exports = { readEvents, stabilityEvents, watchdogDumps, activityEvents };

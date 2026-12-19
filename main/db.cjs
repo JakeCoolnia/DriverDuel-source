@@ -79,7 +79,14 @@ const RUN_COLUMNS = {
   steadyPct: 'steady_pct',
   slowFrames: 'slow_frames',
   smoothGpu: 'smooth_gpu',
+  // What else happened on the PC during the counted part (1.0.9, for the
+  // Stutters list): { busy, windows, events }, each [{ atS, ... }] with atS in
+  // seconds from the counted part's start. See runner.cjs runClues.
+  clues: 'clues',
 };
+
+// Read only when asked for (frameTimes, slowFrames, runClues), never in the run list.
+const BIG_COLUMNS = ['frameTimes', 'slowFrames', 'clues'];
 
 // Slow frames are saved as compact rows: [atS, ms, typicalMs, gpuBusy, side, clock, usualClock, reasons].
 const SIDES = [null, 'gpu', 'game', 'unknown'];
@@ -109,6 +116,7 @@ const MIGRATIONS = [
   ['runs', 'method', 'INTEGER', "UPDATE runs SET method = CASE WHEN start_how = 'steady' THEN 2 ELSE 1 END"],
   ['runs', 'first_frame_s', 'REAL'],
   ['runs', 'steady_pct', 'REAL'], ['runs', 'slow_frames', 'TEXT'], ['runs', 'smooth_gpu', 'INTEGER'],
+  ['runs', 'clues', 'TEXT'],
 ];
 
 function toBlob(frameTimes) {
@@ -213,6 +221,7 @@ class ResultsDb {
     const values = cols.map((k) => {
       if (k === 'frameTimes') return toBlob(run[k]);
       if (k === 'slowFrames') return packSlow(run[k]);
+      if (k === 'clues') return run[k] ? JSON.stringify(run[k]) : null;
       if (typeof run[k] === 'boolean') return run[k] ? 1 : 0;
       return run[k];
     });
@@ -236,7 +245,7 @@ class ResultsDb {
   }
 
   readRuns(id) {
-    const cols = Object.entries(RUN_COLUMNS).filter(([k]) => k !== 'frameTimes' && k !== 'slowFrames');
+    const cols = Object.entries(RUN_COLUMNS).filter(([k]) => !BIG_COLUMNS.includes(k));
     const sql = `SELECT id, ${cols.map(([, c]) => c).join(', ')} FROM runs ${id === null ? '' : 'WHERE id = ?'} ORDER BY started_at`;
     const rows = id === null ? this.db.prepare(sql).all() : this.db.prepare(sql).all(id);
     return rows.map((row) => {
@@ -254,6 +263,13 @@ class ResultsDb {
   // Smoothness for a run from before 1.0.8, worked out later from its saved frame times.
   setSmoothness(runId, { steadyPct, slowFrames, smoothGpu }) {
     this.db.prepare('UPDATE runs SET steady_pct = ?, slow_frames = ?, smooth_gpu = ? WHERE id = ?').run(steadyPct, packSlow(slowFrames), smoothGpu ? 1 : 0, runId);
+  }
+
+  // A run's clues (see RUN_COLUMNS), or null for runs from before 1.0.9.
+  runClues(runId) {
+    const row = this.db.prepare('SELECT clues FROM runs WHERE id = ?').get(runId);
+    if (!row || !row.clues) return null;
+    try { return JSON.parse(row.clues); } catch { return null; }
   }
 
   // A run's slow frames as saved (unlabelled), or null for runs from before 1.0.8.

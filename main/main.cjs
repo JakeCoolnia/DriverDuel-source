@@ -295,7 +295,10 @@ function notifyAtEnd(service) {
     if (p.phase !== 'end' || !service.settings().notifyOnFinish) return;
     const n = endNotice(p);
     if (file) { fs.appendFileSync(file, `${JSON.stringify(n)}\n`); return; }
-    if (!Notification.isSupported() || !isInstalledCopy(process.execPath, fs.existsSync)) return;
+    // The installed-copy check comes first: asking Windows whether notifications work
+    // already rewrites the Start menu shortcut to this copy (found in the 1.0.9
+    // real test, when the shortcut changed the second the test ended).
+    if (!isInstalledCopy(process.execPath, fs.existsSync) || !Notification.isSupported()) return;
     const toast = new Notification({ title: n.title, body: n.body, toastXml: toastXml(n) });
     if (lastToast) lastToast.close();
     lastToast = toast;

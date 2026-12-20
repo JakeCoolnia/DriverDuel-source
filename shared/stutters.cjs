@@ -121,6 +121,8 @@ function groupFrames(frames) {
 
 // Clues within pad seconds of a stutter (from t0 to t1); a clue with endS lasts that long.
 const near = (list, t0, t1, pad) => (list || []).filter((x) => x.atS <= t1 + pad && (x.endS ?? x.atS) >= t0 - pad);
+// GPU users are saved by label: leave Windows' own desktop out of "Close …".
+const closable = (labels) => labels.filter((l) => !/^(dwm|Desktop Window Manager)$/i.test(l));
 const closest = (list, t) => list.reduce((b, x) => (!b || Math.abs(x.atS - t) < Math.abs(b.atS - t) ? x : b), null);
 function clockTip(reasons) {
   const r = String(reasons || '');
@@ -136,6 +138,31 @@ function eventTip(e) {
   if (String(e.kind).startsWith('whea')) return 'Hardware errors often come from an unstable overclock or memory setting: test at stock settings.';
   if (e.severity === 'fail' || e.severity === 'warn') return 'The driver reported a problem then (see the test’s log). If it happens again on this driver, it may not be stable.';
   return null;
+}
+
+// Busy programs that are part of Windows, or that "Close it" doesn't fit
+// (found in the 1.0.9 real test: the kernel's "System" at 10-13% of a core,
+// and Windows Sandbox's vmmem). By process name, as the helper reports it.
+const WINDOWS_OWN = {
+  system: 'Windows itself (System)', registry: 'Windows itself (Registry)', memcompression: 'Windows’ memory compression',
+  'secure system': 'Windows itself (Secure System)', smss: 'Windows itself (smss)', csrss: 'Windows itself (csrss)',
+  wininit: 'Windows itself (wininit)', services: 'Windows’ service manager', lsass: 'Windows’ sign-in service (lsass)',
+  svchost: 'a Windows service (svchost)', dwm: 'Windows’ desktop (Desktop Window Manager)', audiodg: 'Windows audio',
+  searchindexer: 'Windows Search indexing', wmiprvse: 'Windows Management Instrumentation',
+};
+const UPDATE_PROCS = new Set(['mousocoreworker', 'tiworker', 'trustedinstaller', 'wuauclt', 'usoclient', 'musnotification']);
+const DEFENDER_PROCS = new Set(['msmpeng', 'mpdefendercoreservice', 'nissrv', 'mpcmdrun']);
+/** A busy program's name for the list, and its tip (or null). */
+function busyProgram(b) {
+  const proc = String(b.proc || '').toLowerCase();
+  if (UPDATE_PROCS.has(proc)) return { name: `Windows Update (${b.label})`, tip: eventTip({ kind: 'update' }) };
+  if (DEFENDER_PROCS.has(proc)) return { name: `Microsoft Defender (${b.label})`, tip: 'Let Microsoft Defender finish before testing, or test when no scan is due.' };
+  if (proc.startsWith('vmmem')) {
+    const what = proc === 'vmmemwindowssandbox' ? 'Windows Sandbox' : proc === 'vmmemwsl' ? 'WSL' : 'a virtual machine';
+    return { name: `${what} (vmmem)`, tip: `Close ${what === 'a virtual machine' ? 'virtual machines and emulators' : what} before testing.` };
+  }
+  if (WINDOWS_OWN[proc]) return { name: WINDOWS_OWN[proc], tip: null };
+  return { name: b.label || b.proc, tip: `Close ${b.label || b.proc} before testing.` };
 }
 
 /**
@@ -157,7 +184,8 @@ function explain(g, clues, { otherGpu = [] } = {}) {
     return { label: 'event', why: e.text, tip: eventTip(e) };
   }
   const busy = closest(near((clues && clues.busy) || [], t0, t1, BUSY_NEAR_S), t0);
-  const busyWhy = busy ? `${busy.label} was using ${busy.pct}% of a CPU core` : null;
+  const prog = busy ? busyProgram(busy) : null;
+  const busyWhy = busy ? `${prog.name} was using ${busy.pct}% of a CPU core` : null;
   const gpuOthers = [...new Set([...((clues && clues.gpu) || []), ...otherGpu])];
   switch (w.label) {
     case 'first-run':
@@ -168,19 +196,19 @@ function explain(g, clues, { otherGpu = [] } = {}) {
       return {
         label: 'game',
         why: [Number.isFinite(w.gpuBusy) ? `the GPU was busy only ${w.gpuBusy.toFixed(1)} ms of the ${w.ms.toFixed(1)} ms frame, waiting on the game or CPU` : 'the GPU sat idle, waiting on the game or CPU', busyWhy].filter(Boolean).join('; '),
-        tip: busy ? `Close ${busy.label} before testing.` : null,
+        tip: prog ? prog.tip : null,
       };
     case 'gpu':
       return {
         label: 'gpu',
         why: [Number.isFinite(w.gpuBusy) ? `the GPU was busy ${w.gpuBusy.toFixed(1)} ms of the ${w.ms.toFixed(1)} ms frame` : 'the GPU was busy for most of the frame', gpuOthers.length ? `${gpuOthers.join(', ')} also used the GPU during this run` : null].filter(Boolean).join('; '),
-        tip: gpuOthers.length ? `Close ${gpuOthers.join(' and ')} before testing.` : null,
+        tip: closable(gpuOthers).length ? `Close ${closable(gpuOthers).join(' and ')} before testing.` : null,
       };
     default:
       return {
         label: 'unknown',
         why: [w.side === null ? 'PresentMon gave no GPU numbers for this run' : 'the GPU was neither clearly busy nor clearly idle', busyWhy].filter(Boolean).join('; '),
-        tip: busy ? `Close ${busy.label} before testing.` : null,
+        tip: prog ? prog.tip : null,
       };
   }
 }
@@ -250,4 +278,4 @@ function stutterList(runs, other = null) {
   return { rows: shown, more: rows.length - shown.length, scenes, hasClues: runs.some((r) => r.clues) };
 }
 
-module.exports = { stutterList, runClues, classifyActivity, activitySpans, groupFrames, explain, WORDS };
+module.exports = { busyProgram, stutterList, runClues, classifyActivity, activitySpans, groupFrames, explain, WORDS };

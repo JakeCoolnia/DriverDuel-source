@@ -152,3 +152,29 @@ test('a spot is one spot even when one run\'s slow frames there start earlier (f
   assert.equal(l.rows[0].atS, 0.4, 'at its slowest frame');
   assert.match(l.rows[0].why, /^at the same spot in 2 of this driver’s runs/);
 });
+
+test('busy programs that are part of Windows get a plain name, and no "Close" tip (found in the real test)', () => {
+  const { busyProgram } = require('../shared/stutters.cjs');
+  assert.deepEqual(busyProgram({ proc: 'system', label: 'system' }), { name: 'Windows itself (System)', tip: null });
+  assert.equal(busyProgram({ proc: 'svchost', label: 'Host Process for Windows Services' }).tip, null);
+  assert.match(busyProgram({ proc: 'mousocoreworker', label: 'MoUSO Core Worker Process' }).name, /^Windows Update \(MoUSO/);
+  assert.match(busyProgram({ proc: 'mousocoreworker', label: 'x' }).tip, /Pause updates/);
+  assert.match(busyProgram({ proc: 'msmpeng', label: 'Antimalware Service Executable' }).tip, /Defender finish/);
+  assert.deepEqual(busyProgram({ proc: 'vmmemwindowssandbox', label: 'vmmemwindowssandbox' }), { name: 'Windows Sandbox (vmmem)', tip: 'Close Windows Sandbox before testing.' });
+  assert.equal(busyProgram({ proc: 'processgovernor', label: 'Process Lasso Core Engine' }).tip, 'Close Process Lasso Core Engine before testing.');
+  // In a stutter's reasons too.
+  const g = { atS: 10, endS: 10, frames: [], worst: { ms: 20, typicalMs: 4, label: 'game', gpuBusy: 3 } };
+  const e = explain(g, { busy: [{ atS: 10.2, pct: 12, proc: 'system', label: 'system' }] });
+  assert.match(e.why, /Windows itself \(System\) was using 12% of a CPU core/);
+  assert.equal(e.tip, null);
+  const d = explain({ ...g, worst: { ...g.worst, label: 'gpu', gpuBusy: 19 } }, { gpu: ['Desktop Window Manager'] });
+  assert.equal(d.tip, null);
+});
+
+test('a test copy never asks Windows about notifications (that alone takes over the Start menu shortcut)', () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../main/main.cjs'), 'utf8');
+  const uses = [...src.matchAll(/Notification\.isSupported\(\)|new Notification\(/g)].map((m) => m.index);
+  const check = src.indexOf('isInstalledCopy(process.execPath');
+  assert.ok(check > 0 && uses.length >= 2);
+  for (const i of uses) assert.ok(i > check, 'every Notification call comes after the installed-copy check');
+});

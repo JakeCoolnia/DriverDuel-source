@@ -2,6 +2,15 @@
 
 Each version's notes, newest first. The app shows them after an update (Leaderboard → What's new), and the top one becomes the GitHub release text (build/notes.cjs writes build/release-notes.md from it).
 
+## 1.0.9
+
+- Stutters: a new list under the FPS chart in a driver's frame-time card. Every stutter of that driver on the benchmark, with the run, when it happened, how long the frame took against a usual frame, its likely cause, and why DriverDuel thinks so. Click a stutter (or press Enter on it) and the chart jumps to that run and marks it; the chart's stutter marks are numbered to match.
+- Fix tips: a stutter gets a tip when there's a simple thing to try, like closing a program that was busy at the time. They are only suggestions: DriverDuel never changes a setting.
+- New likely causes. This driver: the stutter happens at the same spot in this driver's runs while the baseline driver is smooth there, so it comes with the driver. Another window: another window was brought to the front, and the list names the program. Windows event: a Windows Update install, a Microsoft Defender scan, or a driver or hardware report in Windows' Event Log.
+- Stutters from the game or CPU name the busiest background program at that second, if one was busy. To find it, DriverDuel checks how much each program used the CPU once a second during a run, which costs it about 0.2% of one CPU core.
+- Stutters / min and Steady are worked out exactly as in 1.0.8, so older results compare fairly. Results from before 1.0.9 show in the list too, without the new clues.
+- The window opens a little faster: the chart code loads the first time a frame-time card opens.
+
 ## 1.0.8
 
 - How smooth each run was, in two numbers next to the FPS: Stutters / min (hitches each minute; slow frames in a row count once) and Steady (the share of frames close to the frames around them). They show for each benchmark when you open a driver on the leaderboard, and in its frame-time card.

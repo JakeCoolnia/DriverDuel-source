@@ -48,6 +48,39 @@ function driverKind(module) {
 const overlap = (a, b, from, to) => Math.max(0, Math.min(b, to) - Math.max(a, from));
 const r1 = (v) => (v >= 10 ? Math.round(v) : Math.round(v * 10) / 10);
 
+// The records near a time, found by binary search instead of reading every
+// one for each stutter: a long watch has up to 200,000 records and thousands of
+// slow frames. Built once per dump. Records ending at `at` (DPCs, ISRs, disk,
+// hard faults) start at at - ms; context switches and gaps start at at.
+const indexes = new WeakMap();
+function sorted(list, startOf) {
+  const items = list.map((x) => ({ x, s: startOf(x) })).sort((a, b) => a.s - b.s);
+  return { items, maxLen: list.reduce((m, x) => Math.max(m, x.ms || 0), 0) };
+}
+function indexOf(dump) {
+  let ix = indexes.get(dump);
+  if (!ix) {
+    const ending = (x) => x.at - (x.ms || 0);
+    const starting = (x) => x.at;
+    ix = {
+      irq: sorted([...(dump.dpc || []), ...(dump.isr || [])], ending),
+      cs: sorted(dump.cs || [], starting), disk: sorted(dump.disk || [], ending),
+      hf: sorted(dump.hf || [], ending), sc: sorted(dump.sc || [], starting), gap: sorted(dump.gap || [], starting),
+    };
+    indexes.set(dump, ix);
+  }
+  return ix;
+}
+// Records of one index that may overlap [from, to].
+function near({ items, maxLen }, from, to) {
+  let lo = 0;
+  let hi = items.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (items[mid].s < from - maxLen) lo = mid + 1; else hi = mid; }
+  const out = [];
+  for (let i = lo; i < items.length && items[i].s <= to; i++) out.push(items[i].x);
+  return out;
+}
+
 function rate(ms, extraMs) {
   if (ms >= LIKELY_SHARE * extraMs) return 'likely';
   if (ms >= Math.max(POSSIBLE_MIN_MS, POSSIBLE_SHARE * extraMs)) return 'possible';
@@ -64,11 +97,12 @@ function rate(ms, extraMs) {
 function deepCauses(dump, { from, to, extraMs, gamePid = null, vram = null }) {
   const out = [];
   const extra = Math.max(extraMs, 0.5);
+  const ix = indexOf(dump);
   const name = (pid) => (dump.names && dump.names[pid]) || (pid === 4 ? 'System' : `process ${pid}`);
 
   // Driver interrupts (DPCs and ISRs), by driver file.
   const byMod = new Map();
-  for (const x of [...(dump.dpc || []), ...(dump.isr || [])]) {
+  for (const x of near(ix.irq, from, to)) {
     const ms = overlap(x.at - x.ms, x.at, from, to);
     if (ms <= 0) continue;
     const m = byMod.get(x.module) || { ms: 0, longest: 0, n: 0 };
@@ -88,7 +122,7 @@ function deepCauses(dump, { from, to, extraMs, gamePid = null, vram = null }) {
 
   // The game's threads taken off the CPU by another program.
   const byPid = new Map();
-  for (const x of dump.cs || []) {
+  for (const x of near(ix.cs, from, to)) {
     const ms = overlap(x.at, x.at + x.ms, from, to);
     if (ms > 0) byPid.set(x.pid, (byPid.get(x.pid) || 0) + ms);
   }
@@ -106,7 +140,7 @@ function deepCauses(dump, { from, to, extraMs, gamePid = null, vram = null }) {
 
   // Slow disk: the game's own reads, or any access slow enough to stall the drive.
   let diskBest = null;
-  for (const x of dump.disk || []) {
+  for (const x of near(ix.disk, from, to)) {
     const ms = overlap(x.at - x.ms, x.at, from, to);
     if (ms <= 0) continue;
     const mine = gamePid != null && x.pid === gamePid;
@@ -129,7 +163,7 @@ function deepCauses(dump, { from, to, extraMs, gamePid = null, vram = null }) {
   // The game's memory read back from disk (hard page faults).
   let hf = 0;
   let hfN = 0;
-  for (const x of dump.hf || []) {
+  for (const x of near(ix.hf, from, to)) {
     const ms = overlap(x.at - x.ms, x.at, from, to);
     if (ms > 0) { hf += ms; hfN++; }
   }
@@ -144,7 +178,7 @@ function deepCauses(dump, { from, to, extraMs, gamePid = null, vram = null }) {
   }
 
   // Shaders being built (PSO compiling): the game wrote to the driver's shader cache.
-  const sc = (dump.sc || []).filter((x) => x.at >= from - 50 && x.at <= to + 20);
+  const sc = near(ix.sc, from - 50, to + 20).filter((x) => x.at >= from - 50);
   if (sc.length) {
     const wrote = sc.some((x) => x.kind === 'write');
     out.push({
@@ -167,7 +201,7 @@ function deepCauses(dump, { from, to, extraMs, gamePid = null, vram = null }) {
   }
 
   // A whole-PC silence: every CPU stopped at once (a firmware pause, SMI).
-  const gaps = (dump.gap || []).filter((g) => g.ms >= GAP_MIN_MS && overlap(g.at, g.at + g.ms, from, to) > 0);
+  const gaps = near(ix.gap, from, to).filter((g) => g.ms >= GAP_MIN_MS && overlap(g.at, g.at + g.ms, from, to) > 0);
   if (gaps.length) {
     const ms = gaps.reduce((s, g) => s + overlap(g.at, g.at + g.ms, from, to), 0);
     out.push({

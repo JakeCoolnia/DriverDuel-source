@@ -217,9 +217,36 @@ public static unsafe class DdTrace {
     bins[chunk][i >> 6] |= 1UL << (i & 63);
   }
 
-  static void Keep(string r) {
+  // A watch (hold > 0) holds only the last holdMs of records (recent); those
+  // in a window the app asks for (keep: around a stutter, told live) are kept
+  // for good. A benchmark run (hold 0) keeps every record. at: the record's time.
+  static double holdMs;
+  static Queue<KeyValuePair<double, string>> recent = new Queue<KeyValuePair<double, string>>();
+  static readonly List<double[]> keeps = new List<double[]>();
+
+  static bool Kept(double at) {
+    for (int i = keeps.Count - 1; i >= 0 && keeps[i][1] >= at - holdMs; i--) if (at >= keeps[i][0] && at <= keeps[i][1]) return true;
+    return false;
+  }
+
+  static void Keep(double at, string r) {
+    if (holdMs > 0 && !Kept(at)) {
+      recent.Enqueue(new KeyValuePair<double, string>(at, r));
+      while (recent.Count > 0 && recent.Peek().Key < at - holdMs) recent.Dequeue();
+      return;
+    }
     if (records.Count >= MAX_RECORDS) { dropped++; return; }
     records.Add(r);
+  }
+
+  static void KeepWindow(double from, double to) {
+    keeps.Add(new[] { from, to });
+    var left = new Queue<KeyValuePair<double, string>>();
+    foreach (var kv in recent) {
+      if (kv.Key >= from && kv.Key <= to) { if (records.Count < MAX_RECORDS) records.Add(kv.Value); else dropped++; }
+      else left.Enqueue(kv);
+    }
+    recent = left;
   }
 
   static string ModuleOf(ulong addr) {
@@ -273,7 +300,7 @@ public static unsafe class DdTrace {
           if (dur < 0 || dur > freq) return;
           bool isr = op == 67 || op == 50;
           // Every DPC/ISR of 50 µs or longer (most take a few µs).
-          if (dur * 20000 >= freq) Keep((isr ? "isr\t" : "dpc\t") + F(Ms(ts - t0)) + "\t" + F(Ms(dur)) + "\t" + ModuleOf(routine));
+          if (dur * 20000 >= freq) Keep(Ms(ts - t0), (isr ? "isr\t" : "dpc\t") + F(Ms(ts - t0)) + "\t" + F(Ms(dur)) + "\t" + ModuleOf(routine));
         } else if (prov == THREAD && (op == 1 || op == 3) && len >= 8) {
           threadPid[*(uint*)(d + 4)] = *(uint*)d;
         } else if (prov == THREAD && op == 36 && len >= 16 && target != 0) {
@@ -289,7 +316,7 @@ public static unsafe class DdTrace {
             preemptedAt.Remove(next);
             long dur = ts - since;
             uint by; preemptedBy.TryGetValue(next, out by);
-            if (dur * 2000 >= freq) Keep("cs\t" + F(Ms(since - t0)) + "\t" + F(Ms(dur)) + "\t" + by);
+            if (dur * 2000 >= freq) Keep(Ms(since - t0), "cs\t" + F(Ms(since - t0)) + "\t" + F(Ms(dur)) + "\t" + by);
           }
         } else if (prov == IMAGE && (op == 3 || op == 10) && len >= 60) {
           uint pid = *(uint*)(d + 16);
@@ -305,12 +332,12 @@ public static unsafe class DdTrace {
           if (lat < 10) return;
           uint tid = len >= 52 ? *(uint*)(d + 48) : htid;
           uint pid = PidOf(tid);
-          Keep("disk\t" + F(Ms(ts - t0)) + "\t" + F(lat) + "\t" + (pid == uint.MaxValue ? "" : pid.ToString()) + "\t" + *(uint*)(d + 8) + "\t" + (op == 11 ? "w" : "r") + "\t" + *(uint*)d);
+          Keep(Ms(ts - t0), "disk\t" + F(Ms(ts - t0)) + "\t" + F(lat) + "\t" + (pid == uint.MaxValue ? "" : pid.ToString()) + "\t" + *(uint*)(d + 8) + "\t" + (op == 11 ? "w" : "r") + "\t" + *(uint*)d);
         } else if (prov == PAGEFAULT && op == 32 && len >= 40 && target != 0) {
           uint tid = *(uint*)(d + 32);
           if (PidOf(tid) != target) return;
           long dur = ts - *(long*)d;
-          if (dur > 0 && dur < freq) Keep("hf\t" + F(Ms(ts - t0)) + "\t" + F(Ms(dur)));
+          if (dur > 0 && dur < freq) Keep(Ms(ts - t0), "hf\t" + F(Ms(ts - t0)) + "\t" + F(Ms(dur)));
         } else if (prov == FILEIO && target != 0) {
           if (op == 64 && len > 36) {
             // Create: IrpPtr, FileObject, TTID, CreateOptions, FileAttributes, ShareAccess, OpenPath (version 3; 2 has a wider TTID).
@@ -319,13 +346,13 @@ public static unsafe class DdTrace {
             if (!IsShaderCache(path)) return;
             ulong fo = *(ulong*)(d + (ver >= 3 ? 8 : 16));
             cacheFiles.Add(fo);
-            if (PidOf(htid) == target) Keep("sc\t" + F(Ms(ts - t0)) + "\topen\t" + path.Substring(Math.Max(0, path.Length - 80)));
+            if (PidOf(htid) == target) Keep(Ms(ts - t0), "sc\t" + F(Ms(ts - t0)) + "\topen\t" + path.Substring(Math.Max(0, path.Length - 80)));
           } else if ((op == 0 || op == 32 || op == 36) && len > 8) {
             if (IsShaderCache(Str(d, len, 8))) cacheFiles.Add(*(ulong*)d);
           } else if (op == 68 && len >= 40) {
             ulong fo = *(ulong*)(d + (ver >= 3 ? 16 : 24));
             uint tid = ver >= 3 ? *(uint*)(d + 32) : htid;
-            if (cacheFiles.Contains(fo) && PidOf(tid) == target) Keep("sc\t" + F(Ms(ts - t0)) + "\twrite\t" + *(uint*)(d + 36));
+            if (cacheFiles.Contains(fo) && PidOf(tid) == target) Keep(Ms(ts - t0), "sc\t" + F(Ms(ts - t0)) + "\twrite\t" + *(uint*)(d + 36));
           }
         }
       }
@@ -371,6 +398,8 @@ public static unsafe class DdTrace {
       foreach (var v in counts.Values) all += v;
       outp.Add("stat\tevents\t" + all);
       outp.AddRange(records);
+      foreach (var kv in recent) outp.Add(kv.Value); // the last seconds, not yet told to keep
+      if (holdMs > 0) outp.Add("stat\tkept windows\t" + keeps.Count);
       if (gapsOn) Gaps(outp);
       foreach (var kv in stats) outp.Add("stat\t" + kv.Key + "\t" + kv.Value);
       outp.Add("stat\tdropped\t" + dropped);
@@ -457,6 +486,11 @@ public static unsafe class DdTrace {
         }
         else if (a[0] == "info" && a.Length > 1) Info(a[1]);
         else if (a[0] == "target" && a.Length > 1) { lock (gate) { target = uint.Parse(a[1]); } }
+        else if (a[0] == "hold" && a.Length > 1) { lock (gate) { holdMs = double.Parse(a[1], System.Globalization.CultureInfo.InvariantCulture); } }
+        else if (a[0] == "keep" && a.Length > 2) {
+          var inv = System.Globalization.CultureInfo.InvariantCulture;
+          lock (gate) KeepWindow(double.Parse(a[1], inv), double.Parse(a[2], inv));
+        }
         else if (a[0] == "sync" && a.Length > 1) Say("sync\t" + a[1] + "\t" + F(Ms(Now() - t0)));
         else if (a[0] == "dump" && a.Length > 1) Dump(a[1]);
         else if (a[0] == "probe" && a.Length > 1) Probe(a[1]);

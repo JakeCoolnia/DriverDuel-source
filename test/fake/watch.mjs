@@ -95,6 +95,29 @@ await check('waits for the .exe, watches it, ends when it closes', async () => {
   removeDir(dir);
 });
 
+await check('frame generation: spotted, and judged by when frames reached the screen', async () => {
+  const { dir, db, w, ended } = setup('watch-framegen', 14);
+  game();
+  await w.start({ path: path.join(bin, 'fakegame.exe') });
+  const e = await ended;
+  assert.equal(e.error, null, e.error);
+  const [row] = db.listWatches();
+  assert.equal(row.frameGen, true);
+  assert.ok(row.avgFps > 400 && row.avgFps < 480, `avg ${row.avgFps} (generated frames included)`);
+  const data = db.watchData(row.id);
+  assert.ok(data.frameTimes.filter((v) => v < 1).length === 0, 'screen times, not the 0.2 ms hand-overs');
+  const { Service } = require('../../main/service.cjs');
+  db.close();
+  const svc = new Service({ dataDir: dir, appToolsDir: bin, defaultResolution: { width: 2560, height: 1440, refreshHz: 60 } });
+  const [sum] = svc.watchList();
+  assert.equal(sum.smooth.stutters, 2, JSON.stringify(sum.smooth));
+  assert.equal(sum.smooth.smallPerMin, 0, JSON.stringify(sum.smooth));
+  assert.equal(sum.smooth.pacingPerMin, 0, JSON.stringify(sum.smooth));
+  assert.ok(sum.smooth.lostMsPerMin < 1000, `time lost ${sum.smooth.lostMsPerMin} ms/min`);
+  svc.db.close();
+  removeDir(dir);
+});
+
 await check('follows a running game by pid; Stop ends and saves it', async () => {
   const { dir, db, w, ended } = setup('normal', 60);
   const g = game();

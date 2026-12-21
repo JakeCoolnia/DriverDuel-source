@@ -99,6 +99,8 @@ async function presentMon() {
   let paused = false;
   let swing = false;
   const bigStutters = [5, 9]; // big-stutter
+  const fgStutters = [5, 9]; // watch-framegen
+  let generated = false; // watch-framegen
   let lastHitch = -Infinity; // small-hitches
   for (;;) {
     await sleep(50);
@@ -145,8 +147,19 @@ async function presentMon() {
         if (scenario === 'small-hitches' && at > 3 && at - lastHitch >= 1) { lastHitch = at; ft = 8; }
         // uneven-pacing: frames flip 2.5 / 6 ms from 4 to 6 s, with no stutter.
         if (scenario === 'uneven-pacing' && at > 4 && at < 6) { swing = !swing; ft = swing ? 2.5 : 6; }
+        // watch-framegen: frame generation, as Tarkov with DLSS's (2026-12-21): each of the
+        // game's frames handed over 0.2 ms after a generated one, both reaching the screen
+        // 2.2 ms apart; two 60 ms stutters, at 5 and 9 s.
+        let display = null;
+        if (scenario === 'watch-framegen') {
+          generated = !generated;
+          const stutter = !generated && fgStutters.length && at > fgStutters[0];
+          if (stutter) fgStutters.shift();
+          ft = generated ? 0.2 : stutter ? 59.8 : 4.2;
+          display = generated ? 2.2 : stutter ? 57.8 : 2.2;
+        }
         if (scenario === 'stutter-clues' && clueStutters.length && at > clueStutters[0]) { clueStutters.shift(); next = { ft: 150, composed, gpuBusy: 5 }; }
-        else next = { ft, composed };
+        else next = { ft, composed, display };
       }
       if (shownS + next.ft / 1000 > el) break;
       const startS = shownS;
@@ -159,7 +172,8 @@ async function presentMon() {
         // GPU-bound, as the benchmarks are: busy for nearly the whole frame.
         const busy = next.gpuBusy ?? next.ft * 0.97;
         const ft = next.ft.toFixed(4);
-        out += `bench.exe,${pid},0x1F2A0000,DXGI,0,512,${tearing},${mode},${(shownS * 1000).toFixed(4)},NA,${ft},${ft},0.0500,${(busy + 0.2).toFixed(4)},${(busy + 0.4).toFixed(4)},`
+        const disp = (next.display ?? next.ft).toFixed(4); // MsBetweenDisplayChange
+        out += `bench.exe,${pid},0x1F2A0000,DXGI,0,512,${tearing},${mode},${(shownS * 1000).toFixed(4)},NA,${ft},${disp},0.0500,${(busy + 0.2).toFixed(4)},${(busy + 0.4).toFixed(4)},`
           + `${(startS * 1000).toFixed(4)},${ft},${ft},0.0000,0.1000,${busy.toFixed(4)},${busy.toFixed(4)},${(next.ft - busy).toFixed(4)},0.0000,${(startS * 1000).toFixed(4)},NA,NA,NA\n`;
       }
       next = null;

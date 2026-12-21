@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS watches (
   id INTEGER PRIMARY KEY AUTOINCREMENT, started_at INTEGER NOT NULL, ended_at INTEGER, exe TEXT, name TEXT,
   driver_version TEXT, gpu_name TEXT, ended_how TEXT, duration_s REAL, frames INTEGER,
   avg_fps REAL, p1_low REAL, p01_low REAL, steady_pct REAL, smooth_gpu INTEGER, refresh_hz REAL, present_mode TEXT, detect_v INTEGER, temp_max REAL,
-  frame_times BLOB, slow_frames TEXT, pacing TEXT, pauses TEXT, clues TEXT, deep TEXT
+  frame_times BLOB, slow_frames TEXT, pacing TEXT, pauses TEXT, clues TEXT, deep TEXT, frame_gen INTEGER
 );
 CREATE INDEX IF NOT EXISTS session_logs_session ON session_logs(session_id);
 `;
@@ -125,6 +125,8 @@ const WATCH_COLUMNS = {
   endedHow: 'ended_how', durationS: 'duration_s', frames: 'frames', avgFps: 'avg_fps', p1Low: 'p1_low', p01Low: 'p01_low',
   steadyPct: 'steady_pct', smoothGpu: 'smooth_gpu', refreshHz: 'refresh_hz', presentMode: 'present_mode', detectV: 'detect_v', tempMax: 'temp_max',
   frameTimes: 'frame_times', slowFrames: 'slow_frames', pacing: 'pacing', pauses: 'pauses', clues: 'clues', deep: 'deep',
+  // Frame generation was on: frameTimes are the times between frames reaching the screen.
+  frameGen: 'frame_gen',
 };
 const WATCH_BIG = ['frameTimes', 'slowFrames', 'pacing', 'clues', 'deep'];
 const WATCH_JSON = ['pacing', 'pauses', 'clues', 'deep'];
@@ -149,6 +151,7 @@ const MIGRATIONS = [
   ['runs', 'steady_pct', 'REAL'], ['runs', 'slow_frames', 'TEXT'], ['runs', 'smooth_gpu', 'INTEGER'],
   ['runs', 'clues', 'TEXT'],
   ['runs', 'pacing', 'TEXT'], ['runs', 'detect_v', 'INTEGER'], ['runs', 'refresh_hz', 'REAL'], ['runs', 'deep', 'TEXT'],
+  ['watches', 'frame_gen', 'INTEGER'],
 ];
 
 function toBlob(frameTimes) {
@@ -391,6 +394,7 @@ class ResultsDb {
       const out = { id: row.id };
       for (const [k, c] of cols) out[k] = WATCH_JSON.includes(k) ? parseJson(row[c]) : row[c];
       out.smoothGpu = !!out.smoothGpu;
+      out.frameGen = !!out.frameGen;
       return out;
     });
   }

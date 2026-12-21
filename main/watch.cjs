@@ -37,14 +37,48 @@ const NOT_GAMES = new Set(['explorer', 'textinputhost', 'applicationframehost', 
   'startmenuexperiencehost', 'lockapp', 'systemsettings', 'shellhost', 'widgets', 'nvidia overlay', 'nvidia app', 'presentmon']);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Deep tracing keeps the last 15 s of records, and those around each stutter
+// for good (told live, see keepNear): a long watch can't fill it up.
+const TRACE_HOLD_MS = 15000;
+const KEEP_BEFORE_MS = 1000;
+const KEEP_AFTER_MS = 500;
+
+/**
+ * Frame generation (DLSS or FSR frame generation, NVIDIA Smooth Motion): the
+ * game hands a generated frame over right next to each of its own, so the
+ * time between hand-overs swings short-long (about 0.2 then 4 ms, seen in a
+ * real watch on 2026-12-21) and every other frame looks twice as long. Seen
+ * as a quarter or more of the frames under 1 ms and under a quarter of the
+ * average frame; without it that's rare, even at 1000 FPS.
+ */
+function frameGenOn(frameTimes) {
+  if (!frameTimes.length) return false;
+  const mean = frameTimes.reduce((a, b) => a + b, 0) / frameTimes.length;
+  const short = frameTimes.filter((v) => v < 1 && v < mean / 4).length;
+  return short >= frameTimes.length / 4;
+}
+
+/**
+ * With frame generation, smoothness is judged by when frames reached the
+ * screen (what you see; decided with the user on 2026-12-21). GPU busy/idle
+ * time is left out: a generated frame's says nothing about the game.
+ * null if PresentMon gave no screen times.
+ */
+function screenFrames(w) {
+  const frameTimes = w.display.filter((v) => v > 0);
+  if (frameTimes.length < MIN_FRAMES) return null;
+  return { frameTimes, gpuBusy: frameTimes.map(() => NaN), gpuWait: frameTimes.map(() => NaN) };
+}
 
 /**
  * Counts stutters while a game runs, for the live line only (the saved watch
  * is worked out from every frame afterwards, by shared/smoothness.cjs): a
  * frame at least 3× the middle of the last second's frames and at least 3
- * screen refreshes long, at least 0.5 s after the last one.
+ * screen refreshes long, at least 0.5 s after the last one. onSlow(at, ms) is
+ * called for every frame at least 2× the middle and 2 refreshes long (more
+ * than the saved watch will call stutters), to keep the deep trace around it.
  */
-function liveCounter(refreshMs) {
+function liveCounter(refreshMs, onSlow = null) {
   const recent = [];
   let sum = 0;
   let mid = null;
@@ -54,9 +88,10 @@ function liveCounter(refreshMs) {
   let count = 0;
   return {
     get count() { return count; },
-    add(ms) {
+    add(ms, at = null) {
       t += ms;
       if (ms >= PAUSE_MS) { recent.length = 0; sum = 0; mid = null; return; }
+      if (onSlow && mid !== null && ms >= 2 * mid && ms >= 2 * refreshMs) onSlow(at, ms);
       if (mid !== null && ms >= 3 * mid && ms >= 3 * refreshMs && t - ms - lastAt > 500) { count++; lastAt = t; }
       recent.push(ms);
       sum += ms;
@@ -194,7 +229,7 @@ class Watcher extends EventEmitter {
     c.sampler = startSampler();
     // Deep tracing: Windows' kernel events while the game runs (needs admin).
     if (this.startTracer && this.deepOn()) {
-      c.tracer = this.startTracer({ flags: FLAGS.full });
+      c.tracer = this.startTracer({ flags: FLAGS.full, holdMs: TRACE_HOLD_MS });
       c.tracer.target(pid);
       c.deepStart = c.tracer.started;
     }
@@ -204,14 +239,17 @@ class Watcher extends EventEmitter {
     c.gpuBefore = await Promise.race([monitor.gpuSnapshot(true), sleep(15000).then(() => null)]);
     c.frames = new FrameLog();
     c.clock = frameClock();
-    c.live = liveCounter(1000 / (this.refreshHz() || 60));
+    const tracer = c.tracer;
+    c.live = liveCounter(1000 / (this.refreshHz() || 60), tracer ? (at, ms) => tracer.keep(at - ms - KEEP_BEFORE_MS, at + KEEP_AFTER_MS) : null);
     c.start = steady.now();
     c.startedAt = Date.now();
     c.pm = presentmon.stream({
       presentmon: tools.presentmon.path, pid, session: SESSION,
-      onFrame: (ft, sc, how, shownMs, newestMs, gpuBusy, gpuWait) => {
-        c.frames.push(c.clock(shownMs, steady.now(), newestMs), ft, sc, how, gpuBusy, gpuWait);
-        c.live.add(ft);
+      onFrame: (ft, sc, how, shownMs, newestMs, gpuBusy, gpuWait, display) => {
+        const at = c.clock(shownMs, steady.now(), newestMs);
+        c.frames.push(at, ft, sc, how, gpuBusy, gpuWait, display);
+        // What reached the screen, when PresentMon says (frame generation hands frames over in pairs).
+        c.live.add(display > 0 ? display : ft, at);
       },
     });
     c.ticker = setInterval(() => this.emit('state', this.state()), 1000);
@@ -264,7 +302,9 @@ class Watcher extends EventEmitter {
   }
 
   async save(c, end, endedHow) {
-    const w = c.frames.window(c.start - 1000, end + 1000);
+    const all = c.frames.window(c.start - 1000, end + 1000);
+    const frameGen = frameGenOn(all.frameTimes) && screenFrames(all);
+    const w = frameGen || all;
     if (w.frameTimes.length < MIN_FRAMES) {
       throw new Error(`${c.name} drew ${w.frameTimes.length ? 'only a few frames' : 'no frames'} while watched${endedHow === 'closed' ? ' and closed' : ''}. If it opened through a launcher, start the game first, then pick its window from the list.`);
     }
@@ -292,14 +332,14 @@ class Watcher extends EventEmitter {
       events, activity, gpuUsers, words: KIND_LABELS,
     });
     const driver = await c.driver;
-    const present = presentmon.describePresent(presentmon.summarizePresent(w.hows));
+    const present = presentmon.describePresent(presentmon.summarizePresent(all.hows));
     const watch = {
       startedAt: c.startedAt, endedAt: Date.now(), exe: c.exe || null, name: c.name,
       driverVersion: driver ? driver.version : null, gpuName: driver ? driver.gpuName : null, endedHow,
       durationS: a ? a.minutes * 60 : null, frames: counted.length, avgFps: m.avgFps, p1Low: m.p1Low, p01Low: m.p01Low,
       steadyPct: a ? a.steadyPct : null, smoothGpu: a ? a.hasGpu : false, refreshHz: this.refreshHz() || null, presentMode: present,
       detectV: DETECT_VERSION, frameTimes: w.frameTimes, slowFrames: a ? a.slow : [], pacing: a ? a.pacing : [], pauses: a ? a.pauses : [],
-      clues,
+      clues, frameGen: !!frameGen,
     };
     if (telemetry && Number.isFinite(telemetry.tempMax)) watch.tempMax = telemetry.tempMax;
     watch.deep = await this.deepResult(c, a, w);
@@ -342,4 +382,4 @@ class Watcher extends EventEmitter {
   }
 }
 
-module.exports = { Watcher, liveCounter, SESSION, PAUSE_MS, MAX_S, NOT_GAMES };
+module.exports = { Watcher, liveCounter, frameGenOn, screenFrames, SESSION, PAUSE_MS, MAX_S, NOT_GAMES };

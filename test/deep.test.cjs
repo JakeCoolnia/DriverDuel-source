@@ -97,3 +97,41 @@ test('a run’s verdicts by slow frame, and the Stutters list: a likely cause re
   // Without admin: saved as not run, and the list says nothing about deep causes.
   assert.equal(stutterList([{ ...runs[0], deep: { ok: false, error: 'x' } }]).deep, false);
 });
+
+test('a long watch: records found by time, edges included, and quick with a full trace', () => {
+  // Records crossing the stutter's edges: a DPC ending after it, another program
+  // on the CPU from long before it, among many that are nowhere near.
+  const d = empty();
+  for (let i = 0; i < 50000; i++) d.dpc.push({ at: 5000 + i * 20, ms: 0.05, module: 'ndis.sys' });
+  d.dpc.push({ at: 1050, ms: 30, module: 'netwtw14.sys' }); // 1020–1050: 20 ms inside
+  d.cs.push({ at: 1, ms: 1030, pid: 77 }); // 1–1031: 31 ms inside
+  d.cs.push({ at: 2000, ms: 5, pid: 78 });
+  const got = deepCauses(d, W).map((c) => `${c.confidence} ${c.cause}`);
+  assert.deepEqual(got, ['likely CPU taken: process 77', 'likely Driver interrupts: netwtw14.sys (the Wi-Fi driver)']);
+
+  // A 30-minute watch: 200,000 records (the tracer's most) and 5,000 slow frames.
+  // Reading every record for every frame took minutes on the main process, so
+  // DriverDuel stopped responding while saving a watch (found 2026-12-21).
+  const big = empty();
+  const len = 30 * 60000;
+  for (let i = 0; i < 100000; i++) big.dpc.push({ at: (i * 7919) % len, ms: 0.1, module: 'nvlddmkm.sys' });
+  for (let i = 0; i < 100000; i++) big.cs.push({ at: (i * 104729) % len, ms: 0.5, pid: 9 });
+  const slow = Array.from({ length: 5000 }, (_, i) => ({ atS: i * 0.36, ms: 20, typicalMs: 7 }));
+  const t = Date.now();
+  const r = deepForRun(big, { slow, zeroAt: 0, gamePid: 1 });
+  assert.equal(r.ok, true);
+  assert.ok(Date.now() - t < 3000, `${Date.now() - t} ms`);
+});
+
+test('a stutter’s deep cause comes from its big frames, not a small hitch next to it', () => {
+  const d = empty();
+  d.dpc.push({ at: 5000 + 10060 + 6, ms: 4, module: 'nvlddmkm.sys' }); // fills a small 8 ms hitch just after the stutter
+  const slow = [{ atS: 10, ms: 60, typicalMs: 4, size: 'big' }, { atS: 10.06, ms: 8, typicalMs: 4, size: 'small' }];
+  const deep = deepForRun(d, { slow, zeroAt: 5000, gamePid: 50 });
+  assert.deepEqual(deep.byAt.map((x) => [x.atS, x.causes[0].confidence]), [[10.06, 'likely']]);
+  const f = (atS, ms, size) => ({ atS, ms, typicalMs: 4, label: 'game', size, side: 'cpu', gpuBusy: 1 });
+  const runs = [{ id: 1, runIndex: 1, name: 'this watch', minutes: 1, slow: [f(10, 60, 'big'), f(10.06, 8, 'small')], small: 1, pacing: [], clues: { windows: [], events: [], busy: [], gpu: [] }, deep }];
+  const [row] = stutterList(runs).rows;
+  assert.equal(row.label, 'game');
+  assert.ok(!/deep trace/.test(row.why), row.why);
+});

@@ -53,8 +53,11 @@ function parseDump(lines, offset) {
  * Starts the tracer's PowerShell. Returns { started (Promise: { ok, error,
  * code }), target(pid), dump(), probe(), inject(...), stop() }. flags: a
  * FLAGS value, or 0 to only start the helper (tests: inject events by hand).
+ * holdMs: 0 keeps every record (up to the tracer's limit, enough for a
+ * benchmark run); otherwise only the last holdMs of them, plus those around
+ * the times given to keep(from, to) as they happen (a long watch).
  */
-function startTracer({ flags = FLAGS.full, flushMs = 1000, bufferKb = 256, spawnFn = spawn } = {}) {
+function startTracer({ flags = FLAGS.full, flushMs = 1000, bufferKb = 256, holdMs = 0, spawnFn = spawn } = {}) {
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (k.toLowerCase() === 'psmodulepath') delete env[k];
   const script = `try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { };
@@ -119,7 +122,10 @@ function startTracer({ flags = FLAGS.full, flushMs = 1000, bufferKb = 256, spawn
 
   let freq = null;
   readyP.then((f) => { freq = f; });
-  readyP.then((freq) => { if (freq && flags) send(`start\t${flags.toString(16)}\t${flushMs}\t${bufferKb}`); else if (freq) startedR({ ok: true, idle: true }); });
+  readyP.then((freq) => {
+    if (freq && holdMs) send(`hold\t${holdMs}`);
+    if (freq && flags) send(`start\t${flags.toString(16)}\t${flushMs}\t${bufferKb}`); else if (freq) startedR({ ok: true, idle: true });
+  });
 
   // The trace's clock against the app's: asked twice, the closer answer kept.
   async function offset() {
@@ -135,12 +141,20 @@ function startTracer({ flags = FLAGS.full, flushMs = 1000, bufferKb = 256, spawn
     return best ? best.offset : null;
   }
 
+  let offP = null; // the clocks' offset, asked once for keep()
+
   return {
     started,
     get gone() { return gone; },
     get freq() { return freq; }, // trace ticks per second
     pid: child.pid,
     target(pid) { send(`target\t${Number(pid) >>> 0}`); },
+    // Keep the records between two times (the app's clock) for good.
+    async keep(from, to) {
+      if (gone) return;
+      const off = await (offP ??= offset());
+      if (off != null) send(`keep\t${(from - off).toFixed(3)}\t${(to - off).toFixed(3)}`);
+    },
     async dump() {
       if (gone) return null;
       const off = await offset();

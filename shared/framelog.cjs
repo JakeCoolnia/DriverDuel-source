@@ -12,17 +12,20 @@ class FrameLog {
     this.how = [];
     this.gpuBusy = [];
     this.gpuWait = [];
+    this.display = [];
   }
 
   // `how`: how the frame reached the screen (presentmon.cjs presentKey).
   // gpuBusy / gpuWait: ms the GPU worked on / sat idle during the frame (NaN if unknown).
-  push(at, frameMs, swapChain = '', how = '', gpuBusy = NaN, gpuWait = NaN) {
+  // displayMs: time since the last frame reached the screen (NaN if unknown or never shown).
+  push(at, frameMs, swapChain = '', how = '', gpuBusy = NaN, gpuWait = NaN, displayMs = NaN) {
     this.t.push(at);
     this.ft.push(frameMs);
     this.sc.push(swapChain);
     this.how.push(how);
     this.gpuBusy.push(gpuBusy);
     this.gpuWait.push(gpuWait);
+    this.display.push(displayMs);
   }
 
   get count() {
@@ -61,15 +64,17 @@ class FrameLog {
     const out = [];
     const gpuBusy = [];
     const gpuWait = [];
+    const display = [];
     const hows = new Map();
     for (let i = a; i < b; i++) {
       if (this.sc[i] !== main) continue;
       out.push(this.ft[i]);
       gpuBusy.push(this.gpuBusy[i]);
       gpuWait.push(this.gpuWait[i]);
+      display.push(this.display[i]);
       if (this.how[i]) hows.set(this.how[i], (hows.get(this.how[i]) || 0) + 1);
     }
-    return { frameTimes: out, gpuBusy, gpuWait, others: (b - a) - out.length, hows };
+    return { frameTimes: out, gpuBusy, gpuWait, display, others: (b - a) - out.length, hows };
   }
 
   // Frames in the second up to `now` (the live FPS number).

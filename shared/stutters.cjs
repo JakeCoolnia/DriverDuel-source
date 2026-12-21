@@ -214,7 +214,9 @@ function explain(g, clues, { otherGpu = [] } = {}) {
 }
 
 // Deep tracing (1.1.0, shared/deep.cjs): its verdict on a stutter's frames
-// (saved with the run, by each slow frame's time), the best one of the group.
+// (saved with the run, by each slow frame's time), the best one of the
+// group's biggest frames: a cause Likely for a small hitch next to a big
+// stutter says nothing about the stutter (seen in a real watch, 2026-12-21).
 // A Likely cause replaces a cause that only goes by timing (GPU busy or idle,
 // or not clear); otherwise it's added as more evidence.
 const WEAK = new Set(['unknown', 'game', 'gpu']);
@@ -222,7 +224,9 @@ const RANKS = { likely: 2, possible: 1 };
 function deepOf(g, deep) {
   if (!deep || !Array.isArray(deep.byAt)) return null;
   let best = null;
+  const top = SIZE_RANK[biggest(g.frames)];
   for (const f of g.frames) {
+    if (SIZE_RANK[f.size] < top) continue;
     const hit = deep.byAt.find((x) => Math.abs(x.atS - f.atS) <= 0.002);
     const c = hit && hit.causes[0];
     if (c && (!best || RANKS[c.confidence] > RANKS[best.confidence] || (c.confidence === best.confidence && c.ms > best.ms))) best = c;

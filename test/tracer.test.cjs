@@ -89,3 +89,26 @@ test('a dump in the app’s clock', () => {
   assert.deepEqual(d.disk, [{ at: 1030, ms: 55, pid: null, bytes: 4096, write: true, disk: 0 }]);
   assert.equal(d.names['77'], 'steam');
 });
+
+test('a long watch: the tracer holds the last seconds, and keeps the records around each stutter for good', { skip: process.platform !== 'win32' }, async () => {
+  const t = startTracer({ flags: 0, holdMs: 1000 });
+  assert.deepEqual(await t.started, { ok: true, idle: true });
+  const tick = (ms) => Math.round((ms * t.freq) / 1000);
+  t.inject(P.IMAGE, 3, 3, { hex: hex(u64(0xfffff80010000000n), u64(0x200000), u32(0), Buffer.alloc(36), wstr('\\SystemRoot\\System32\\drivers\\nvlddmkm.sys')) });
+  const dpc = (ms) => t.inject(P.PERFINFO, 68, 2, { ticks: tick(ms), hex: hex(u64(tick(ms - 1)), u64(0xfffff80010000100n)) });
+  dpc(1000);
+  const first = await t.dump();
+  const app = (ms) => first.dpc[0].at - 1000 + ms; // a trace time in the app's clock
+  dpc(2000);
+  dpc(3000);
+  await t.keep(app(2990), app(3010)); // a stutter seen just after it happened
+  dpc(4000);
+  await t.keep(app(4990), app(5010)); // and one whose records come after
+  dpc(5000);
+  dpc(6000);
+  dpc(9000); // the last second: held, not yet told
+  const d = await t.dump();
+  await t.stop();
+  assert.deepEqual(d.dpc.map((x) => Math.round(x.at - app(0))), [3000, 5000, 9000], 'older records not kept are gone');
+  assert.equal(d.stats['kept windows'], 2);
+});

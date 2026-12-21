@@ -343,3 +343,46 @@ test('watch: its list and tips are said for a game; no benchmark labels', () => 
   assert.equal(sum.smooth.withTip, 2);
   svc.db.close();
 });
+
+test('watch: frame generation is spotted, and then frames are judged by when they reached the screen', () => {
+  const { frameGenOn, screenFrames } = require('../main/watch.cjs');
+  const { csvParser } = require('../main/presentmon.cjs');
+  // Real Tarkov with DLSS frame generation (2026-12-21): hand-overs 0.2 then 4 ms.
+  const pairs = Array.from({ length: 2000 }, (_, i) => (i % 2 ? 4.0 : 0.2));
+  assert.equal(frameGenOn(pairs), true);
+  assert.equal(frameGenOn(Array.from({ length: 2000 }, (_, i) => (i % 4 === 3 ? 4.0 : 0.2))), true, '4× (multi frame generation)');
+  // Without it: an even game, a busy one swinging 2–9 ms, a 1500 FPS menu.
+  assert.equal(frameGenOn(Array.from({ length: 2000 }, () => 2.8)), false);
+  assert.equal(frameGenOn(Array.from({ length: 2000 }, (_, i) => 2 + (i * 7919 % 70) / 10)), false);
+  assert.equal(frameGenOn(Array.from({ length: 2000 }, (_, i) => 0.6 + (i % 3) * 0.05)), false);
+  // PresentMon's MsBetweenDisplayChange, NA for a frame never shown.
+  const got = [];
+  const p = csvParser((...a) => got.push(a[7]));
+  p.feed('Application,ProcessID,SwapChainAddress,PresentMode,TimeInMs,MsBetweenPresents,MsBetweenDisplayChange,MsGPUBusy,MsGPUWait\n');
+  p.feed('t.exe,1,0x1,Hardware: Independent Flip,10.0,0.2,2.1,1,0\nt.exe,1,0x1,Hardware: Independent Flip,14.0,4.0,NA,1,0\n');
+  assert.equal(got[0], 2.1);
+  assert.ok(Number.isNaN(got[1]));
+  // The screen's times, frames never shown left out, GPU busy/idle left out.
+  const w = { frameTimes: pairs, gpuBusy: pairs.map(() => 1), gpuWait: pairs.map(() => 0), display: pairs.map((_, i) => (i === 5 ? NaN : 2.1)) };
+  const s = screenFrames(w);
+  assert.equal(s.frameTimes.length, 1999);
+  assert.ok(s.frameTimes.every((v) => v === 2.1));
+  assert.ok(s.gpuBusy.every(Number.isNaN));
+  assert.equal(screenFrames({ ...w, display: pairs.map(() => NaN) }), null, 'no screen times: none');
+});
+
+test('watch: the deep trace is told live to keep what’s around each slow frame', () => {
+  const { liveCounter } = require('../main/watch.cjs');
+  const seen = [];
+  const c = liveCounter(1000 / 240, (at, ms) => seen.push([at, ms]));
+  let at = 0;
+  const add = (ms) => { at += ms; c.add(ms, at); };
+  for (let i = 0; i < 500; i++) add(4.2);
+  add(9); // 2.1× and 2.2 refreshes: kept (a small hitch to the saved watch, but cheap to keep)
+  for (let i = 0; i < 100; i++) add(4.2);
+  add(7); // under 2×: not
+  for (let i = 0; i < 100; i++) add(4.2);
+  add(60); // a stutter
+  assert.deepEqual(seen.map(([, ms]) => ms), [9, 60]);
+  assert.equal(seen[1][0], at, 'with the time it reached the screen');
+});

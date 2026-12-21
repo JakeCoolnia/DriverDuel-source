@@ -14,11 +14,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * Stream frames live. Used for every run: it gives the live FPS view, lets a
  * run start and stop on the benchmark's own markers, and catches hangs as
  * they happen. Calls onFrame(frameTimeMs, swapChain, how, shownAtMs, newestMs,
- * gpuBusyMs, gpuWaitMs) per
+ * gpuBusyMs, gpuWaitMs, displayMs) per
  * frame, where `how` is presentKey() of the frame (how it reached the screen)
  * and shownAtMs when it was shown, in ms since the recording started
  * (PresentMon's TimeInMs, or 1.x TimeInSeconds; null without either), and
- * gpuBusyMs / gpuWaitMs NaN when PresentMon doesn't give them. PresentMon hands
+ * gpuBusyMs / gpuWaitMs NaN when PresentMon doesn't give them (displayMs, the
+ * time since the last frame reached the screen, too). PresentMon hands
  * frames over in batches: newestMs is the newest shownAtMs of the batch the
  * frame came in (see frameClock). Needs admin rights (ETW tracing).
  *
@@ -94,6 +95,7 @@ function csvParser(onFrame) {
   let timeScale = 1000; // 1.x: TimeInSeconds; 2.x: TimeInMs
   let busyCol = -1;
   let waitCol = -1;
+  let displayCol = -1;
   let howCols = null;
   let lastHow = '';
   return {
@@ -115,6 +117,8 @@ function csvParser(onFrame) {
           else timeCol = columnOf(cells, ['timeinseconds']);
           busyCol = columnOf(cells, [GPU_BUSY]);
           waitCol = columnOf(cells, [GPU_WAIT]);
+          // 2.x: time since the last frame reached the screen (generated frames too; NA if never shown).
+          displayCol = columnOf(cells, ['msbetweendisplaychange']);
           howCols = HOW_COLUMNS.map((names) => columnOf(cells, names));
           continue;
         }
@@ -127,11 +131,12 @@ function csvParser(onFrame) {
         // NA (a frame never shown, or GPU tracking off) becomes NaN.
         const busy = busyCol >= 0 ? Number(cells[busyCol]) : NaN;
         const wait = waitCol >= 0 ? Number(cells[waitCol]) : NaN;
-        batch.push([v, scCol >= 0 ? cells[scCol] : '', how === '|||' ? '' : how, Number.isFinite(shown) ? shown * timeScale : null, busy, wait]);
+        const display = displayCol >= 0 ? Number(cells[displayCol]) : NaN;
+        batch.push([v, scCol >= 0 ? cells[scCol] : '', how === '|||' ? '' : how, Number.isFinite(shown) ? shown * timeScale : null, busy, wait, display]);
       }
       let newest = null;
       for (const f of batch) if (f[3] !== null && !(f[3] <= newest)) newest = f[3];
-      for (const f of batch) onFrame(f[0], f[1], f[2], f[3], newest, f[4], f[5]);
+      for (const f of batch) onFrame(f[0], f[1], f[2], f[3], newest, f[4], f[5], f[6]);
     },
   };
 }

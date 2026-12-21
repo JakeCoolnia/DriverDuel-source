@@ -13,12 +13,14 @@ class FrameLog {
     this.gpuBusy = [];
     this.gpuWait = [];
     this.display = [];
+    this.shown = [];
   }
 
   // `how`: how the frame reached the screen (presentmon.cjs presentKey).
   // gpuBusy / gpuWait: ms the GPU worked on / sat idle during the frame (NaN if unknown).
   // displayMs: time since the last frame reached the screen (NaN if unknown or never shown).
-  push(at, frameMs, swapChain = '', how = '', gpuBusy = NaN, gpuWait = NaN, displayMs = NaN) {
+  // shownMs: PresentMon's own time for the frame (frameClock's captureMs; NaN if unknown).
+  push(at, frameMs, swapChain = '', how = '', gpuBusy = NaN, gpuWait = NaN, displayMs = NaN, shownMs = NaN) {
     this.t.push(at);
     this.ft.push(frameMs);
     this.sc.push(swapChain);
@@ -26,6 +28,7 @@ class FrameLog {
     this.gpuBusy.push(gpuBusy);
     this.gpuWait.push(gpuWait);
     this.display.push(displayMs);
+    this.shown.push(shownMs);
   }
 
   get count() {
@@ -65,6 +68,7 @@ class FrameLog {
     const gpuBusy = [];
     const gpuWait = [];
     const display = [];
+    const shown = [];
     const hows = new Map();
     for (let i = a; i < b; i++) {
       if (this.sc[i] !== main) continue;
@@ -72,9 +76,10 @@ class FrameLog {
       gpuBusy.push(this.gpuBusy[i]);
       gpuWait.push(this.gpuWait[i]);
       display.push(this.display[i]);
+      shown.push(this.shown[i]);
       if (this.how[i]) hows.set(this.how[i], (hows.get(this.how[i]) || 0) + 1);
     }
-    return { frameTimes: out, gpuBusy, gpuWait, display, others: (b - a) - out.length, hows };
+    return { frameTimes: out, gpuBusy, gpuWait, display, shown, others: (b - a) - out.length, hows };
   }
 
   // Frames in the second up to `now` (the live FPS number).
@@ -131,7 +136,7 @@ class FrameLog {
 function frameClock() {
   let offset = null;
   let last = -Infinity;
-  return (captureMs, arrivedAt, newestMs = captureMs) => {
+  const clock = (captureMs, arrivedAt, newestMs = captureMs) => {
     let t = arrivedAt;
     if (Number.isFinite(captureMs)) {
       const delay = arrivedAt - Math.max(captureMs, Number.isFinite(newestMs) ? newestMs : captureMs);
@@ -142,6 +147,11 @@ function frameClock() {
     last = t;
     return t;
   };
+  // The gap as now known (null before any frame). Frames timed earlier used a
+  // bigger one, as much as a second or more until a batch came quickly:
+  // captureMs + offset() is a frame's time by the best guess.
+  clock.offset = () => offset;
+  return clock;
 }
 
 module.exports = { FrameLog, frameClock };

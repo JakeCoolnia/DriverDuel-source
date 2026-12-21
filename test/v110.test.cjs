@@ -363,7 +363,7 @@ test('watch: frame generation is spotted, and then frames are judged by when the
   assert.equal(got[0], 2.1);
   assert.ok(Number.isNaN(got[1]));
   // The screen's times, frames never shown left out, GPU busy/idle left out.
-  const w = { frameTimes: pairs, gpuBusy: pairs.map(() => 1), gpuWait: pairs.map(() => 0), display: pairs.map((_, i) => (i === 5 ? NaN : 2.1)) };
+  const w = { frameTimes: pairs, gpuBusy: pairs.map(() => 1), gpuWait: pairs.map(() => 0), display: pairs.map((_, i) => (i === 5 ? NaN : 2.1)), shown: pairs.map((_, i) => i * 2.1) };
   const s = screenFrames(w);
   assert.equal(s.frameTimes.length, 1999);
   assert.ok(s.frameTimes.every((v) => v === 2.1));
@@ -425,4 +425,26 @@ test('the busy-program check skips DriverDuel’s own processes (the deep tracer
     mine.kill();
     other.kill();
   }
+});
+
+test('watch: slow frames line up with the deep trace even when PresentMon’s first batch came late', () => {
+  const { FrameLog, frameClock } = require('../shared/framelog.cjs');
+  const { traceZero } = require('../main/watch.cjs');
+  // A frame every 4 ms; PresentMon's time + 10 s is the app's clock. The first
+  // batch (the first second) arrives 1.5 s late, the rest 20 ms after their newest frame.
+  const log = new FrameLog();
+  const clock = frameClock();
+  for (let b = 0; b < 60; b++) {
+    const shown = Array.from({ length: 250 }, (_, k) => 4 + (b * 250 + k) * 4);
+    const newest = shown[shown.length - 1];
+    const arrived = 10000 + newest + (b === 0 ? 1500 : 20);
+    for (const ms of shown) log.push(clock(ms, arrived, newest), 4, 'sc', '', NaN, NaN, 4, ms);
+  }
+  const w = log.window(-Infinity, Infinity);
+  assert.ok(Math.abs(traceZero(w, clock, log.t[0]) - 10000) < 25, `zero at ${traceZero(w, clock, log.t[0])}, not 10000`);
+  // Frame generation: only the frames that reached the screen count, timed the same way.
+  const { screenFrames } = require('../main/watch.cjs');
+  const fg = screenFrames({ ...w, display: w.display.map((v, i) => (i === 0 ? NaN : v)) });
+  assert.equal(fg.shown[0], 8);
+  assert.ok(Math.abs(traceZero(fg, clock, log.t[0]) - 10004) < 25);
 });

@@ -791,7 +791,7 @@ class Runner extends EventEmitter {
       pid: child.pid, session: 'DriverDuelRun',
       // Frames go in at the time they were shown, not when PresentMon handed
       // them over (it does that in batches); lastFrameAt is when one last came.
-      onFrame: (ft, sc, how, shownMs, newestMs, gpuBusy, gpuWait) => { const now = steady.now(); ctx.frames.push(ctx.clock(shownMs, now, newestMs), ft, sc, how, gpuBusy, gpuWait); ctx.lastFrameAt = now; },
+      onFrame: (ft, sc, how, shownMs, newestMs, gpuBusy, gpuWait) => { const now = steady.now(); ctx.frames.push(ctx.clock(shownMs, now, newestMs), ft, sc, how, gpuBusy, gpuWait, NaN, shownMs); ctx.lastFrameAt = now; },
     });
     this.monitor.focus(exeName, (r) => this.logFocus(bench.name, r));
     // Other programs' GPU time: counted from the first frame (after loading)
@@ -938,7 +938,10 @@ class Runner extends EventEmitter {
       const dump = await ctx.tracer.dump();
       if (!dump) return { ok: false, error: 'Deep tracing stopped early.' };
       const first = ctx.frames.indexAt ? ctx.frames.indexAt(ctx.start) : 0;
-      const zeroAt = (ctx.frames.t[first] ?? ctx.start) - frameTimes[0];
+      // Timed with the frame clock's final guess (see watch.cjs traceZero).
+      const off = ctx.clock.offset();
+      const shown = ctx.frames.shown[first];
+      const zeroAt = (off != null && Number.isFinite(shown) ? shown + off : (ctx.frames.t[first] ?? ctx.start)) - frameTimes[0];
       return deepForRun(dump, { slow: slow || [], zeroAt, gamePid: ctx.pid, vramAt: (at) => sampler.vramAt(at), flags: this.deepFlags || 'light' });
     } catch (err) {
       return { ok: false, error: err.message };

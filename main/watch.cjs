@@ -65,9 +65,24 @@ function frameGenOn(frameTimes) {
  * null if PresentMon gave no screen times.
  */
 function screenFrames(w) {
-  const frameTimes = w.display.filter((v) => v > 0);
-  if (frameTimes.length < MIN_FRAMES) return null;
-  return { frameTimes, gpuBusy: frameTimes.map(() => NaN), gpuWait: frameTimes.map(() => NaN) };
+  const on = w.display.map((v, i) => (v > 0 ? i : -1)).filter((i) => i >= 0);
+  if (on.length < MIN_FRAMES) return null;
+  const frameTimes = on.map((i) => w.display[i]);
+  return { frameTimes, shown: on.map((i) => w.shown[i]), gpuBusy: frameTimes.map(() => NaN), gpuWait: frameTimes.map(() => NaN) };
+}
+
+/**
+ * When frame time zero of w (a FrameLog window) was, on the app's clock, for
+ * the deep trace. Frames are timed live with frameClock's guess at the time,
+ * which can be a second or more late at first; zero is timed with its final
+ * guess, so slow frames late in a long watch still line up with the records
+ * kept around them (a real 22-minute watch, 2026-12-22, found deep causes
+ * only in its first minutes).
+ */
+function traceZero(w, clock, firstAt) {
+  const off = clock && clock.offset ? clock.offset() : null;
+  const shown = w.shown ? w.shown[0] : NaN;
+  return (off != null && Number.isFinite(shown) ? shown + off : firstAt) - w.frameTimes[0];
 }
 
 /**
@@ -248,7 +263,7 @@ class Watcher extends EventEmitter {
       presentmon: tools.presentmon.path, pid, session: SESSION,
       onFrame: (ft, sc, how, shownMs, newestMs, gpuBusy, gpuWait, display) => {
         const at = c.clock(shownMs, steady.now(), newestMs);
-        c.frames.push(at, ft, sc, how, gpuBusy, gpuWait, display);
+        c.frames.push(at, ft, sc, how, gpuBusy, gpuWait, display, shownMs);
         // What reached the screen, when PresentMon says (frame generation hands frames over in pairs).
         c.live.add(display > 0 ? display : ft, at);
       },
@@ -356,7 +371,7 @@ class Watcher extends EventEmitter {
       if (!s || !s.ok) return { ok: false, error: (s && s.error) || 'Deep tracing didn’t start.' };
       const dump = await c.tracer.dump();
       if (!dump) return { ok: false, error: 'Deep tracing stopped early.' };
-      const zeroAt = c.frames.t[0] - w.frameTimes[0];
+      const zeroAt = traceZero(w, c.clock, c.frames.t[0]);
       return deepForRun(dump, { slow: a ? a.slow : [], zeroAt, gamePid: c.pid, vramAt: (at) => c.vram(at), flags: 'full' });
     } catch (err) {
       return { ok: false, error: err.message };
@@ -383,4 +398,4 @@ class Watcher extends EventEmitter {
   }
 }
 
-module.exports = { Watcher, liveCounter, frameGenOn, screenFrames, SESSION, PAUSE_MS, MAX_S, NOT_GAMES };
+module.exports = { Watcher, liveCounter, frameGenOn, screenFrames, traceZero, SESSION, PAUSE_MS, MAX_S, NOT_GAMES };

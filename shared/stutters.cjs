@@ -145,13 +145,15 @@ function eventTip(e) {
 // and Windows Sandbox's vmmem). By process name, as the helper reports it.
 const WINDOWS_OWN = {
   system: 'Windows itself (System)', registry: 'Windows itself (Registry)', memcompression: 'Windows’ memory compression',
-  'secure system': 'Windows itself (Secure System)', smss: 'Windows itself (smss)', csrss: 'Windows itself (csrss)',
+  'memory compression': 'Windows’ memory compression', 'secure system': 'Windows itself (Secure System)', smss: 'Windows itself (smss)', csrss: 'Windows itself (csrss)',
   wininit: 'Windows itself (wininit)', services: 'Windows’ service manager', lsass: 'Windows’ sign-in service (lsass)',
   svchost: 'a Windows service (svchost)', dwm: 'Windows’ desktop (Desktop Window Manager)', audiodg: 'Windows audio',
   searchindexer: 'Windows Search indexing', wmiprvse: 'Windows Management Instrumentation',
 };
 const UPDATE_PROCS = new Set(['mousocoreworker', 'tiworker', 'trustedinstaller', 'wuauclt', 'usoclient', 'musnotification']);
 const DEFENDER_PROCS = new Set(['msmpeng', 'mpdefendercoreservice', 'nissrv', 'mpcmdrun']);
+// Games' anti-cheat: the game needs it running, so it gets no tip.
+const ANTI_CHEAT = { beservice: 'BattlEye', bedaisy: 'BattlEye', easyanticheat: 'Easy Anti-Cheat', easyanticheat_eos: 'Easy Anti-Cheat', vgc: 'Riot Vanguard' };
 /** A busy program's name for the list, and its tip (or null). */
 function busyProgram(b) {
   const proc = String(b.proc || '').toLowerCase();
@@ -161,7 +163,10 @@ function busyProgram(b) {
     const what = proc === 'vmmemwindowssandbox' ? 'Windows Sandbox' : proc === 'vmmemwsl' ? 'WSL' : 'a virtual machine';
     return { name: `${what} (vmmem)`, tip: `Close ${what === 'a virtual machine' ? 'virtual machines and emulators' : what} before testing.` };
   }
+  // Windows compresses memory when it's nearly full (seen in a real watch, 2026-12-21).
+  if (proc === 'memcompression' || proc === 'memory compression') return { name: WINDOWS_OWN[proc], tip: 'Windows was squeezing memory because it was nearly full: close programs you don’t need (browsers use a lot), or add RAM.' };
   if (WINDOWS_OWN[proc]) return { name: WINDOWS_OWN[proc], tip: null };
+  if (ANTI_CHEAT[proc]) return { name: `${ANTI_CHEAT[proc]} (the game’s anti-cheat)`, tip: null };
   return { name: b.label || b.proc, tip: `Close ${b.label || b.proc} before testing.` };
 }
 
@@ -169,7 +174,7 @@ function busyProgram(b) {
  * One stutter: its label, why (the clue), and a tip (or null). base is
  * smoothness.cjs's label for its slowest frame.
  */
-function explain(g, clues, { otherGpu = [] } = {}) {
+function explain(g, clues, { otherGpu = [], frameGen = false } = {}) {
   const w = g.worst;
   const t0 = g.atS;
   const t1 = g.endS;
@@ -207,7 +212,7 @@ function explain(g, clues, { otherGpu = [] } = {}) {
     default:
       return {
         label: 'unknown',
-        why: [w.side === null ? 'PresentMon gave no GPU numbers for this run' : 'the GPU was neither clearly busy nor clearly idle', busyWhy].filter(Boolean).join('; '),
+        why: [w.side === null ? (frameGen ? 'GPU numbers aren’t used with frame generation (a generated frame’s say nothing about the game)' : 'PresentMon gave no GPU numbers for this run') : 'the GPU was neither clearly busy nor clearly idle', busyWhy].filter(Boolean).join('; '),
         tip: prog ? prog.tip : null,
       };
   }
@@ -303,7 +308,7 @@ function stutterList(runs, other = null) {
   for (const r of runs) {
     for (const g of groupFrames(r.slow.filter((f) => f.label !== 'scene'))) {
       if (!g.frames.some((f) => f.size === 'big')) continue;
-      const e = withDeep(explain(g, r.clues), g, r.deep);
+      const e = withDeep(explain(g, r.clues, { frameGen: r.frameGen }), g, r.deep);
       rows.push({ runId: r.id, runIndex: r.runIndex, run: r.name, atS: g.atS, endS: g.endS, ms: g.worst.ms, typicalMs: g.worst.typicalMs, frames: g.frames.length, size: 'big', ...e });
     }
     for (const p of r.pacing || []) {

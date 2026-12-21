@@ -63,7 +63,7 @@ await check('waits for the .exe, watches it, ends when it closes', async () => {
   const e = await ended;
   assert.equal(e.error, null, e.error);
   assert.equal(e.endedHow, 'closed');
-  assert.ok(states.some((s) => s.phase === 'watching' && s.fps > 200), 'live FPS shown');
+  assert.ok(states.some((s) => s.phase === 'watching' && s.fps > 200), `live FPS shown: ${JSON.stringify(states.map((s) => [s.phase, s.fps, s.elapsedS]))}`);
   const live = Math.max(...states.map((s) => s.stutters || 0));
   assert.ok(live >= 3, `live stutter count ${live}`);
   const [row] = db.listWatches();

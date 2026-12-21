@@ -350,14 +350,14 @@ const LABEL_TEXT = {
 /**
  * One slow frame in words: [cause, detail]. Used for hover text and the list.
  */
-function describeSlow(s, others = 0) {
+function describeSlow(s, others = 0, frameGen = false) {
   const detail = {
     scene: `at the same spot in ${others > 1 ? 'other runs' : 'another run'} too, so it’s the benchmark’s own (not counted)`,
     'first-run': 'only the first run had slow frames like this (shaders being built the first time)',
     clock: `the GPU clock was ${Math.round(s.clock)} MHz then, against its usual ${Math.round(s.usualClock)} MHz${s.reasons ? ` (${s.reasons})` : ''}`,
     gpu: Number.isFinite(s.gpuBusy) ? `the GPU was busy ${s.gpuBusy.toFixed(1)} ms of the ${s.ms.toFixed(1)} ms frame` : 'the GPU was busy for most of the frame',
     game: Number.isFinite(s.gpuBusy) ? `the GPU was busy only ${s.gpuBusy.toFixed(1)} ms of the ${s.ms.toFixed(1)} ms frame, waiting on the game or CPU` : 'the GPU sat idle waiting on the game or CPU',
-    unknown: s.side === null ? 'PresentMon gave no GPU numbers for this run' : 'the GPU was neither clearly busy nor clearly idle',
+    unknown: s.side === null ? (frameGen ? 'GPU numbers aren’t used with frame generation (a generated frame’s say nothing about the game)' : 'PresentMon gave no GPU numbers for this run') : 'the GPU was neither clearly busy nor clearly idle',
   }[s.label];
   return [LABEL_TEXT[s.label], detail];
 }

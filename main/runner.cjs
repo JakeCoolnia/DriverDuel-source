@@ -785,6 +785,7 @@ class Runner extends EventEmitter {
       ctx.tracer = this.makeTracer({ flags: TRACE_FLAGS[this.deepFlags || 'light'] });
       ctx.tracer.target(child.pid);
       ctx.pid = child.pid;
+      if (this.monitor && this.monitor.skipPid) this.monitor.skipPid(ctx.tracer.pid);
     }
     const rec = this.startStream({
       pid: child.pid, session: 'DriverDuelRun',

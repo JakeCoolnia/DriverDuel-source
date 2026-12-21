@@ -415,7 +415,7 @@ class Service {
 
   watchStutters(w, s, data = null) {
     const d = data || this.db.watchData(w.id);
-    const mine = [{ id: w.id, runIndex: 1, name: 'this watch', minutes: w.durationS / 60, slow: s.slow, small: s.small, pacing: s.pacing, clues: d ? d.clues : null, deep: d ? d.deep : null }];
+    const mine = [{ id: w.id, runIndex: 1, name: 'this watch', minutes: w.durationS / 60, slow: s.slow, small: s.small, pacing: s.pacing, clues: d ? d.clues : null, deep: d ? d.deep : null, frameGen: w.frameGen }];
     const list = stutterList(mine, null);
     for (const r of list.rows) if (r.tip) r.tip = playTip(r.tip);
     return { ...list, runs: 1, version: w.name, other: null, watch: true, deepError: d && d.deep && !d.deep.ok ? d.deep.error : null, lostMsPerMin: s.lostMsPerMin, refreshHz: w.refreshHz || this.refreshOf({}).hz, refreshGuessed: false };
@@ -445,7 +445,7 @@ class Service {
         refreshHz: w.refreshHz || null, refreshGuessed: false,
         slow: s.slow.filter((f) => f.size === 'big').map((f) => {
           const out = { t: f.atS, ms: +f.ms.toFixed(1), typicalMs: +f.typicalMs.toFixed(2), label: f.label };
-          [out.cause, out.detail] = describeSlow(f, 0);
+          [out.cause, out.detail] = describeSlow(f, 0, w.frameGen);
           return deepMark(out, f.atS, data && data.deep);
         }) },
       stutters,

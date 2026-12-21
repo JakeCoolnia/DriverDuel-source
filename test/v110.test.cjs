@@ -386,3 +386,43 @@ test('watch: the deep trace is told live to keep what’s around each slow frame
   assert.deepEqual(seen.map(([, ms]) => ms), [9, 60]);
   assert.equal(seen[1][0], at, 'with the time it reached the screen');
 });
+
+test('watch: busy programs from a real watch named right (memory compression, anti-cheat), and GPU numbers with frame generation', () => {
+  const { busyProgram, stutterList } = require('../shared/stutters.cjs');
+  const { describeSlow } = require('../shared/smoothness.cjs');
+  // Windows calls it "Memory Compression": busy when memory is nearly full.
+  const mc = busyProgram({ proc: 'memory compression', label: 'memory compression' });
+  assert.equal(mc.name, 'Windows’ memory compression');
+  assert.match(mc.tip, /nearly full: close programs/);
+  assert.deepEqual(busyProgram({ proc: 'beservice', label: 'beservice' }), { name: 'BattlEye (the game’s anti-cheat)', tip: null });
+  assert.equal(busyProgram({ proc: 'easyanticheat_eos', label: 'EasyAntiCheat' }).tip, null);
+  // A watch with frame generation has no GPU numbers on purpose.
+  const f = { atS: 10, ms: 40, typicalMs: 2.5, label: 'unknown', size: 'big', side: null };
+  const run = (frameGen) => [{ id: 1, runIndex: 1, name: 'this watch', minutes: 1, slow: [f], small: 0, pacing: [], clues: { windows: [], events: [], busy: [], gpu: [] }, frameGen }];
+  assert.match(stutterList(run(true)).rows[0].why, /^GPU numbers aren’t used with frame generation/);
+  assert.match(stutterList(run(false)).rows[0].why, /^PresentMon gave no GPU numbers/);
+  assert.match(describeSlow(f, 0, true)[1], /frame generation/);
+});
+
+test('the busy-program check skips DriverDuel’s own processes (the deep tracer) by process id', { skip: process.platform !== 'win32' }, async () => {
+  const { spawn } = require('node:child_process');
+  const { startMonitor } = require('../main/foreground.cjs');
+  const spin = () => spawn(process.execPath, ['-e', 'const t = Date.now() + 30000; while (Date.now() < t);'], { stdio: 'ignore' });
+  const mine = spin(); // stands in for the tracer: busy, and not by its name
+  const other = spin();
+  const m = startMonitor();
+  try {
+    m.watchCpu(['nothing-to-skip']);
+    m.skipPid(mine.pid);
+    // The helper compiles first (a few seconds), then checks once a second.
+    for (let i = 0; i < 40 && !m.busy.some((b) => b.pid === other.pid); i++) await new Promise((r) => setTimeout(r, 500));
+    await new Promise((r) => setTimeout(r, 3000));
+    const pids = new Set(m.busy.map((b) => b.pid));
+    assert.ok(pids.has(other.pid), `the other busy program is named: ${JSON.stringify(m.busy.slice(-3))}`);
+    assert.ok(!pids.has(mine.pid), 'the skipped one never is');
+  } finally {
+    m.stop();
+    mine.kill();
+    other.kill();
+  }
+});

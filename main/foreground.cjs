@@ -294,6 +294,8 @@ public static class GdtMonitor {
   static readonly Dictionary<uint, string> cpuNames = new Dictionary<uint, string>();
   static readonly Dictionary<uint, string> cpuLabels = new Dictionary<uint, string>();
   static HashSet<string> cpuSkip;
+  // DriverDuel's own helpers (this one, the deep tracer): never the busy program.
+  static readonly HashSet<uint> skipPids = new HashSet<uint> { (uint)Process.GetCurrentProcess().Id };
   static void CpuTick() {
     long now = Stopwatch.GetTimestamp();
     var times = CpuTimes(cpuNames);
@@ -306,7 +308,7 @@ public static class GdtMonitor {
         if (!cpuLast.TryGetValue(kv.Key, out before)) continue;
         string n;
         cpuNames.TryGetValue(kv.Key, out n);
-        if (n == null || cpuSkip.Contains(n)) continue;
+        if (n == null || cpuSkip.Contains(n) || skipPids.Contains(kv.Key)) continue;
         long used = kv.Value - before;
         if (used > bestUsed) { bestUsed = used; best = kv.Key; }
       }
@@ -359,6 +361,8 @@ public static class GdtMonitor {
         if (a[0] == "find" && a.Length > 2) Find(a[1], a[2]);
         // "cpu<tab>name,name,..." starts the busiest-program check (skipping
         // those programs); "cpu" alone stops it.
+        uint spid;
+        if (a[0] == "skippid" && a.Length > 1 && uint.TryParse(a[1], out spid)) skipPids.Add(spid);
         if (a[0] == "cpu") {
           if (a.Length > 1 && a[1].Length > 0) {
             cpuSkip = new HashSet<string>(a[1].ToLowerInvariant().Split(','));
@@ -501,6 +505,8 @@ function startMonitor() {
       if (!skip) { send('cpu'); return; }
       send(`cpu\t${[...new Set(skip.map(exeBase).filter(Boolean))].join(',')}`);
     },
+    // One of DriverDuel's own processes (the deep tracer): never the busy program.
+    skipPid(pid) { if (pid) send(`skippid\t${pid}`); },
     focus(exeName, cb) {
       const target = exeBase(exeName);
       if (cb) focusWaiters.set(target, cb);

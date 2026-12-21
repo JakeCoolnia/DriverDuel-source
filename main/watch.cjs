@@ -236,6 +236,7 @@ class Watcher extends EventEmitter {
     c.own = [c.path || c.exe, tools.presentmon.path, process.execPath, 'nvidia-smi'].filter(Boolean);
     c.busyFrom = monitor.busy ? monitor.busy.length : 0;
     if (monitor.watchCpu) monitor.watchCpu(c.own);
+    if (c.tracer && monitor.skipPid) monitor.skipPid(c.tracer.pid);
     c.gpuBefore = await Promise.race([monitor.gpuSnapshot(true), sleep(15000).then(() => null)]);
     c.frames = new FrameLog();
     c.clock = frameClock();

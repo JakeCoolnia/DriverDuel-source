@@ -1,5 +1,5 @@
 // End-to-end suites, each on its own temporary copy of the app and demo data
-// (your real results are never touched): features, stress, teststress, leaks, tools, ready, benchsettings, fairness, retest, removeruns, v107, v109.
+// (your real results are never touched): features, stress, teststress, leaks, tools, ready, benchsettings, fairness, retest, removeruns, v107, v109, v110.
 //   npm run test:e2e
 import { features } from './features.mjs';
 import { stress } from './stress.mjs';
@@ -13,12 +13,13 @@ import { teststress } from './teststress.mjs';
 import { removeruns } from './removeruns.mjs';
 import { v107 } from './v107.mjs';
 import { v109 } from './v109.mjs';
+import { v110 } from './v110.mjs';
 import { sweepStale } from '../tmpdir.cjs';
 
 sweepStale();
 
 let failed = 0;
-for (const [name, fn] of [['features', features], ['stress', stress], ['teststress', teststress], ['leaks', leaks], ['tools', tools], ['ready', ready], ['benchsettings', benchsettings], ['fairness', fairness], ['retest', retest], ['removeruns', removeruns], ['v107', v107], ['v109', v109]]) {
+for (const [name, fn] of [['features', features], ['stress', stress], ['teststress', teststress], ['leaks', leaks], ['tools', tools], ['ready', ready], ['benchsettings', benchsettings], ['fairness', fairness], ['retest', retest], ['removeruns', removeruns], ['v107', v107], ['v109', v109], ['v110', v110]]) {
   console.log(`\n=== ${name} ===`);
   try {
     failed += await fn() ? 1 : 0;

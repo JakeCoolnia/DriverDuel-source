@@ -33,7 +33,7 @@ function startSampler() {
   const samples = [];
   let buf = '';
   const child = spawn('nvidia-smi.exe', [
-    '--query-gpu=clocks.gr,temperature.gpu,power.draw,utilization.gpu,clocks_event_reasons.active',
+    '--query-gpu=clocks.gr,temperature.gpu,power.draw,utilization.gpu,clocks_event_reasons.active,memory.used,memory.total',
     '--format=csv,noheader,nounits', '-lms', '500',
   ], { windowsHide: true });
   lowerPriority(child.pid);
@@ -43,15 +43,21 @@ function startSampler() {
     const lines = buf.split(/\r?\n/);
     buf = lines.pop();
     for (const line of lines) {
-      const [clock, temp, power, util, reasons] = line.split(',');
+      const [clock, temp, power, util, reasons, memUsed, memTotal] = line.split(',');
       if (clock === undefined) continue;
-      samples.push({ at: steady.now(), clock: num(clock), temp: num(temp), power: num(power), util: num(util), reasons: parseInt(String(reasons).trim(), 16) || 0 });
+      samples.push({ at: steady.now(), clock: num(clock), temp: num(temp), power: num(power), util: num(util), reasons: parseInt(String(reasons).trim(), 16) || 0, memUsed: num(memUsed), memTotal: num(memTotal) });
     }
   });
 
   return {
     latest() {
       return samples.length ? samples[samples.length - 1] : null;
+    },
+    // Video memory in use (MiB) at a moment, from the nearest sample within 1 s: { used, total } or null.
+    vramAt(at) {
+      let best = null;
+      for (const s of samples) if (Number.isFinite(s.memUsed) && s.memTotal > 0 && Math.abs(s.at - at) <= 1000 && (!best || Math.abs(s.at - at) < Math.abs(best.at - at))) best = s;
+      return best ? { used: best.memUsed, total: best.memTotal } : null;
     },
     // Average GPU load between two moments (null if no samples).
     loadBetween(from, to) {

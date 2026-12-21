@@ -8,10 +8,12 @@ const { computeMetrics, spreadPct } = require('../shared/metrics.cjs');
 const { getBenchmark, runPlan, testItems, stepSeconds } = require('./benchmarks.cjs');
 const { FrameLog, frameClock } = require('../shared/framelog.cjs');
 const { methodOf } = require('../shared/method.cjs');
-const { analyzeRun } = require('../shared/smoothness.cjs');
+const { analyzeRun, DETECT_VERSION } = require('../shared/smoothness.cjs');
 const { detectStart, describeStart } = require('../shared/startdetect.cjs');
 const { Eta } = require('../shared/eta.cjs');
 const { detectDriver } = require('./driver.cjs');
+const { FLAGS: TRACE_FLAGS } = require('./tracer.cjs');
+const { deepForRun } = require('../shared/deep.cjs');
 const presentmon = require('./presentmon.cjs');
 const foreground = require('./foreground.cjs');
 const { startSampler } = require('./telemetry.cjs');
@@ -323,6 +325,7 @@ class Runner extends EventEmitter {
    */
   async start(picks, settings = {}) {
     if (this.active) throw new Error('A test is already running.');
+    if (this.watching && this.watching()) throw new Error('A game is being watched (Stutter Detection). Stop the watch first.');
     const s = { ...DEFAULTS, ...settings };
     const items = testItems(picks, s);
     const benches = items.map((it) => getBenchmark(it.id));
@@ -599,6 +602,9 @@ class Runner extends EventEmitter {
     let out;
     try {
       out = await this.driveProgram(bench, ctx, s, durationS);
+    } catch (err) {
+      if (ctx.tracer) await ctx.tracer.stop();
+      throw err;
     } finally {
       clearInterval(ticker);
       if (this.monitor && this.monitor.watchCpu) this.monitor.watchCpu(null);
@@ -629,6 +635,8 @@ class Runner extends EventEmitter {
         Object.assign(run, computeMetrics(frameTimes));
         run.frameTimes = frameTimes;
         Object.assign(run, this.smoothness(frameTimes, gpuBusy, gpuWait, sampler.clockSeries(ctx.start, ctx.end)));
+        if (s.refreshHz > 0) run.refreshHz = s.refreshHz; // sizes stutters in screen refreshes (1.1.0)
+        if (ctx.tracer) run.deep = await this.deepOfRun(ctx, run.slowFrames, frameTimes, sampler);
         if (others > frameTimes.length * 0.05) this.log(`${others} frames from another window (an overlay?) were left out.`);
       } catch (err) {
         error = err.message;
@@ -700,6 +708,7 @@ class Runner extends EventEmitter {
     const failEvent = events.find((e) => e.severity === 'fail');
     if (failEvent && !error) error = `${KIND_LABELS[failEvent.kind]} during this run. It doesn't count, and the driver is marked as failing stability.`;
 
+    if (ctx.tracer) { await ctx.tracer.stop(); ctx.tracer = null; } // no trace left running, whatever happened
     run.valid = !error;
     run.error = error;
     if (run.valid && !run.capped) {
@@ -771,6 +780,12 @@ class Runner extends EventEmitter {
       child.on('error', (err) => { clearTimeout(timer); exitedAt = steady.now(); resolve({ code: -1, error: err }); });
       child.on('exit', (code) => { clearTimeout(timer); exitedAt = steady.now(); resolve({ code }); });
     });
+    // Deep tracing (1.1.0): the lighter set, and only when it's turned on for tests.
+    if (this.deepTests && this.deepTests() && this.makeTracer) {
+      ctx.tracer = this.makeTracer({ flags: TRACE_FLAGS[this.deepFlags || 'light'] });
+      ctx.tracer.target(child.pid);
+      ctx.pid = child.pid;
+    }
     const rec = this.startStream({
       pid: child.pid, session: 'DriverDuelRun',
       // Frames go in at the time they were shown, not when PresentMon handed
@@ -914,10 +929,25 @@ class Runner extends EventEmitter {
   // The benchmark's window was brought to the front when it opened (or couldn't be).
   // Smoothness of one run (shared/smoothness.cjs): saved with the run, and its
   // slow frames get their labels later, across the test's runs. Never stops a run.
+  // Deep tracing's verdict on a run's slow frames (shared/deep.cjs), or why there's none.
+  async deepOfRun(ctx, slow, frameTimes, sampler) {
+    try {
+      const s = await ctx.tracer.started;
+      if (!s || !s.ok) return { ok: false, error: (s && s.error) || 'Deep tracing didn’t start.' };
+      const dump = await ctx.tracer.dump();
+      if (!dump) return { ok: false, error: 'Deep tracing stopped early.' };
+      const first = ctx.frames.indexAt ? ctx.frames.indexAt(ctx.start) : 0;
+      const zeroAt = (ctx.frames.t[first] ?? ctx.start) - frameTimes[0];
+      return deepForRun(dump, { slow: slow || [], zeroAt, gamePid: ctx.pid, vramAt: (at) => sampler.vramAt(at), flags: this.deepFlags || 'light' });
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  }
+
   smoothness(frameTimes, gpuBusy, gpuWait, clockSamples) {
     try {
       const a = analyzeRun(frameTimes, { gpuBusy, gpuWait, clockSamples });
-      return a ? { steadyPct: a.steadyPct, slowFrames: a.slow, smoothGpu: a.hasGpu } : {};
+      return a ? { steadyPct: a.steadyPct, slowFrames: a.slow, smoothGpu: a.hasGpu, pacing: a.pacing, detectV: DETECT_VERSION } : {};
     } catch (err) {
       this.log(`Couldn’t check how smooth this run was: ${err.message}`);
       return {};

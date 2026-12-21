@@ -7,6 +7,7 @@ const { FrameLog } = require('../shared/framelog.cjs');
 const { analyzeRun, labelRuns, typicalFrames, gpuSide } = require('../shared/smoothness.cjs');
 
 // A steady run: frames of `ms` with a little jitter (repeatable).
+const HZ240 = 1000 / 240; // the user's screen: stutters are sized in its refreshes (1.1.0)
 function steadyRun(seconds, ms = 4, seed = 1) {
   let r = seed;
   const rand = () => { r = (r * 1664525 + 1013904223) >>> 0; return r / 4294967296; };
@@ -100,16 +101,20 @@ test('typical frame is the median of the surrounding second, so scene changes ar
   assert.equal(a.slow.length, 0);
 });
 
-test('steady frames are within 20% of the typical frame; slow ones are over 2.5×', () => {
+test('steady frames are within 20% of the typical frame; slow ones follow 1.1.0’s rule', () => {
   const ft = steadyRun(10);
   for (let i = 0; i < ft.length; i += 10) ft[i] = 4 * 1.5; // 10% of frames 50% long
   slowAt(ft, 5, 20); // one 20 ms stutter
   const a = analyzeRun(ft);
   assert.ok(a.steadyPct > 88 && a.steadyPct < 91, `steady ${a.steadyPct}`);
-  assert.equal(a.slow.length, 1);
-  assert.ok(Math.abs(a.slow[0].atS - 5) < 0.01, `at ${a.slow[0].atS}`);
-  assert.equal(a.slow[0].ms, 20);
-  assert.ok(Math.abs(a.slow[0].typicalMs - 4) < 0.3);
+  // 1.1.0: at 250 FPS a frame 1.4× its neighbours and 1.5 ms longer is slow
+  // (a small hitch), so the 50%-long frames are slow too; the stutter is the 20 ms one.
+  assert.ok(a.slow.length > 200, `${a.slow.length} slow`);
+  const big = a.slow.filter((f) => f.ms >= 3 * f.typicalMs);
+  assert.equal(big.length, 1);
+  assert.ok(Math.abs(big[0].atS - 5) < 0.01, `at ${big[0].atS}`);
+  assert.equal(big[0].ms, 20);
+  assert.ok(Math.abs(big[0].typicalMs - 4) < 0.3);
   assert.ok(Math.abs(a.minutes - 10 / 60) < 0.01);
 });
 
@@ -146,7 +151,7 @@ test('labels: same spot in another run = benchmark scene, then clock, GPU, game,
     if (index === 2) { const k = slowAt(ft, 3, 25); busy[k] = 24; wait[k] = 1; } // GPU
     if (index === 3) { const k = slowAt(ft, 15, 25); busy[k] = 2; wait[k] = 23; } // game
     if (index === 1) slowAt(ft, 6, 25); // at the clock drop
-    return { index, analysis: analyzeRun(ft, { gpuBusy: busy, gpuWait: wait, clockSamples: [{ atS: 6, clock: 2500 }, { atS: 1, clock: 3200 }, { atS: 2, clock: 3200 }] }) };
+    return { index, refreshMs: HZ240, analysis: analyzeRun(ft, { gpuBusy: busy, gpuWait: wait, clockSamples: [{ atS: 6, clock: 2500 }, { atS: 1, clock: 3200 }, { atS: 2, clock: 3200 }] }) };
   });
   const out = labelRuns(runs);
   assert.deepEqual(out.map((r) => r.slow.map((s) => s.label)), [['clock', 'scene'], ['gpu', 'scene'], ['scene', 'game']]);
@@ -177,7 +182,7 @@ test('labels: only the first run stuttering = shaders being built (first run onl
 test('one run alone: no benchmark-scene or first-run labels', () => {
   const ft = steadyRun(10);
   slowAt(ft, 5, 30);
-  const [r] = labelRuns([{ index: 1, analysis: analyzeRun(ft) }]);
+  const [r] = labelRuns([{ index: 1, refreshMs: HZ240, analysis: analyzeRun(ft) }]);
   assert.equal(r.slow[0].label, 'unknown');
   assert.equal(r.stutters, 1);
 });
@@ -271,7 +276,7 @@ test('service: old runs get smoothness from their saved frame times in the backg
   db.close();
   let svc;
   try {
-    svc = new Service({ dataDir: dir, appToolsDir: dir });
+    svc = new Service({ dataDir: dir, appToolsDir: dir, defaultResolution: { width: 2560, height: 1440, refreshHz: 240 } });
     // The leaderboard doesn't wait: "—" first, then the window is told to show it.
     const ready = new Promise((resolve) => { svc.onSmoothReady = resolve; });
     const first = svc.leaderboard().rows.find((r) => r.version === '600.01').benches[0];
@@ -314,7 +319,7 @@ test('slow frames in a row are one stutter (decided 2026-12-18)', () => {
   const ft = steadyRun(60, 4, 7);
   for (let i = 0; i < 10; i++) slowAt(ft, 30 + i * 0.05, 30);
   slowAt(ft, 45, 30);
-  const [r] = labelRuns([{ index: 1, analysis: analyzeRun(ft) }]);
+  const [r] = labelRuns([{ index: 1, refreshMs: HZ240, analysis: analyzeRun(ft) }]);
   assert.equal(r.slow.length, 11);
   assert.equal(r.counts.unknown, 11);
   assert.equal(r.stutters, 2);

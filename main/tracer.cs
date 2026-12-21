@@ -1,0 +1,470 @@
+// DriverDuel's deep tracer (1.1.0, PLAN-1.1.0.md): a real-time Windows
+// kernel event trace (ETW), the same events Windows Performance Recorder and
+// LatencyMon read, kept small: only what can explain a stutter is saved, and
+// only while it runs. Nothing is added to the game and its memory is never
+// read. Runs inside the app's PowerShell (main/tracer.cjs), which needs admin.
+//
+// Commands on stdin, one per line, fields split by tabs:
+//   start <flags> [flush ms] [buffer KB]   starts the trace session (a stale one of the same name is stopped first)
+//   info <tag>              -> the session as Windows set it up (mode, flags, buffers, losses)
+//   target <pid>            the game: its threads, hard faults and shader cache files are followed
+//   sync <tag>              -> "sync <tag> <now ms>" (the trace's clock, to line up with the app's)
+//   dump <tag>              -> what was saved, one record per line, then "dumpend <tag>"
+//   probe <tag>             -> event counts and sample payloads by kind, then "probeend <tag>"
+//   inject <provider> <opcode> <version> <cpu> <tid> <pid> <ticks> <hex>   test hook: one made-up event
+//   stop                    stops the session (also when the app goes away)
+// Output: "ready <ticks per second>", "started", "error <code> <message>", and the replies.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+public static unsafe class DdTrace {
+  public const string SESSION = "DriverDuelTrace";
+  const uint WNODE_FLAG_TRACED_GUID = 0x00020000;
+  const uint EVENT_TRACE_REAL_TIME_MODE = 0x00000100;
+  const uint EVENT_TRACE_SYSTEM_LOGGER_MODE = 0x02000000;
+  const uint PROCESS_TRACE_MODE_REAL_TIME = 0x00000100;
+  const uint PROCESS_TRACE_MODE_RAW_TIMESTAMP = 0x00001000;
+  const uint PROCESS_TRACE_MODE_EVENT_RECORD = 0x10000000;
+  const int PROPS = 120;
+  const int PROPS_ALL = PROPS + 2048;
+
+  // The kernel's classic event groups, by the first 4 bytes of their GUID.
+  const uint PERFINFO = 0xce1dbfb4; // DPC, ISR
+  const uint THREAD = 0x3d6fa8d1;   // thread start, context switch
+  const uint PAGEFAULT = 0x3d6fa8d3;
+  const uint DISKIO = 0x3d6fa8d4;
+  const uint IMAGE = 0x2cb15d1d;
+  const uint FILEIO = 0x90cbdc39;
+
+  [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern int StartTraceW(out long handle, string name, IntPtr props);
+  [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern int ControlTraceW(long handle, string name, IntPtr props, uint code);
+  [DllImport("advapi32.dll")] static extern long OpenTraceW(IntPtr logfile);
+  [DllImport("advapi32.dll")] static extern int ProcessTrace(long[] handles, uint count, IntPtr start, IntPtr end);
+  [DllImport("advapi32.dll")] static extern int CloseTrace(long handle);
+  [DllImport("kernel32.dll")] static extern bool QueryPerformanceCounter(out long v);
+  [DllImport("kernel32.dll")] static extern bool QueryPerformanceFrequency(out long v);
+  [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void RecordCallback(IntPtr rec);
+
+  static readonly object gate = new object();
+  static readonly object outGate = new object();
+  static RecordCallback keep; // the callback must outlive ProcessTrace
+  static long freq, t0;
+  static long session, consumer = -1;
+  static IntPtr logfile = IntPtr.Zero;
+  static Thread pump;
+  static Timer flusher;
+  static Process guard;
+  static int bufferKb = 256;
+  // Silences only mean something while context switches are traced: without
+  // them, idle CPU cores go quiet for milliseconds on their own.
+  static bool gapsOn = true;
+
+  static uint target;
+
+  // What's kept: small, and only the things that explain a stutter.
+  struct Mod { public ulong Base, End; public string Name; }
+  static readonly List<Mod> mods = new List<Mod>();
+  static bool modsSorted;
+  static readonly Dictionary<uint, uint> threadPid = new Dictionary<uint, uint>();
+  static readonly Dictionary<uint, long> preemptedAt = new Dictionary<uint, long>();
+  static readonly Dictionary<uint, uint> preemptedBy = new Dictionary<uint, uint>();
+  static readonly HashSet<ulong> cacheFiles = new HashSet<ulong>();
+  static readonly List<string> records = new List<string>();
+  static readonly Dictionary<uint, string> names = new Dictionary<uint, string>();
+  static readonly Dictionary<string, long> stats = new Dictionary<string, long>();
+  static readonly Dictionary<string, string> samples = new Dictionary<string, string>();
+  static readonly Dictionary<string, long> counts = new Dictionary<string, long>();
+  // Which quarter-milliseconds had any event at all, on any CPU: a whole-PC
+  // silence while a game runs is the mark of a firmware pause (SMI).
+  static readonly List<ulong[]> bins = new List<ulong[]>();
+  const int BINS_PER_CHUNK = 240000 / 64 * 64; // a minute of quarter-milliseconds
+  const int MAX_RECORDS = 200000;
+  static long dropped;
+
+  static void Say(string s) { lock (outGate) { Console.Out.WriteLine(s); Console.Out.Flush(); } }
+  static double Ms(long ticks) { return ticks * 1000.0 / freq; }
+  static string F(double v) { return v.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture); }
+
+  static IntPtr Props(uint flags) {
+    IntPtr p = Marshal.AllocHGlobal(PROPS_ALL);
+    for (int i = 0; i < PROPS_ALL; i += 4) Marshal.WriteInt32(p, i, 0);
+    Marshal.WriteInt32(p, 0, PROPS_ALL);
+    Marshal.Copy(new Guid("8a2f3c51-5d1e-4b7a-9a61-1e0d2b7c4f90").ToByteArray(), 0, new IntPtr(p.ToInt64() + 24), 16);
+    Marshal.WriteInt32(p, 40, 1); // timestamps: the performance counter (QPC), as the app's own clock
+    Marshal.WriteInt32(p, 44, unchecked((int)WNODE_FLAG_TRACED_GUID));
+    Marshal.WriteInt32(p, 48, bufferKb);
+    Marshal.WriteInt32(p, 52, 2 * Environment.ProcessorCount);
+    Marshal.WriteInt32(p, 56, Math.Max(64, 8 * Environment.ProcessorCount));
+    Marshal.WriteInt32(p, 64, unchecked((int)(EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_SYSTEM_LOGGER_MODE)));
+    Marshal.WriteInt32(p, 68, 1); // flush every second
+    Marshal.WriteInt32(p, 72, unchecked((int)flags));
+    Marshal.WriteInt32(p, 116, PROPS); // the session's name goes here
+    return p;
+  }
+
+  // Stops a session of our name left by a crash (or an older copy). 0 if one was stopped.
+  public static int StopStale() {
+    IntPtr p = Props(0);
+    try { return ControlTraceW(0, SESSION, p, 1); } finally { Marshal.FreeHGlobal(p); }
+  }
+
+  public static void Start(uint flags, int flushMs) {
+    gapsOn = (flags & 0x10) != 0;
+    StopStale();
+    IntPtr p = Props(flags);
+    int rc;
+    try { rc = StartTraceW(out session, SESSION, p); } finally { Marshal.FreeHGlobal(p); }
+    if (rc != 0) { Say("error\t" + rc + "\t" + new System.ComponentModel.Win32Exception(rc).Message); return; }
+    // The consumer: EVENT_TRACE_LOGFILEW, 448 bytes on 64-bit Windows.
+    logfile = Marshal.AllocHGlobal(448);
+    for (int i = 0; i < 448; i += 4) Marshal.WriteInt32(logfile, i, 0);
+    Marshal.WriteIntPtr(logfile, 8, Marshal.StringToHGlobalUni(SESSION));
+    Marshal.WriteInt32(logfile, 28, unchecked((int)(PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD | PROCESS_TRACE_MODE_RAW_TIMESTAMP)));
+    keep = OnEvent;
+    Marshal.WriteIntPtr(logfile, 424, Marshal.GetFunctionPointerForDelegate(keep));
+    consumer = OpenTraceW(logfile);
+    if (consumer == -1) { int e = Marshal.GetLastWin32Error(); Stop(); Say("error\t" + e + "\tCouldn't read the trace"); return; }
+
+    pump = new Thread(() => { ProcessTrace(new long[] { consumer }, 1, IntPtr.Zero, IntPtr.Zero); });
+    pump.IsBackground = true;
+    pump.Priority = ThreadPriority.AboveNormal;
+    pump.Start();
+    // Events reach the reader when a buffer is handed over. Windows' own
+    // once-a-second flush doesn't always happen for a real-time kernel
+    // session, so the buffers are flushed here too: a stutter's events then
+    // arrive within about a second.
+    if (flushMs > 0) flusher = new Timer((o) => Flush(), null, flushMs, flushMs);
+    StartGuard();
+    Say("started");
+  }
+
+  static void Flush() {
+    long s = session;
+    if (s == 0) return;
+    IntPtr p = Props(0);
+    try { ControlTraceW(s, null, p, 3); } finally { Marshal.FreeHGlobal(p); }
+  }
+
+  public static void Info(string tag) {
+    var sb = new StringBuilder("info\t").Append(tag);
+    IntPtr q = Props(0);
+    try {
+      int rc = session != 0 ? ControlTraceW(session, null, q, 0) : ControlTraceW(0, SESSION, q, 0);
+      sb.Append("\trc=").Append(rc);
+      if (rc == 0) {
+        sb.Append("\tmode=").Append(((uint)Marshal.ReadInt32(q, 64)).ToString("x"))
+          .Append("\tflags=").Append(((uint)Marshal.ReadInt32(q, 72)).ToString("x"))
+          .Append("\tbufferKB=").Append(Marshal.ReadInt32(q, 48))
+          .Append("\tflushS=").Append(Marshal.ReadInt32(q, 68))
+          .Append("\tbuffers=").Append(Marshal.ReadInt32(q, 80))
+          .Append("\tfree=").Append(Marshal.ReadInt32(q, 84))
+          .Append("\tlost=").Append(Marshal.ReadInt32(q, 88))
+          .Append("\twritten=").Append(Marshal.ReadInt32(q, 92))
+          .Append("\trtLost=").Append(Marshal.ReadInt32(q, 100));
+      }
+    } finally { Marshal.FreeHGlobal(q); }
+    Say(sb.ToString());
+  }
+
+  public static void Stop() {
+    if (flusher != null) { flusher.Dispose(); flusher = null; }
+    IntPtr p = Props(0);
+    try { if (session != 0) ControlTraceW(session, null, p, 1); else ControlTraceW(0, SESSION, p, 1); } finally { Marshal.FreeHGlobal(p); }
+    session = 0;
+    if (consumer != -1) { CloseTrace(consumer); consumer = -1; }
+    if (pump != null) pump.Join(3000);
+    StopGuard();
+  }
+
+  // When the app dies, Windows ends this tracer at once (Node keeps its
+  // children in a job that's closed with it), before it can stop the session.
+  // So a small guard is started outside that job (Node's job lets its
+  // children's children leave it): it waits for this tracer to exit and, if
+  // the session wasn't stopped cleanly (the guard is closed then), stops it.
+  static void StartGuard() {
+    try {
+      int me = Process.GetCurrentProcess().Id;
+      string cmd = "$p = Get-Process -Id " + me + " -ErrorAction SilentlyContinue; if ($p) { $p.WaitForExit() }; & logman.exe stop " + SESSION + " -ets *> $null";
+      var si = new ProcessStartInfo("powershell.exe", "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"" + cmd + "\"");
+      si.UseShellExecute = false;
+      si.CreateNoWindow = true;
+      guard = Process.Start(si);
+      try { guard.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { /* fine */ }
+    } catch (Exception ex) { lock (gate) Count("guard error: " + ex.GetType().Name, 1); }
+  }
+
+  static void StopGuard() {
+    var g = guard;
+    guard = null;
+    if (g == null) return;
+    try { if (!g.HasExited) g.Kill(); } catch { /* gone */ }
+    g.Dispose();
+  }
+
+  static void Count(string k, long n) { long v; stats.TryGetValue(k, out v); stats[k] = v + n; }
+
+  static void Mark(long ts) {
+    long b = (ts - t0) * 4000 / freq; // quarter-milliseconds since start
+    if (b < 0) return;
+    int chunk = (int)(b / BINS_PER_CHUNK);
+    if (chunk > 60 * 6) return; // 6 hours at most
+    while (bins.Count <= chunk) bins.Add(new ulong[BINS_PER_CHUNK / 64]);
+    int i = (int)(b % BINS_PER_CHUNK);
+    bins[chunk][i >> 6] |= 1UL << (i & 63);
+  }
+
+  static void Keep(string r) {
+    if (records.Count >= MAX_RECORDS) { dropped++; return; }
+    records.Add(r);
+  }
+
+  static string ModuleOf(ulong addr) {
+    if (!modsSorted) { mods.Sort((a, b) => a.Base.CompareTo(b.Base)); modsSorted = true; }
+    int lo = 0, hi = mods.Count - 1;
+    while (lo <= hi) {
+      int mid = (lo + hi) / 2;
+      if (mods[mid].Base <= addr) { if (addr < mods[mid].End) return mods[mid].Name; lo = mid + 1; } else hi = mid - 1;
+    }
+    return "?";
+  }
+
+  static uint PidOf(uint tid) { uint p; return threadPid.TryGetValue(tid, out p) ? p : uint.MaxValue; }
+
+  static string Str(byte* d, int len, int at) {
+    if (at < 0 || at >= len) return "";
+    var sb = new StringBuilder();
+    for (int i = at; i + 1 < len; i += 2) { char c = (char)(d[i] | (d[i + 1] << 8)); if (c == 0) break; sb.Append(c); }
+    return sb.ToString();
+  }
+
+  static bool IsShaderCache(string path) {
+    string p = path.ToLowerInvariant();
+    return p.Contains("\\dxcache\\") || p.Contains("\\glcache\\") || p.Contains("\\d3dscache\\") || p.Contains("\\nv_cache\\")
+      || p.Contains("\\vkcache\\") || p.Contains("\\shadercache\\") || p.Contains("\\amd\\dxcache") || p.Contains("\\amd\\dx9cache");
+  }
+
+  static void OnEvent(IntPtr r) {
+    byte* e = (byte*)r;
+    try {
+      long ts = *(long*)(e + 16);
+      uint prov = *(uint*)(e + 24);
+      byte ver = e[42], op = e[45];
+      ushort len = *(ushort*)(e + 86);
+      byte* d = *(byte**)(e + 96);
+      uint htid = *(uint*)(e + 8);
+      lock (gate) {
+        Mark(ts);
+        string key = prov.ToString("x8") + "/" + op + "/v" + ver;
+        long c; counts.TryGetValue(key, out c); counts[key] = c + 1;
+        if (c == 0 && d != null) {
+          var hex = new StringBuilder();
+          for (int i = 0; i < Math.Min((int)len, 96); i++) hex.Append(d[i].ToString("x2"));
+          samples[key] = len + ":" + hex;
+        }
+        if (d == null) return;
+        if (prov == PERFINFO && len >= 16 && (op == 66 || op == 68 || op == 69 || op == 67 || op == 50)) {
+          long start = *(long*)d;
+          ulong routine = *(ulong*)(d + 8);
+          long dur = ts - start;
+          if (dur < 0 || dur > freq) return;
+          bool isr = op == 67 || op == 50;
+          // Every DPC/ISR of 50 µs or longer (most take a few µs).
+          if (dur * 20000 >= freq) Keep((isr ? "isr\t" : "dpc\t") + F(Ms(ts - t0)) + "\t" + F(Ms(dur)) + "\t" + ModuleOf(routine));
+        } else if (prov == THREAD && (op == 1 || op == 3) && len >= 8) {
+          threadPid[*(uint*)(d + 4)] = *(uint*)d;
+        } else if (prov == THREAD && op == 36 && len >= 16 && target != 0) {
+          uint next = *(uint*)d, prev = *(uint*)(d + 4);
+          byte prevState = d[14];
+          // The game's thread taken off the CPU while it still had work (Ready): preempted.
+          if (prev != 0 && PidOf(prev) == target && (prevState == 1 || prevState == 7)) {
+            preemptedAt[prev] = ts;
+            preemptedBy[prev] = PidOf(next);
+          }
+          long since;
+          if (next != 0 && preemptedAt.TryGetValue(next, out since)) {
+            preemptedAt.Remove(next);
+            long dur = ts - since;
+            uint by; preemptedBy.TryGetValue(next, out by);
+            if (dur * 2000 >= freq) Keep("cs\t" + F(Ms(since - t0)) + "\t" + F(Ms(dur)) + "\t" + by);
+          }
+        } else if (prov == IMAGE && (op == 3 || op == 10) && len >= 60) {
+          uint pid = *(uint*)(d + 16);
+          if (pid != 0) return; // kernel drivers only: they run the DPCs and ISRs
+          ulong b = *(ulong*)d, size = *(ulong*)(d + 8);
+          string path = Str(d, len, 56);
+          int slash = path.LastIndexOf('\\');
+          mods.Add(new Mod { Base = b, End = b + size, Name = slash >= 0 ? path.Substring(slash + 1) : path });
+          modsSorted = false;
+        } else if (prov == DISKIO && (op == 10 || op == 11) && len >= 48) {
+          ulong resp = *(ulong*)(d + 40);
+          double lat = resp * 1000.0 / freq;
+          if (lat < 10) return;
+          uint tid = len >= 52 ? *(uint*)(d + 48) : htid;
+          uint pid = PidOf(tid);
+          Keep("disk\t" + F(Ms(ts - t0)) + "\t" + F(lat) + "\t" + (pid == uint.MaxValue ? "" : pid.ToString()) + "\t" + *(uint*)(d + 8) + "\t" + (op == 11 ? "w" : "r") + "\t" + *(uint*)d);
+        } else if (prov == PAGEFAULT && op == 32 && len >= 40 && target != 0) {
+          uint tid = *(uint*)(d + 32);
+          if (PidOf(tid) != target) return;
+          long dur = ts - *(long*)d;
+          if (dur > 0 && dur < freq) Keep("hf\t" + F(Ms(ts - t0)) + "\t" + F(Ms(dur)));
+        } else if (prov == FILEIO && target != 0) {
+          if (op == 64 && len > 36) {
+            // Create: IrpPtr, FileObject, TTID, CreateOptions, FileAttributes, ShareAccess, OpenPath (version 3; 2 has a wider TTID).
+            int at = ver >= 3 ? 32 : 36;
+            string path = Str(d, len, at);
+            if (!IsShaderCache(path)) return;
+            ulong fo = *(ulong*)(d + (ver >= 3 ? 8 : 16));
+            cacheFiles.Add(fo);
+            if (PidOf(htid) == target) Keep("sc\t" + F(Ms(ts - t0)) + "\topen\t" + path.Substring(Math.Max(0, path.Length - 80)));
+          } else if ((op == 0 || op == 32 || op == 36) && len > 8) {
+            if (IsShaderCache(Str(d, len, 8))) cacheFiles.Add(*(ulong*)d);
+          } else if (op == 68 && len >= 40) {
+            ulong fo = *(ulong*)(d + (ver >= 3 ? 16 : 24));
+            uint tid = ver >= 3 ? *(uint*)(d + 32) : htid;
+            if (cacheFiles.Contains(fo) && PidOf(tid) == target) Keep("sc\t" + F(Ms(ts - t0)) + "\twrite\t" + *(uint*)(d + 36));
+          }
+        }
+      }
+    } catch (Exception ex) { lock (gate) Count("callback errors: " + ex.GetType().Name, 1); }
+  }
+
+  // Whole-PC silences of 4 ms or more, from the event marks (shared/deep.cjs
+  // counts 5 ms or more: the graphics card alone interrupts every 4.2 ms at 240 Hz).
+  static void Gaps(List<string> outp) {
+    long run = 0, startBin = 0, total = (long)bins.Count * BINS_PER_CHUNK;
+    bool seen = false;
+    for (long b = 0; b < total; b++) {
+      bool on = (bins[(int)(b / BINS_PER_CHUNK)][(int)(b % BINS_PER_CHUNK) >> 6] >> (int)(b % BINS_PER_CHUNK & 63) & 1) != 0;
+      if (on) {
+        if (seen && run >= 16) outp.Add("gap\t" + F(startBin / 4.0) + "\t" + F(run / 4.0));
+        seen = true; run = 0;
+      } else if (seen) { if (run == 0) startBin = b; run++; }
+    }
+  }
+
+  static string NameOf(uint pid) {
+    string n;
+    if (names.TryGetValue(pid, out n)) return n;
+    try { using (var p = Process.GetProcessById((int)pid)) n = p.ProcessName; } catch { n = pid == 0 ? "Idle" : pid == 4 ? "System" : ""; }
+    names[pid] = n;
+    return n;
+  }
+
+  public static void Dump(string tag) {
+    var outp = new List<string>();
+    // Events Windows couldn't hand over (buffers full): if many, the trace missed things.
+    if (session != 0) {
+      IntPtr q = Props(0);
+      try {
+        if (ControlTraceW(session, null, q, 0) == 0) {
+          outp.Add("stat\tevents lost\t" + Marshal.ReadInt32(q, 88));
+          outp.Add("stat\tbuffers lost\t" + Marshal.ReadInt32(q, 100));
+        }
+      } finally { Marshal.FreeHGlobal(q); }
+    }
+    lock (gate) {
+      long all = 0;
+      foreach (var v in counts.Values) all += v;
+      outp.Add("stat\tevents\t" + all);
+      outp.AddRange(records);
+      if (gapsOn) Gaps(outp);
+      foreach (var kv in stats) outp.Add("stat\t" + kv.Key + "\t" + kv.Value);
+      outp.Add("stat\tdropped\t" + dropped);
+      outp.Add("stat\tdrivers\t" + mods.Count);
+      outp.Add("stat\tthreads\t" + threadPid.Count);
+    }
+    // Program names for the pids in the records (looked up once each).
+    var pids = new HashSet<uint>();
+    foreach (var l in outp) {
+      var f = l.Split('\t');
+      uint p;
+      if (f[0] == "cs" && uint.TryParse(f[3], out p)) pids.Add(p);
+      if (f[0] == "disk" && uint.TryParse(f[3], out p)) pids.Add(p);
+    }
+    foreach (uint p in pids) outp.Add("name\t" + p + "\t" + NameOf(p));
+    var sb = new StringBuilder();
+    foreach (var l in outp) sb.Append(l).Append('\n');
+    sb.Append("dumpend\t").Append(tag);
+    Say(sb.ToString());
+  }
+
+  public static void Probe(string tag) {
+    var sb = new StringBuilder();
+    lock (gate) {
+      foreach (var kv in counts) {
+        string s; samples.TryGetValue(kv.Key, out s);
+        sb.Append("count\t").Append(kv.Key).Append('\t').Append(kv.Value).Append('\t').Append(s ?? "").Append('\n');
+      }
+      sb.Append("count\trecords\t").Append(records.Count).Append('\n');
+    }
+    sb.Append("probeend\t").Append(tag);
+    Say(sb.ToString());
+  }
+
+  static long Now() { long v; QueryPerformanceCounter(out v); return v; }
+
+  // A made-up event through the same code as a real one (tests, without admin).
+  public static void Inject(string[] a) {
+    byte[] payload = new byte[a[8].Length / 2];
+    for (int i = 0; i < payload.Length; i++) payload[i] = Convert.ToByte(a[8].Substring(i * 2, 2), 16);
+    IntPtr rec = Marshal.AllocHGlobal(112);
+    IntPtr data = Marshal.AllocHGlobal(Math.Max(1, payload.Length));
+    try {
+      for (int i = 0; i < 112; i += 4) Marshal.WriteInt32(rec, i, 0);
+      // Start times (DPC, ISR, hard fault: the first field) are given from the start too.
+      uint prov = Convert.ToUInt32(a[1], 16);
+      if ((prov == PERFINFO || prov == PAGEFAULT) && payload.Length >= 8) BitConverter.GetBytes(BitConverter.ToInt64(payload, 0) + t0).CopyTo(payload, 0);
+      Marshal.Copy(payload, 0, data, payload.Length);
+      Marshal.WriteInt32(rec, 8, (int)uint.Parse(a[5]));
+      Marshal.WriteInt32(rec, 12, (int)uint.Parse(a[6]));
+      Marshal.WriteInt64(rec, 16, t0 + long.Parse(a[7]));
+      Marshal.WriteInt32(rec, 24, unchecked((int)prov));
+      Marshal.WriteByte(rec, 42, byte.Parse(a[3]));
+      Marshal.WriteByte(rec, 45, byte.Parse(a[2]));
+      Marshal.WriteByte(rec, 80, byte.Parse(a[4]));
+      Marshal.WriteInt16(rec, 86, (short)payload.Length);
+      Marshal.WriteIntPtr(rec, 96, data);
+      OnEvent(rec);
+    } finally { Marshal.FreeHGlobal(rec); Marshal.FreeHGlobal(data); }
+  }
+
+  public static void Run(int parent) {
+    QueryPerformanceFrequency(out freq);
+    t0 = Now();
+    Say("ready\t" + freq);
+    // The app gone (closed or crashed): stop the session, so none is left running.
+    var watch = new Thread(() => {
+      for (;;) {
+        Thread.Sleep(1000);
+        bool alive;
+        try { using (var p = Process.GetProcessById(parent)) alive = !p.HasExited; } catch { alive = false; }
+        if (!alive) { Stop(); Environment.Exit(0); }
+      }
+    });
+    watch.IsBackground = true;
+    watch.Start();
+    string line;
+    while ((line = Console.In.ReadLine()) != null) {
+      var a = line.Split('\t');
+      try {
+        if (a[0] == "start") {
+          if (a.Length > 3) bufferKb = Math.Max(16, Math.Min(1024, int.Parse(a[3])));
+          Start(a.Length > 1 ? Convert.ToUInt32(a[1], 16) : 0, a.Length > 2 ? int.Parse(a[2]) : 1000);
+        }
+        else if (a[0] == "info" && a.Length > 1) Info(a[1]);
+        else if (a[0] == "target" && a.Length > 1) { lock (gate) { target = uint.Parse(a[1]); } }
+        else if (a[0] == "sync" && a.Length > 1) Say("sync\t" + a[1] + "\t" + F(Ms(Now() - t0)));
+        else if (a[0] == "dump" && a.Length > 1) Dump(a[1]);
+        else if (a[0] == "probe" && a.Length > 1) Probe(a[1]);
+        else if (a[0] == "inject" && a.Length > 8) Inject(a);
+        else if (a[0] == "stale") Say("stale\t" + StopStale());
+        else if (a[0] == "stop") { Stop(); Say("stopped"); }
+      } catch (Exception ex) { Say("error\t0\t" + ex.Message.Replace('\t', ' ').Replace('\n', ' ')); }
+    }
+    Stop();
+  }
+}

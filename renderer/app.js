@@ -25,6 +25,7 @@ const state = {
   openLog: null,        // test whose saved log is open
   graphs: new Map(),    // driver version -> { benchKey, runId } of the open frame-time graph
   allRuns: new Set(),   // drivers whose every run is listed, not just the latest 12
+  stutterSel: null,     // Stutter Detection: { version, benchKey, runId, focus } open below the overview
 };
 
 const METRICS = [['p1Low', '1% low'], ['avgFps', 'Average FPS'], ['p01Low', '0.1% low']];
@@ -47,6 +48,7 @@ const say = (el, text, ok = false) => { el.textContent = text; el.className = `s
 // Line icons, 16 × 16, drawn in the text colour (.ic in styles.css).
 const ICONS = {
   board: 'M2 14h12M4 14V9M8 14V3.5M12 14V7',
+  pulse: 'M1.5 8.5h3l1.75-5 3.5 9 1.75-4h3',
   test: 'M8 1.75a6.25 6.25 0 1 0 0 12.5a6.25 6.25 0 1 0 0-12.5ZM6.6 5.4v5.2l4.1-2.6Z',
   folder: 'M1.75 4.25a1 1 0 0 1 1-1h3.1l1.5 1.5h5.9a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1Z',
   sliders: 'M2 4.5h7.5M12.5 4.5H14M2 11.5h1.5M6.5 11.5H14M11 3v3M5 10v3',
@@ -70,7 +72,7 @@ function applyLook(look) {
   try { localStorage.setItem('look', JSON.stringify({ theme: look.theme, accent: look.accent })); } catch { /* not saved */ }
 }
 try { applyLook(JSON.parse(localStorage.getItem('look') || 'null')); } catch { /* defaults */ }
-const NAV_ICONS = { leaderboard: 'board', test: 'test', drivers: 'folder', settings: 'sliders' };
+const NAV_ICONS = { leaderboard: 'board', stutters: 'pulse', test: 'test', drivers: 'folder', settings: 'sliders' };
 document.querySelectorAll('.nav').forEach((n) => n.insertAdjacentHTML('afterbegin', icon(NAV_ICONS[n.dataset.page])));
 
 const fmtTime = (s) => {
@@ -335,7 +337,7 @@ function statCells({ runs, median: m, spread, smooth }) {
 
 // Smoothness (1.0.8): stutters a minute (slow frames, leaving out the
 // benchmark's own scene cuts) and the share of steady frames.
-const STUTTER_TIP = 'Hitches each minute: frames that took over 2.5× as long as the frames around them, with slow frames in a row counted once. Slow frames at the same spot in other runs are the benchmark’s own scene changes and aren’t counted. Lower is smoother.';
+const STUTTER_TIP = 'Stutters each minute: frames at least 3× as long as the frames around them and at least 3 screen refreshes long, so you’d see them; slow frames in a row count once. Slow frames at the same spot in other runs are the benchmark’s own scene changes and aren’t counted. Smaller hitches are on the Stutter Detection page. Lower is smoother.';
 const STEADY_TIP = 'Share of frames within 20% of the frames around them (the surrounding second). Higher is smoother.';
 const fmtRate = (v) => (Number.isFinite(v) ? (v === 0 ? '0' : v < 0.01 ? '<0.01' : v.toFixed(v < 10 ? 2 : 1)) : '—');
 const fmtSteady = (v) => (Number.isFinite(v) ? `${v >= 99.95 && v < 100 ? '99.9' : v.toFixed(1)}%` : '—');
@@ -1303,11 +1305,29 @@ function renderSettings() {
 function showPage(name) {
   document.querySelectorAll('.nav').forEach((n) => n.classList.toggle('active', n.dataset.page === name));
   document.querySelectorAll('.page').forEach((p) => p.classList.toggle('active', p.id === `page-${name}`));
+  if (name === 'stutters') renderStutters();
+}
+
+// The Stutter Detection page (stutterpage.js), loaded the first time it opens;
+// worked out again only while it's showing.
+let stutterCode = null;
+async function renderStutters() {
+  if (!$('#page-stutters').classList.contains('active')) return;
+  stutterCode ||= import('./stutterpage.js');
+  (await stutterCode).renderStutterPage();
+}
+
+// Driver details' “Open in Stutter Detection”.
+function openStutters(version, benchKey) {
+  state.stutterSel = { version, benchKey, runId: null, focus: null };
+  showPage('stutters');
+  document.querySelector('main').scrollTop = 0;
 }
 
 // --- events ---
 document.querySelectorAll('.nav').forEach((n) => { n.onclick = () => { hideTip(); showPage(n.dataset.page); }; });
 bindChartHover($('#page-leaderboard'));
+bindChartHover($('#page-stutters'));
 
 api.onLog((l) => addLog(l.message));
 api.onShowPage((name) => showPage(name));
@@ -1348,6 +1368,7 @@ api.onRunResult(async (r) => {
   }
   await refreshLeaderboard();
   renderLeaderboard();
+  renderStutters();
 });
 api.onStability(async () => {
   await refreshLeaderboard();
@@ -1356,6 +1377,7 @@ api.onStability(async () => {
 api.onLeaderboardChanged(async () => {
   await refreshLeaderboard();
   renderLeaderboard();
+  renderStutters();
 });
 api.onGpuPath((p) => {
   if (!state.app) return;
@@ -1384,5 +1406,5 @@ refreshAll().then(async () => {
   document.querySelector('main').innerHTML = `<div class="banner bad">Couldn’t start: ${esc(err.message)}</div>`;
 });
 
-// For graph.js (loaded later; the same module, so the same state).
-export { state, api, esc, fmt, icon, BAR_METRICS, signed, smoothCells, STUTTER_TIP, STEADY_TIP, renderLeaderboard };
+// For graph.js and stutterpage.js (loaded later; the same module, so the same state).
+export { state, api, esc, fmt, icon, BAR_METRICS, signed, smoothCells, fmtRate, STUTTER_TIP, STEADY_TIP, renderLeaderboard, openStutters, showPage };

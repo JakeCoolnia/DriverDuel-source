@@ -9,7 +9,7 @@ import { tempDir } from '../tmpdir.cjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { ResultsDb } = createRequire(import.meta.url)('../../main/db.cjs');
 const CSC = path.join(process.env.SystemRoot || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
-const TOOLS = ['presentmon', 'furmark', 'heaven', 'superposition', 'nvidia-smi'];
+const TOOLS = ['presentmon', 'furmark', 'heaven', 'superposition', 'nvidia-smi', 'fakegame'];
 
 // Compiles stub.cs once and copies it under every tool's name.
 export function buildBin() {

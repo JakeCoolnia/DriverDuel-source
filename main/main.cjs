@@ -9,7 +9,7 @@ const { downloadUrl, setProgramFiles } = require('./tools.cjs');
 const shortcut = require('./shortcut.cjs');
 const { createUpdater } = require('./updater.cjs');
 const { pickDataDir } = require('./datadir.cjs');
-const { endNotice, logText, toastXml, isShowTestLink, isInstalledCopy } = require('../shared/notify.cjs');
+const { endNotice, watchNotice, logText, toastXml, linkPage, isInstalledCopy } = require('../shared/notify.cjs');
 let updater = null;
 
 // The installed app refuses to start with Chromium's remote-debugging switches:
@@ -37,7 +37,11 @@ else app.setPath('userData', pickDataDir(app.getPath('appData'), { log: (m) => c
 
 function primaryResolution() {
   const d = screen.getPrimaryDisplay();
-  return { width: Math.round(d.size.width * d.scaleFactor), height: Math.round(d.size.height * d.scaleFactor), refreshHz: d.displayFrequency || null };
+  // Test hook (command line only): --refresh-hz <n> sets the screen's refresh
+  // rate; 0 = unknown, as on a PC where Windows doesn't say.
+  const hz = argValue('--refresh-hz');
+  const refreshHz = hz != null ? (Number(hz) > 0 ? Number(hz) : null) : d.displayFrequency || null;
+  return { width: Math.round(d.size.width * d.scaleFactor), height: Math.round(d.size.height * d.scaleFactor), refreshHz };
 }
 
 function makeService() {
@@ -151,6 +155,9 @@ async function runCli() {
         svc.runner.readActivity = async () => list.map(({ afterS, ...e }) => ({ ...e, at: (t0 ?? Date.now()) + afterS * 1000 }));
       }
       if (argValue('--cancel-after')) setTimeout(() => svc.runner.cancel(), Number(argValue('--cancel-after')) * 1000);
+      // Measuring deep tracing's cost (1.1.0): --deep-tests light|full turns it on for these runs.
+      const deep = argValue('--deep-tests');
+      if (deep === 'light' || deep === 'full') { svc.runner.deepTests = () => true; svc.runner.deepFlags = deep; }
       svc.runner.on('log', (l) => write('log', l));
       // Live FPS every few seconds (every tick would flood the file).
       let lastLive = 0;
@@ -206,9 +213,9 @@ function createWindow() {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
-  // Started by a click on a notification: open on Run test.
+  // Started by a click on a notification: open on its page (Run test, or Stutter Detection).
   win.webContents.once('did-finish-load', () => {
-    if (showTestOnLoad) { showTestOnLoad = false; send('app:showPage', 'test'); }
+    if (pageOnLoad) { send('app:showPage', pageOnLoad); pageOnLoad = null; }
   });
 
   // Development aid: --screenshot <file.png> [--page name] saves the window and quits.
@@ -280,34 +287,64 @@ function createWindow() {
 // shows real ones (see isInstalledCopy): a test copy would take over the
 // Start menu shortcut.
 let lastToast = null; // the newest one; shown again, it replaces the one before
-let showTestOnLoad = process.argv.some(isShowTestLink);
-function showTestPage() {
-  if (!win || win.isDestroyed()) { showTestOnLoad = true; return; }
+let pageOnLoad = process.argv.map(linkPage).find(Boolean) || null;
+function showLinkPage(page) {
+  if (!win || win.isDestroyed()) { pageOnLoad = page; return; }
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
-  if (win.webContents.isLoading()) showTestOnLoad = true;
-  else send('app:showPage', 'test');
+  if (win.webContents.isLoading()) pageOnLoad = page;
+  else send('app:showPage', page);
+}
+
+// A notification: written to the --notify-log file in tests, shown by the installed copy only.
+function notify(n) {
+  const file = argValue('--notify-log');
+  if (file) { fs.appendFileSync(file, `${JSON.stringify(n)}\n`); return; }
+  // The installed-copy check comes first: asking Windows whether notifications work
+  // already rewrites the Start menu shortcut to this copy (found in the 1.0.9
+  // real test, when the shortcut changed the second the test ended).
+  if (!isInstalledCopy(process.execPath, fs.existsSync) || !Notification.isSupported()) return;
+  const toast = new Notification({ title: n.title, body: n.body, toastXml: toastXml(n) });
+  if (lastToast) lastToast.close();
+  lastToast = toast;
+  toast.show();
+}
+
+// The end of a watch (Stutter Detection → Watch a game), with its numbers.
+function notifyWatchEnd(service) {
+  service.watcher.on('end', (e) => {
+    if (!service.settings().notifyOnFinish) return;
+    const sum = e.watch ? (service.watchList().find((w) => w.id === e.watch.id) || {}).smooth : null;
+    const n = watchNotice({ name: e.name, endedHow: e.endedHow, error: e.error, sum, durationS: e.watch && e.watch.durationS });
+    if (n) notify(n);
+  });
 }
 function notifyAtEnd(service) {
-  const file = argValue('--notify-log');
   service.runner.on('progress', (p) => {
     if (p.phase !== 'end' || !service.settings().notifyOnFinish) return;
-    const n = endNotice(p);
-    if (file) { fs.appendFileSync(file, `${JSON.stringify(n)}\n`); return; }
-    // The installed-copy check comes first: asking Windows whether notifications work
-    // already rewrites the Start menu shortcut to this copy (found in the 1.0.9
-    // real test, when the shortcut changed the second the test ended).
-    if (!isInstalledCopy(process.execPath, fs.existsSync) || !Notification.isSupported()) return;
-    const toast = new Notification({ title: n.title, body: n.body, toastXml: toastXml(n) });
-    if (lastToast) lastToast.close();
-    lastToast = toast;
-    toast.show();
+    notify(endNotice(p));
   });
+}
+
+// A program's icon (Watch a game's list), as a data URL; kept by path.
+const icons = new Map();
+async function exeIcon(p) {
+  if (!p) return null;
+  if (!icons.has(p)) {
+    let url = null;
+    try { url = (await app.getFileIcon(p, { size: 'normal' })).toDataURL(); } catch { /* none */ }
+    if (icons.size > 200) icons.clear();
+    icons.set(p, url);
+  }
+  return icons.get(p);
 }
 
 function registerIpc() {
   notifyAtEnd(svc);
+  notifyWatchEnd(svc);
+  svc.watcher.on('state', (s) => send('watch:state', s));
+  svc.watcher.on('end', (e) => send('watch:end', { name: e.name, endedHow: e.endedHow, error: e.error, id: e.watch ? e.watch.id : null }));
   svc.runner.on('log', (l) => send('run:log', l));
   svc.runner.on('progress', (p) => send('run:progress', p));
   svc.runner.on('run', (r) => send('run:result', r));
@@ -346,6 +383,28 @@ function registerIpc() {
   ipcMain.handle('runs:delete', (_e, id) => (svc.runner.active ? false : svc.deleteRun(Number(id))));
   ipcMain.handle('stability:forDriver', (_e, version) => svc.stabilityFor(String(version)));
   ipcMain.handle('runs:frameGraph', (_e, q) => svc.frameGraph({ version: String(q && q.version), benchKey: String(q && q.benchKey), runId: q && q.runId != null ? Number(q.runId) : null }));
+  ipcMain.handle('stutters:overview', () => svc.stutterOverview());
+  // Watch a game (1.1.0).
+  ipcMain.handle('watch:candidates', async () => {
+    const list = await svc.watcher.candidates();
+    return Promise.all(list.map(async (w) => ({ ...w, icon: await exeIcon(w.path) })));
+  });
+  ipcMain.handle('watch:browse', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Choose the game', properties: ['openFile'], filters: [{ name: 'Programs', extensions: ['exe'] }] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    const p = r.filePaths[0];
+    return { path: p, name: path.basename(p).replace(/\.exe$/i, ''), icon: await exeIcon(p) };
+  });
+  ipcMain.handle('watch:start', (_e, q) => svc.watcher.start({
+    pid: q && Number.isInteger(q.pid) && q.pid > 0 ? q.pid : null,
+    path: q && typeof q.path === 'string' && /\.exe$/i.test(q.path) ? q.path : null,
+    name: q && typeof q.name === 'string' ? q.name.slice(0, 120) : null,
+  }));
+  ipcMain.handle('watch:stop', () => svc.watcher.stop());
+  ipcMain.handle('watch:state', () => svc.watcher.state());
+  ipcMain.handle('watch:list', () => svc.watchList());
+  ipcMain.handle('watch:graph', (_e, id) => svc.watchGraph(Number(id)));
+  ipcMain.handle('watch:delete', (_e, id) => svc.deleteWatch(Number(id)));
   ipcMain.handle('drivers:scan', () => svc.scanDrivers((e) => send('drivers:sig', e)));
   ipcMain.handle('drivers:chooseFolder', async () => {
     const r = await dialog.showOpenDialog(win, { title: 'Choose your driver folder', properties: ['openDirectory'] });
@@ -409,7 +468,8 @@ if (isCli) {
   app.quit();
 } else {
   app.on('second-instance', (_e, argv) => {
-    if (argv.some(isShowTestLink)) return showTestPage();
+    const page = argv.map(linkPage).find(Boolean);
+    if (page) return showLinkPage(page);
     if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
   });
   // Windows shows notifications under this name (the installer's app id).
@@ -422,6 +482,18 @@ if (isCli) {
     createWindow();
     if (!argValue('--smoke-test')) updater.start();
   });
-  app.on('before-quit', () => { if (svc) svc.runner.cancel(); });
+  // Closing mid-watch: the watch is stopped and saved first (up to 20 s), and
+  // its trace sessions are ended, so nothing is left running.
+  let quitting = false;
+  app.on('before-quit', (e) => {
+    if (!svc) return;
+    svc.runner.cancel();
+    if (quitting || !svc.watcher.busy) { svc.watcher.shutdown(); return; }
+    e.preventDefault();
+    quitting = true;
+    const saved = new Promise((r) => { svc.watcher.once('end', r); setTimeout(r, 20000); });
+    svc.watcher.stop('stopped');
+    saved.then(() => svc.watcher.shutdown()).finally(() => app.quit());
+  });
   app.on('window-all-closed', () => app.quit());
 }

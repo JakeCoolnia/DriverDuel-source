@@ -45,6 +45,13 @@ CREATE TABLE IF NOT EXISTS stability_events (
 );
 CREATE INDEX IF NOT EXISTS stability_events_driver ON stability_events(driver_version);
 CREATE TABLE IF NOT EXISTS session_logs (session_id INTEGER NOT NULL, at INTEGER NOT NULL, message TEXT NOT NULL);
+-- Watch a game (1.1.0): one row per watch, never on the leaderboard.
+CREATE TABLE IF NOT EXISTS watches (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, started_at INTEGER NOT NULL, ended_at INTEGER, exe TEXT, name TEXT,
+  driver_version TEXT, gpu_name TEXT, ended_how TEXT, duration_s REAL, frames INTEGER,
+  avg_fps REAL, p1_low REAL, p01_low REAL, steady_pct REAL, smooth_gpu INTEGER, refresh_hz REAL, present_mode TEXT, detect_v INTEGER, temp_max REAL,
+  frame_times BLOB, slow_frames TEXT, pacing TEXT, pauses TEXT, clues TEXT, deep TEXT
+);
 CREATE INDEX IF NOT EXISTS session_logs_session ON session_logs(session_id);
 `;
 
@@ -83,10 +90,20 @@ const RUN_COLUMNS = {
   // Stutters list): { busy, windows, events }, each [{ atS, ... }] with atS in
   // seconds from the counted part's start. See runner.cjs runClues.
   clues: 'clues',
+  // 1.1.0 (shared/smoothness.cjs): stretches of uneven pacing [{ atS, endS,
+  // swings, maxSwingMs }], which slow-frame rules the saved slow frames follow
+  // (DETECT_VERSION; empty = 1.0.8's 2.5× rule, worked out again once), and the
+  // screen's refresh rate during the run (empty for older runs).
+  pacing: 'pacing',
+  detectV: 'detect_v',
+  refreshHz: 'refresh_hz',
+  // 1.1.0 deep tracing (shared/deep.cjs deepForRun): its verdict on each slow
+  // frame, or { ok: false, error } when it couldn't run; empty when it was off.
+  deep: 'deep',
 };
 
 // Read only when asked for (frameTimes, slowFrames, runClues), never in the run list.
-const BIG_COLUMNS = ['frameTimes', 'slowFrames', 'clues'];
+const BIG_COLUMNS = ['frameTimes', 'slowFrames', 'clues', 'pacing', 'deep'];
 
 // Slow frames are saved as compact rows: [atS, ms, typicalMs, gpuBusy, side, clock, usualClock, reasons].
 const SIDES = [null, 'gpu', 'game', 'unknown'];
@@ -100,6 +117,20 @@ function unpackSlow(text) {
   try {
     return JSON.parse(text).map(([atS, ms, typicalMs, gpuBusy, side, clock, usualClock, reasons]) => ({ atS, ms, typicalMs, gpuBusy, side: SIDES[side] || null, clock, usualClock, reasons }));
   } catch { return null; }
+}
+
+// Watch a game (1.1.0): camelCase → column. JSON columns are parsed on the way out.
+const WATCH_COLUMNS = {
+  startedAt: 'started_at', endedAt: 'ended_at', exe: 'exe', name: 'name', driverVersion: 'driver_version', gpuName: 'gpu_name',
+  endedHow: 'ended_how', durationS: 'duration_s', frames: 'frames', avgFps: 'avg_fps', p1Low: 'p1_low', p01Low: 'p01_low',
+  steadyPct: 'steady_pct', smoothGpu: 'smooth_gpu', refreshHz: 'refresh_hz', presentMode: 'present_mode', detectV: 'detect_v', tempMax: 'temp_max',
+  frameTimes: 'frame_times', slowFrames: 'slow_frames', pacing: 'pacing', pauses: 'pauses', clues: 'clues', deep: 'deep',
+};
+const WATCH_BIG = ['frameTimes', 'slowFrames', 'pacing', 'clues', 'deep'];
+const WATCH_JSON = ['pacing', 'pauses', 'clues', 'deep'];
+function parseJson(text) {
+  if (!text) return null;
+  try { return JSON.parse(text); } catch { return null; }
 }
 
 // Columns added after the first release of a table.
@@ -117,6 +148,7 @@ const MIGRATIONS = [
   ['runs', 'first_frame_s', 'REAL'],
   ['runs', 'steady_pct', 'REAL'], ['runs', 'slow_frames', 'TEXT'], ['runs', 'smooth_gpu', 'INTEGER'],
   ['runs', 'clues', 'TEXT'],
+  ['runs', 'pacing', 'TEXT'], ['runs', 'detect_v', 'INTEGER'], ['runs', 'refresh_hz', 'REAL'], ['runs', 'deep', 'TEXT'],
 ];
 
 function toBlob(frameTimes) {
@@ -221,7 +253,7 @@ class ResultsDb {
     const values = cols.map((k) => {
       if (k === 'frameTimes') return toBlob(run[k]);
       if (k === 'slowFrames') return packSlow(run[k]);
-      if (k === 'clues') return run[k] ? JSON.stringify(run[k]) : null;
+      if (k === 'clues' || k === 'pacing' || k === 'deep') return run[k] ? JSON.stringify(run[k]) : null;
       if (typeof run[k] === 'boolean') return run[k] ? 1 : 0;
       return run[k];
     });
@@ -261,8 +293,9 @@ class ResultsDb {
   }
 
   // Smoothness for a run from before 1.0.8, worked out later from its saved frame times.
-  setSmoothness(runId, { steadyPct, slowFrames, smoothGpu }) {
-    this.db.prepare('UPDATE runs SET steady_pct = ?, slow_frames = ?, smooth_gpu = ? WHERE id = ?').run(steadyPct, packSlow(slowFrames), smoothGpu ? 1 : 0, runId);
+  setSmoothness(runId, { steadyPct, slowFrames, smoothGpu, pacing = null, detectV = null }) {
+    this.db.prepare('UPDATE runs SET steady_pct = ?, slow_frames = ?, smooth_gpu = ?, pacing = ?, detect_v = ? WHERE id = ?')
+      .run(steadyPct, packSlow(slowFrames), smoothGpu ? 1 : 0, pacing ? JSON.stringify(pacing) : null, detectV, runId);
   }
 
   // A run's clues (see RUN_COLUMNS), or null for runs from before 1.0.9.
@@ -272,10 +305,24 @@ class ResultsDb {
     try { return JSON.parse(row.clues); } catch { return null; }
   }
 
+  // A run's deep-tracing result (see RUN_COLUMNS), or null.
+  runDeep(runId) {
+    const row = this.db.prepare('SELECT deep FROM runs WHERE id = ?').get(runId);
+    if (!row || !row.deep) return null;
+    try { return JSON.parse(row.deep); } catch { return null; }
+  }
+
   // A run's slow frames as saved (unlabelled), or null for runs from before 1.0.8.
   slowFrames(runId) {
     const row = this.db.prepare('SELECT slow_frames FROM runs WHERE id = ?').get(runId);
     return row ? unpackSlow(row.slow_frames) : null;
+  }
+
+  // A run's stretches of uneven pacing as saved, or null (before 1.1.0).
+  pacing(runId) {
+    const row = this.db.prepare('SELECT pacing FROM runs WHERE id = ?').get(runId);
+    if (!row || !row.pacing) return null;
+    try { return JSON.parse(row.pacing); } catch { return null; }
   }
 
   getRun(runId) {
@@ -319,6 +366,55 @@ class ResultsDb {
     if (!row || !row.frame_times) return [];
     const buf = row.frame_times;
     return Array.from(new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4));
+  }
+
+  // --- Watch a game (1.1.0) ---
+  insertWatch(w) {
+    const cols = Object.keys(WATCH_COLUMNS).filter((k) => w[k] !== undefined);
+    const values = cols.map((k) => {
+      if (k === 'frameTimes') return toBlob(w[k]);
+      if (k === 'slowFrames') return packSlow(w[k]);
+      if (WATCH_JSON.includes(k)) return w[k] ? JSON.stringify(w[k]) : null;
+      if (typeof w[k] === 'boolean') return w[k] ? 1 : 0;
+      return w[k];
+    });
+    const sql = `INSERT INTO watches (${cols.map((k) => WATCH_COLUMNS[k]).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`;
+    return Number(this.db.prepare(sql).run(...values).lastInsertRowid);
+  }
+
+  // Every watch (or one), newest first, without frame times and other long columns.
+  listWatches(id = null) {
+    const cols = Object.entries(WATCH_COLUMNS).filter(([k]) => !WATCH_BIG.includes(k));
+    const sql = `SELECT id, ${cols.map(([, c]) => c).join(', ')} FROM watches ${id === null ? '' : 'WHERE id = ?'} ORDER BY started_at DESC`;
+    const rows = id === null ? this.db.prepare(sql).all() : this.db.prepare(sql).all(id);
+    return rows.map((row) => {
+      const out = { id: row.id };
+      for (const [k, c] of cols) out[k] = WATCH_JSON.includes(k) ? parseJson(row[c]) : row[c];
+      out.smoothGpu = !!out.smoothGpu;
+      return out;
+    });
+  }
+
+  getWatch(id) {
+    return this.listWatches(Number(id))[0] || null;
+  }
+
+  // A watch's long columns: frameTimes, slowFrames, pacing, clues, deep.
+  watchData(id) {
+    const row = this.db.prepare('SELECT frame_times, slow_frames, pacing, clues, deep FROM watches WHERE id = ?').get(Number(id));
+    if (!row) return null;
+    const buf = row.frame_times;
+    return {
+      frameTimes: buf ? Array.from(new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4)) : [],
+      slowFrames: unpackSlow(row.slow_frames) || [],
+      pacing: parseJson(row.pacing) || [],
+      clues: parseJson(row.clues),
+      deep: parseJson(row.deep),
+    };
+  }
+
+  deleteWatch(id) {
+    return this.db.prepare('DELETE FROM watches WHERE id = ?').run(Number(id)).changes > 0;
   }
 
   // --- stability ---

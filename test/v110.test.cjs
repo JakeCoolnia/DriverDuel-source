@@ -1,0 +1,345 @@
+'use strict';
+
+// 1.1.0: better detection (rules from Stuttometer, PLAN-1.1.0.md).
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { analyzeRun, labelRuns, slowRule, isSlow, sizeOf, findPacing, typicalFrames, DETECT_VERSION } = require('../shared/smoothness.cjs');
+
+const HZ240 = 1000 / 240;
+const HZ144 = 1000 / 144;
+const HZ60 = 1000 / 60;
+function steadyRun(seconds, ms = 4, seed = 1) {
+  let r = seed;
+  const rand = () => { r = (r * 1664525 + 1013904223) >>> 0; return r / 4294967296; };
+  const n = Math.round((seconds * 1000) / ms);
+  return Array.from({ length: n }, () => ms * (0.98 + rand() * 0.04));
+}
+function slowAt(ft, atS, ms) {
+  let t = 0;
+  for (let i = 0; i < ft.length; i++) { if (t >= atS * 1000) { ft[i] = ms; return i; } t += ft[i]; }
+  return -1;
+}
+const close = (a, b, d = 0.01) => Math.abs(a - b) <= d;
+
+test('slow-frame rule scales with frame rate: 1.4× and 1.5 ms at 240 FPS, 2× and 4 ms at 60 FPS', () => {
+  const r240 = slowRule(HZ240);
+  assert.ok(close(r240.factor, 1.4) && close(r240.minMs, 1.5));
+  const r60 = slowRule(HZ60);
+  assert.ok(close(r60.factor, 2) && close(r60.minMs, 4));
+  const r144 = slowRule(HZ144);
+  assert.ok(r144.factor > 1.4 && r144.factor < 2, `144: ${r144.factor}`);
+  // Beyond the ends it stays at the end values.
+  assert.ok(close(slowRule(2).factor, 1.4) && close(slowRule(2).minMs, 1.5));
+  assert.ok(close(slowRule(40).factor, 2) && close(slowRule(40).minMs, 4));
+  // Both parts must hold.
+  assert.equal(isSlow(6, 4), true, '1.5× and 2 ms longer at 250 FPS');
+  assert.equal(isSlow(5.4, 4), false, 'under 1.4×');
+  assert.equal(isSlow(30, 16.7), false, 'under 2× at 60 FPS');
+  assert.equal(isSlow(34, 16.7), true);
+  assert.equal(isSlow(2.4, 1.6), false, '1.5× but only 0.8 ms longer');
+});
+
+test('size in screen refreshes: big = 3× and 3 refreshes, noticeable = 1.5 refreshes, else small', () => {
+  assert.equal(sizeOf(12.6, 4, HZ240), 'big');
+  assert.equal(sizeOf(12, 4, HZ240), 'noticeable', '3× but under 3 refreshes (12.5 ms)');
+  assert.equal(sizeOf(10.6, 4.1, HZ240), 'noticeable', 'the 1.0.9 Heaven stutters: 2.5 refreshes');
+  assert.equal(sizeOf(6, 4, HZ240), 'small');
+  assert.equal(sizeOf(20, 4, HZ60), 'small', 'a 60 Hz screen hides more (1.5 refreshes = 25 ms)');
+  assert.equal(sizeOf(26, 4, HZ60), 'noticeable');
+  assert.equal(sizeOf(51, 16.7, HZ60), 'big');
+  assert.equal(sizeOf(51, 16.7, null), 'big', 'unknown refresh rate: 60 Hz');
+  assert.equal(sizeOf(26, 4, undefined), 'noticeable');
+});
+
+test('a step to a heavier scene is not a hitch; a lone long frame is', () => {
+  // 5 s at 4 ms, then 5 s at 7 ms (1.75×): the typical frame lags behind the change.
+  const ft = [...Array(1250).fill(4), ...Array(714).fill(7)];
+  const a = analyzeRun(ft);
+  assert.equal(a.slow.length, 0, a.slow.map((s) => `${s.atS}:${s.ms}/${s.typicalMs.toFixed(1)}`).join(' '));
+  ft[400] = 7;
+  assert.equal(analyzeRun(ft).slow.length, 1);
+  // A 2.5× frame counts even inside a run of slow ones (a long hitch).
+  const burst = steadyRun(10);
+  for (let k = 0; k < 6; k++) burst[1000 + k] = 30;
+  assert.equal(analyzeRun(burst).slow.length, 6);
+});
+
+test('uneven pacing: 5 or more fast-slow swings; steady frames and a single hitch are not', () => {
+  const ft = steadyRun(10);
+  const { typical, end } = typicalFrames(ft);
+  assert.deepEqual(findPacing(ft, typical, end), []);
+  // Alternating 3 ms / 6 ms (a 4.5 ms average) for 0.3 s from 4 s.
+  const j = steadyRun(10);
+  let t = 0;
+  let k = 0;
+  for (let i = 0; i < j.length; i++) { if (t >= 4000 && t < 4300) j[i] = k++ % 2 ? 6 : 3; t += j[i]; }
+  const a = analyzeRun(j);
+  assert.equal(a.pacing.length, 1);
+  assert.ok(a.pacing[0].atS > 3.9 && a.pacing[0].atS < 4.1, `from ${a.pacing[0].atS}`);
+  assert.ok(a.pacing[0].endS > 4.2 && a.pacing[0].endS < 4.4, `to ${a.pacing[0].endS}`);
+  assert.ok(a.pacing[0].swings >= 30, `${a.pacing[0].swings} swings`);
+  assert.ok(a.pacing[0].maxSwingMs >= 2.9);
+  // One long frame: up and back down is 2 swings, not uneven pacing.
+  const one = steadyRun(10);
+  slowAt(one, 5, 30);
+  assert.deepEqual(analyzeRun(one).pacing, []);
+  // A few separate slightly slow frames close together (each up and back
+  // down, 0.2 s apart): small hitches, not frames flipping fast-slow (found by
+  // the fake-tools run, 2026-12-21).
+  const few = steadyRun(10);
+  t = 0;
+  const marks = [3000, 3200, 3400, 3600, 3800];
+  for (let i = 0; i < few.length; i++) { if (marks.length && t >= marks[0]) { marks.shift(); few[i] *= 1.6; } t += few[i]; }
+  assert.deepEqual(analyzeRun(few).pacing, []);
+  // Two stretches more than 0.5 s apart are two.
+  const two = steadyRun(10);
+  t = 0; k = 0;
+  for (let i = 0; i < two.length; i++) { if ((t >= 2000 && t < 2200) || (t >= 6000 && t < 6200)) two[i] = k++ % 2 ? 6 : 3; t += two[i]; }
+  assert.equal(analyzeRun(two).pacing.length, 2);
+});
+
+test('labels: stutters (big), small hitches, uneven pacing away from slow frames, time lost', () => {
+  const ft = steadyRun(60, 4, 3);
+  slowAt(ft, 10, 30); // big: 7.5×, 7 refreshes
+  slowAt(ft, 20, 10); // noticeable: 2.5×, 2.4 refreshes
+  slowAt(ft, 30, 5.8); // small (under 1.5 refreshes: 6.25 ms)
+  let t = 0;
+  let k = 0;
+  for (let i = 0; i < ft.length; i++) { if (t >= 40000 && t < 40300) ft[i] = k++ % 2 ? 6 : 3; t += ft[i]; }
+  // Pacing right next to the big stutter doesn't count on its own.
+  t = 0; k = 0;
+  for (let i = 0; i < ft.length; i++) { if (t >= 10050 && t < 10300) ft[i] = k++ % 2 ? 6 : 3; t += ft[i]; }
+  const [r] = labelRuns([{ index: 1, refreshMs: HZ240, analysis: analyzeRun(ft) }]);
+  assert.equal(r.stutters, 1);
+  assert.ok(close(r.stuttersPerMin, 1, 0.05));
+  assert.equal(r.small, 2);
+  assert.equal(r.pacing.length, 1);
+  assert.ok(r.pacing[0].atS > 39.9 && r.pacing[0].atS < 40.1);
+  assert.ok(close(r.pacingPerMin, 1, 0.05));
+  // Time lost: 26 + 6 + 1.8 ms over the typical 4 ms frames, plus the pacing's own slow frames.
+  assert.ok(r.lostMsPerMin > 33 && r.lostMsPerMin < 60, `lost ${r.lostMsPerMin}`);
+  assert.equal(r.counts.unknown, 1, 'causes table: big frames only');
+  assert.deepEqual([30, 10, 5.8].map((ms) => r.slow.find((s) => s.ms === ms).size), ['big', 'noticeable', 'small']);
+  assert.equal(r.refreshMs, HZ240);
+  // On a 60 Hz screen the same run has no big stutter.
+  const [r60] = labelRuns([{ index: 1, refreshMs: HZ60, analysis: analyzeRun(ft) }]);
+  assert.equal(r60.stutters, 0);
+  assert.equal(r60.small, 3);
+});
+
+test('benchmark scenes still match on 2.5× frames only, so chance small hitches stay hitches', () => {
+  const runs = [1, 2, 3].map((index) => {
+    const ft = steadyRun(20, 4, index);
+    slowAt(ft, 8 + index * 0.1, 40); // the scene cut, every run
+    slowAt(ft, 14 + index * 0.1, 6.5); // small ones at the same spot by chance
+    return { index, refreshMs: HZ240, analysis: analyzeRun(ft) };
+  });
+  const out = labelRuns(runs);
+  for (const r of out) {
+    assert.equal(r.slow.find((s) => s.ms === 40).label, 'scene');
+    assert.notEqual(r.slow.find((s) => s.ms === 6.5).label, 'scene');
+    assert.equal(r.stutters, 0);
+    assert.equal(r.small, 1);
+    assert.equal(r.counts.scene, 1);
+  }
+});
+
+test('results file and service: refresh rate and pacing saved; older runs worked out again once, keeping their GPU numbers', async () => {
+  const { ResultsDb } = require('../main/db.cjs');
+  const { Service } = require('../main/service.cjs');
+  const { computeMetrics } = require('../shared/metrics.cjs');
+  const { tempDir, removeDir } = require('./tmpdir.cjs');
+  const path = require('node:path');
+  const dir = tempDir('v110svc');
+  const db = new ResultsDb(path.join(dir, 'results.db'));
+  const sid = db.startSession('621.47', 'RTX 5080');
+  const base = { sessionId: sid, driverVersion: '621.47', benchKey: 'heaven@2560x1440', benchName: 'Heaven', isWarmup: false, valid: true, capped: false };
+  // A 1.0.9 run: slow frames by the 2.5× rule, with GPU numbers; no pacing, no rule version, no refresh rate.
+  const ft = steadyRun(40, 4, 9);
+  slowAt(ft, 10, 30);
+  slowAt(ft, 20, 7);
+  const old = analyzeRun(ft).slow.filter((s) => s.ms >= 2.5 * s.typicalMs).map((s) => ({ ...s, gpuBusy: 2, side: 'game', clock: 3100, usualClock: 3150 }));
+  const oldId = db.insertRun({ ...base, runIndex: 1, startedAt: 1, ...computeMetrics(ft), frameTimes: ft, steadyPct: 99, slowFrames: old, smoothGpu: true });
+  // A 1.1.0 run.
+  const ft2 = steadyRun(40, 4, 10);
+  slowAt(ft2, 15, 30);
+  const a2 = analyzeRun(ft2);
+  const newId = db.insertRun({ ...base, runIndex: 2, startedAt: 2, ...computeMetrics(ft2), frameTimes: ft2, steadyPct: a2.steadyPct, slowFrames: a2.slow, smoothGpu: false, pacing: a2.pacing, detectV: DETECT_VERSION, refreshHz: 240 });
+  delete db.listRuns; // (no-op guard against a cached prototype method being shadowed)
+  db.close();
+  let svc;
+  try {
+    svc = new Service({ dataDir: dir, appToolsDir: dir, defaultResolution: { width: 2560, height: 1440, refreshHz: 144 } });
+    const ready = new Promise((resolve) => { svc.onSmoothReady = resolve; });
+    svc.leaderboard();
+    await ready;
+    const runs = svc.scoringRuns();
+    const back = runs.find((r) => r.id === oldId);
+    assert.equal(back.detectV, DETECT_VERSION, 'worked out again and saved');
+    const slow = svc.db.slowFrames(oldId);
+    assert.equal(slow.length, 2, 'the 7 ms one is slow now');
+    assert.equal(slow.find((s) => s.ms === 30).side, 'game', 'GPU numbers kept');
+    assert.equal(slow.find((s) => s.ms === 7).side, null, 'none saved for it');
+    assert.deepEqual(svc.db.pacing(oldId), []);
+    assert.equal(runs.find((r) => r.id === newId).refreshHz, 240);
+    const s = svc.smoothRuns(svc.scoredRuns(runs, '621.47', 'heaven@2560x1440'), true);
+    assert.equal(s[0].refreshGuessed, true, 'older run: the screen now (144 Hz)');
+    assert.ok(close(s[0].refreshMs, HZ144));
+    assert.equal(s[1].refreshGuessed, false);
+    assert.ok(close(s[1].refreshMs, HZ240));
+    const sum = svc.smoothSummary(svc.scoredRuns(runs, '621.47', 'heaven@2560x1440'), true);
+    assert.ok(['smallPerMin', 'pacingPerMin', 'lostMsPerMin'].every((k) => Number.isFinite(sum[k])), JSON.stringify(sum));
+    const g = svc.frameGraph({ version: '621.47', benchKey: 'heaven@2560x1440', runId: newId });
+    assert.equal(g.smooth.refreshHz, 240);
+    assert.equal(g.smooth.refreshGuessed, false);
+    assert.ok(g.smooth.slow.every((m) => m.ms >= 12.5), 'only big frames are marked');
+  } finally {
+    if (svc) svc.db.close();
+    removeDir(dir);
+  }
+});
+
+test('stutter list: big stutters and uneven pacing are rows with a size; smaller hitches are one count', () => {
+  const { stutterList } = require('../shared/stutters.cjs');
+  const f = (atS, ms, size, label = 'unknown') => ({ atS, ms, typicalMs: 4, gpuBusy: null, side: null, clock: null, usualClock: null, reasons: null, label, size });
+  const runs = [
+    { id: 1, runIndex: 1, name: 'run 1', minutes: 1, small: 2, slow: [f(5, 30, 'big'), f(5.1, 7, 'noticeable'), f(12, 7, 'noticeable'), f(20, 5.8, 'small')], pacing: [{ atS: 30, endS: 31.2, swings: 14, maxSwingMs: 3 }] },
+    { id: 2, runIndex: 2, name: 'run 2', minutes: 1, small: 1, slow: [f(40, 6, 'small')], pacing: [] },
+  ];
+  const out = stutterList(runs);
+  assert.deepEqual(out.rows.map((r) => [r.runIndex, r.atS, r.label, r.size]), [[1, 5, 'unknown', 'big'], [1, 30, 'pacing', null]]);
+  assert.equal(out.rows[0].frames, 2, 'the hitch next to it is part of the stutter');
+  assert.equal(out.rows[1].cause, 'Uneven pacing');
+  assert.match(out.rows[1].why, /swung fast-slow 14 times in 1\.2 s, by up to 3\.0 ms/);
+  assert.equal(out.rows[1].tip, null);
+  assert.equal(out.small, 3);
+});
+
+test('stutter list: a This-driver spot ignores the other driver’s small hitches there', () => {
+  const { stutterList } = require('../shared/stutters.cjs');
+  const f = (atS, ms, size, label) => ({ atS, ms, typicalMs: 4, gpuBusy: null, side: null, clock: null, usualClock: null, reasons: null, label, size });
+  const runs = [1, 2].map((i) => ({ id: i, runIndex: i, name: `run ${i}`, minutes: 1, slow: [f(10 + i * 0.1, 30, 'big', 'scene')], pacing: [] }));
+  const smoothish = { version: '600.01', runs: [{ minutes: 1, slow: [f(10.1, 6, 'small', 'unknown')] }, { minutes: 1, slow: [] }] };
+  const out = stutterList(runs, smoothish);
+  assert.equal(out.rows.length, 1);
+  assert.equal(out.rows[0].label, 'driver');
+  assert.equal(out.rows[0].size, 'big');
+  const bumpy = { version: '600.01', runs: [{ minutes: 1, slow: [f(10.1, 20, 'big', 'unknown')] }, { minutes: 1, slow: [] }] };
+  assert.equal(stutterList(runs, bumpy).rows.length, 0, 'the other driver stutters there too: a benchmark scene');
+});
+
+test('stutter list: a spot only this driver has is listed only when it’s big', () => {
+  const { stutterList } = require('../shared/stutters.cjs');
+  const f = (atS, ms, size) => ({ atS, ms, typicalMs: 3, gpuBusy: null, side: null, clock: null, usualClock: null, reasons: null, label: 'scene', size });
+  const runs = [1, 2].map((i) => ({ id: i, runIndex: i, name: `run ${i}`, minutes: 1, slow: [f(10 + i * 0.1, 8, 'noticeable')], pacing: [] }));
+  const out = stutterList(runs, { version: '600.01', runs: [{ minutes: 1, slow: [] }] });
+  assert.equal(out.rows.length, 0);
+  assert.equal(out.scenes.length, 0);
+});
+
+// --- Watch a game (1.1.0) ---------------------------------------------------
+const { ResultsDb } = require('../main/db.cjs');
+const path = require('node:path');
+const tmpDirs = require('./tmpdir.cjs');
+const made = [];
+const tmp = () => { const d = tmpDirs.tempDir('v110w'); made.push(d); return d; };
+require('node:test').after(() => { for (const d of made) tmpDirs.removeDir(d); });
+
+test('watch: pauses of 2 s or more are left out of the numbers and listed', () => {
+  const { analyzeRun } = require('../shared/smoothness.cjs');
+  const ft = Array.from({ length: 6000 }, (_, i) => 4 + (i % 7) * 0.05);
+  ft[2000] = 3500; // a loading screen
+  ft[4000] = 30; // a stutter
+  const a = analyzeRun(ft, { pauseMs: 2000 });
+  assert.deepEqual(a.pauses.map((p) => p.ms), [3500]);
+  assert.ok(a.slow.some((f) => f.ms === 30));
+  assert.ok(!a.slow.some((f) => f.ms === 3500));
+  const all = ft.reduce((s, v) => s + v, 0);
+  assert.ok(Math.abs(a.minutes * 60000 - (all - 3500)) < 1, 'minutes without the pause');
+  assert.equal(analyzeRun(ft).pauses, undefined, 'benchmarks have no pauses key');
+});
+
+test('watch: the FPS line skips pauses but keeps their time', () => {
+  const { fpsOverTime } = require('../shared/frametimes.cjs');
+  const ft = [...Array(500).fill(10), 3000, ...Array(500).fill(10)];
+  const g = fpsOverTime(ft, { pauseMs: 2000 });
+  assert.ok(g.fps.every((v) => v > 90 && v < 110), JSON.stringify(g.fps));
+  assert.ok(g.t[g.t.length - 1] > 12.9, 'time runs on through the pause');
+  assert.ok(Math.min(...fpsOverTime(ft).fps) < 5, 'without pauseMs it dips');
+});
+
+test('watch: the live count catches big stutters only, once each, and resets after a pause', () => {
+  const { liveCounter } = require('../main/watch.cjs');
+  const c = liveCounter(1000 / 240);
+  for (let i = 0; i < 1000; i++) c.add(4.2);
+  c.add(14); // 3.3× but only 3.4 refreshes at 240 Hz: big
+  for (let i = 0; i < 300; i++) c.add(4.2);
+  c.add(8); // small
+  c.add(40); c.add(40); // one stutter: within 0.5 s of each other
+  for (let i = 0; i < 300; i++) c.add(4.2);
+  c.add(2500); // a pause
+  c.add(30); // just after a pause: no middle yet, not counted
+  for (let i = 0; i < 300; i++) c.add(4.2);
+  assert.equal(c.count, 2);
+  const c60 = liveCounter(1000 / 60);
+  for (let i = 0; i < 500; i++) c60.add(4.2);
+  c60.add(40); // 3 refreshes at 60 Hz are 50 ms
+  assert.equal(c60.count, 0);
+});
+
+test('watch: the notification', () => {
+  const { watchNotice, toastXml, linkPage } = require('../shared/notify.cjs');
+  const n = watchNotice({ name: 'Arc Raiders', endedHow: 'closed', sum: { stutters: 12, withTip: 3 }, durationS: 2700 });
+  assert.deepEqual(n, { title: 'Watch finished · Arc Raiders', body: '12 stutters, 3 with a fix tip · 45 min', link: 'driverduel://stutters' });
+  assert.equal(watchNotice({ name: 'X', endedHow: 'closed', sum: { stutters: 0, withTip: 0 }, durationS: 20 }).body, '0 stutters · 1 min');
+  assert.match(watchNotice({ name: 'X', endedHow: 'limit', sum: { stutters: 1, withTip: 0 }, durationS: 14400 }).body, /^Stopped after 4 hours.*\n1 stutter · 240 min$/);
+  assert.deepEqual(watchNotice({ name: 'X', error: 'X drew no frames while watched. If it opened through a launcher…' }), { title: 'Watch ended · X', body: 'X drew no frames while watched.', link: 'driverduel://stutters' });
+  assert.equal(watchNotice({ name: 'X', endedHow: 'cancelled', sum: null }), null, 'cancelled while waiting: none');
+  assert.match(toastXml(n), /launch="driverduel:\/\/stutters"/);
+  assert.match(toastXml({ title: 'a', body: 'b' }), /launch="driverduel:\/\/test"/);
+  assert.equal(linkPage('driverduel://stutters/'), 'stutters');
+  assert.equal(linkPage('DriverDuel://Test'), 'test');
+  assert.equal(linkPage('driverduel://other'), null);
+  assert.equal(linkPage('--data-dir'), null);
+});
+
+test('watch: saved, listed without its frames, read back, deleted', () => {
+  const dir = tmp();
+  const db = new ResultsDb(path.join(dir, 'r.db'));
+  const ft = Array.from({ length: 3000 }, () => 4.1);
+  const id = db.insertWatch({ startedAt: 5, name: 'G', exe: 'g.exe', frameTimes: ft, slowFrames: [{ atS: 1, ms: 30, typicalMs: 4, side: 'gpu' }], pacing: [], pauses: [{ atS: 2, ms: 2100 }], clues: { busy: [] }, smoothGpu: true, durationS: 12.3, detectV: 2 });
+  const [w] = db.listWatches();
+  assert.equal(w.id, id);
+  assert.equal(w.frameTimes, undefined);
+  assert.equal(w.smoothGpu, true);
+  assert.deepEqual(w.pauses, [{ atS: 2, ms: 2100 }]);
+  const d = db.watchData(id);
+  assert.equal(d.frameTimes.length, 3000);
+  assert.ok(Math.abs(d.frameTimes[0] - 4.1) < 1e-5);
+  assert.equal(d.slowFrames[0].ms, 30);
+  assert.deepEqual(d.clues, { busy: [] });
+  assert.ok(db.deleteWatch(id));
+  assert.equal(db.getWatch(id), null);
+  assert.equal(db.watchData(id), null);
+  db.close();
+});
+
+test('watch: its list and tips are said for a game; no benchmark labels', () => {
+  const dir = tmp();
+  const { Service } = require('../main/service.cjs');
+  const svc = new Service({ dataDir: dir, appToolsDir: dir, defaultResolution: { width: 2560, height: 1440, refreshHz: 240 } });
+  const { analyzeRun } = require('../shared/smoothness.cjs');
+  const ft = Array.from({ length: 20000 }, (_, i) => 4.2 + (i % 5) * 0.04);
+  ft[3000] = 40; ft[9000] = 45;
+  const a = analyzeRun(ft, { pauseMs: 2000 });
+  const id = svc.db.insertWatch({ startedAt: 1, name: 'G', frameTimes: ft, slowFrames: a.slow, pacing: a.pacing, pauses: a.pauses, durationS: a.minutes * 60, steadyPct: a.steadyPct, smoothGpu: false, refreshHz: 240, detectV: 2,
+    clues: { busy: [{ atS: a.slow[0].atS, pct: 40, proc: 'discord', label: 'Discord' }], windows: [{ atS: a.slow[1].atS - 0.1, proc: 'steamwebhelper', label: 'Steam' }], events: [], gpu: [] } });
+  const g = svc.watchGraph(id);
+  assert.equal(g.smooth.stutters, 2);
+  assert.deepEqual(g.stutters.rows.map((r) => r.tip), ['Close Discord while you play.', 'Close Steam, or turn off its pop-ups while you play.']);
+  assert.ok(g.stutters.rows.every((r) => !['scene', 'first-run', 'driver'].includes(r.label)));
+  assert.equal(g.fixes.length, 2);
+  const [sum] = svc.watchList();
+  assert.equal(sum.smooth.withTip, 2);
+  svc.db.close();
+});

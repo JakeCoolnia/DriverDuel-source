@@ -17,7 +17,7 @@
 //             driver or hardware report)
 //   then smoothness.cjs's own: first-run, clock, game, gpu, unknown.
 
-const { LABEL_TEXT } = require('./smoothness.cjs');
+const { LABEL_TEXT, SLOW_FACTOR, SIZE_RANK } = require('./smoothness.cjs');
 
 const SAME_STUTTER_S = 0.5; // slow frames this close are one stutter (as countStutters)
 const SAME_SPOT_S = 0.5; // the same spot in another run (as smoothness.cjs)
@@ -213,12 +213,41 @@ function explain(g, clues, { otherGpu = [] } = {}) {
   }
 }
 
+// Deep tracing (1.1.0, shared/deep.cjs): its verdict on a stutter's frames
+// (saved with the run, by each slow frame's time), the best one of the group.
+// A Likely cause replaces a cause that only goes by timing (GPU busy or idle,
+// or not clear); otherwise it's added as more evidence.
+const WEAK = new Set(['unknown', 'game', 'gpu']);
+const RANKS = { likely: 2, possible: 1 };
+function deepOf(g, deep) {
+  if (!deep || !Array.isArray(deep.byAt)) return null;
+  let best = null;
+  for (const f of g.frames) {
+    const hit = deep.byAt.find((x) => Math.abs(x.atS - f.atS) <= 0.002);
+    const c = hit && hit.causes[0];
+    if (c && (!best || RANKS[c.confidence] > RANKS[best.confidence] || (c.confidence === best.confidence && c.ms > best.ms))) best = c;
+  }
+  return best;
+}
+function withDeep(e, g, deep) {
+  const d = deepOf(g, deep);
+  if (!d) return e;
+  const said = `deep trace, ${d.confidence}: ${d.evidence}`;
+  if (d.confidence === 'likely' && WEAK.has(e.label)) {
+    return { label: 'deep', cause: d.cause, why: said, tip: d.tip || e.tip, deep: { kind: d.kind, confidence: d.confidence } };
+  }
+  return { ...e, why: `${e.why}; ${said}`, tip: e.tip || d.tip, deep: { kind: d.kind, confidence: d.confidence } };
+}
+
 const WORDS = {
   ...LABEL_TEXT,
   driver: 'This driver',
   window: 'Another window',
   event: 'Windows event',
+  pacing: 'Uneven pacing',
 };
+const marked = (f) => f.ms >= f.typicalMs * SLOW_FACTOR; // scene matching uses these (smoothness.cjs)
+const biggest = (frames) => frames.reduce((b, f) => (SIZE_RANK[f.size] > SIZE_RANK[b] ? f.size : b), 'small');
 
 /**
  * The list for one driver on one benchmark.
@@ -226,10 +255,13 @@ const WORDS = {
  *          { id, runIndex, name ('run 2' or with its test), minutes, slow, clues }
  *   other  the other driver's runs on the same benchmark settings (or null):
  *          { version, runs: [{ minutes, slow }] }
- * Returns { rows, scenes: [{ atS, runs }], more, hasClues }; rows are oldest
- * run first, then by time, each { n, runId, runIndex, run, atS, endS, ms,
- * typicalMs, frames, label, cause, why, tip }; a 'driver' row covers a spot in
- * several runs (runIds, run names joined).
+ * Returns { rows, scenes: [{ atS, runs }], more, hasClues, small }; rows are
+ * oldest run first, then by time, each { n, runId, runIndex, run, atS, endS,
+ * ms, typicalMs, frames, size, label, cause, why, tip }; a 'driver' row covers
+ * a spot in several runs (runIds, run names joined); a 'pacing' row is a
+ * stretch of uneven pacing (swings, maxSwingMs; ms is its length). Since
+ * 1.1.0 only big stutters are rows: noticeable and small hitches are counted
+ * (small, from labelRuns), not listed.
  */
 function stutterList(runs, other = null) {
   const rows = [];
@@ -237,7 +269,7 @@ function stutterList(runs, other = null) {
   // Repeated spots (smoothness.cjs's "scene"): a benchmark scene, unless only
   // this driver has it. Every run's scene frames, in time order; frames within
   // 0.5 s of the one before are the same spot.
-  const frames = runs.flatMap((r) => r.slow.filter((f) => f.label === 'scene').map((f) => ({ f, run: r }))).sort((x, y) => x.f.atS - y.f.atS);
+  const frames = runs.flatMap((r) => r.slow.filter((f) => f.label === 'scene' && marked(f)).map((f) => ({ f, run: r }))).sort((x, y) => x.f.atS - y.f.atS);
   const spots = [];
   for (const x of frames) {
     const last = spots[spots.length - 1];
@@ -248,34 +280,46 @@ function stutterList(runs, other = null) {
     const inRuns = [...new Set(s.list.map((x) => x.run))].sort((p, q) => p.runIndex - q.runIndex);
     const covered = otherRuns.filter((r) => r.minutes * 60 > s.toS + 1);
     const smoothThere = covered.length >= 1 && covered.length === otherRuns.length
-      && covered.every((r) => !r.slow.some((f) => f.atS >= s.atS - SAME_SPOT_S && f.atS <= s.toS + SAME_SPOT_S));
+      && covered.every((r) => !r.slow.some((f) => marked(f) && f.atS >= s.atS - SAME_SPOT_S && f.atS <= s.toS + SAME_SPOT_S));
     if (!smoothThere) { scenes.push({ atS: s.atS, runs: inRuns.length }); continue; }
     const worst = s.list.reduce((m, x) => (x.f.ms > m.f.ms ? x : m));
-    const own = s.list.filter((x) => x.run === worst.run).map((x) => x.f);
+    const own = worst.run.slow.filter((f) => f.label === 'scene' && f.atS >= s.atS - SAME_SPOT_S && f.atS <= s.toS + SAME_SPOT_S);
     const g = groupFrames(own).find((y) => y.frames.includes(worst.f));
+    if (biggest(g.frames) !== 'big') continue; // a repeated small hitch: not a stutter
     rows.push({
       runId: worst.run.id, runIndex: worst.run.runIndex, runIds: inRuns.map((r) => r.id),
       run: inRuns.length === runs.length && runs.length > 1 ? `all ${runs.length} runs` : inRuns.map((r) => r.name).join(', '),
       atS: worst.f.atS, endS: g.endS, ms: worst.f.ms, typicalMs: worst.f.typicalMs, frames: g.frames.length,
-      label: 'driver',
+      size: biggest(g.frames), label: 'driver',
       why: `at the same spot in ${inRuns.length} of this driver’s runs, while ${other.version} is smooth there in all ${otherRuns.length === 1 ? 'its run' : `${otherRuns.length} of its runs`}`,
       tip: 'Nothing to fix on the PC: this stutter comes with the driver.',
     });
   }
-  // Everything else: one row per stutter, in each run.
+  // Everything else: one row per big stutter, and per stretch of uneven pacing, in each run.
   for (const r of runs) {
     for (const g of groupFrames(r.slow.filter((f) => f.label !== 'scene'))) {
-      const e = explain(g, r.clues);
-      rows.push({ runId: r.id, runIndex: r.runIndex, run: r.name, atS: g.atS, endS: g.endS, ms: g.worst.ms, typicalMs: g.worst.typicalMs, frames: g.frames.length, ...e });
+      if (!g.frames.some((f) => f.size === 'big')) continue;
+      const e = withDeep(explain(g, r.clues), g, r.deep);
+      rows.push({ runId: r.id, runIndex: r.runIndex, run: r.name, atS: g.atS, endS: g.endS, ms: g.worst.ms, typicalMs: g.worst.typicalMs, frames: g.frames.length, size: 'big', ...e });
+    }
+    for (const p of r.pacing || []) {
+      const len = p.endS - p.atS;
+      rows.push({
+        runId: r.id, runIndex: r.runIndex, run: r.name, atS: p.atS, endS: p.endS, ms: len * 1000, typicalMs: null, frames: p.swings,
+        size: null, label: 'pacing', swings: p.swings, maxSwingMs: p.maxSwingMs,
+        why: `frames swung fast-slow ${p.swings} times in ${len.toFixed(1)} s, by up to ${p.maxSwingMs.toFixed(1)} ms`,
+        tip: null,
+      });
     }
   }
   const order = new Map(runs.map((r, i) => [r.id, i]));
   rows.sort((a, b) => (order.get(a.runId) - order.get(b.runId)) || (a.atS - b.atS));
   const shown = rows.slice(0, MAX_ROWS).map((x, i) => ({
     n: i + 1, ...x, atS: Math.round(x.atS * 100) / 100, endS: Math.round(x.endS * 100) / 100,
-    ms: Math.round(x.ms * 10) / 10, typicalMs: Math.round(x.typicalMs * 100) / 100, cause: WORDS[x.label],
+    ms: Math.round(x.ms * 10) / 10, typicalMs: x.typicalMs == null ? null : Math.round(x.typicalMs * 100) / 100, cause: x.cause || WORDS[x.label],
   }));
-  return { rows: shown, more: rows.length - shown.length, scenes, hasClues: runs.some((r) => r.clues) };
+  const small = runs.reduce((n, r) => n + (r.small || 0), 0);
+  return { rows: shown, more: rows.length - shown.length, scenes, hasClues: runs.some((r) => r.clues), small, deep: runs.some((r) => r.deep && r.deep.ok) };
 }
 
 module.exports = { busyProgram, stutterList, runClues, classifyActivity, activitySpans, groupFrames, explain, WORDS };

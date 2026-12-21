@@ -32,6 +32,9 @@ export async function budgets() {
   // Loaded when a frame-time graph first opens (renderer/graph.js), not at start.
   const graphKB = kb(['renderer/graph.js']);
   await c.check(`frame-time graph code ${graphKB.toFixed(1)} KB (limit ${BUDGET.graphCodeKB} KB)`, () => assert.ok(graphKB <= BUDGET.graphCodeKB));
+  // Loaded when Stutter Detection first opens (renderer/stutterpage.js).
+  const pageKB = kb(['renderer/stutterpage.js']);
+  await c.check(`Stutter Detection page code ${pageKB.toFixed(1)} KB (limit ${BUDGET.stutterPageKB} KB)`, () => assert.ok(pageKB <= BUDGET.stutterPageKB));
 
   const data = tempDir('budget');
   // Saved like runs from before 1.0.8: the start must not wait while their smoothness is worked out.
@@ -53,6 +56,12 @@ export async function budgets() {
       ts.sort((a, b) => a - b); return { ms: Math.round(ts[2]), kb: Math.round(size / 1024) };`);
     await c.check(`frame-time graph: ${g.ms} ms (limit ${BUDGET.frameGraphMs} ms)`, () => assert.ok(g.ms <= BUDGET.frameGraphMs));
     await c.check(`frame-time graph data: ${g.kb} KB (limit ${BUDGET.frameGraphKB} KB)`, () => assert.ok(g.kb <= BUDGET.frameGraphKB));
+
+    // Every driver and benchmark, with each one's stutter list for What to fix
+    // (once the older runs' smoothness is worked out: the page waits for that).
+    await until(page, 'return window.gdt.stutterOverview().then((o) => !o.pending)', 60000, 'smoothness worked out');
+    const ovMs = await page.eval('const ts = []; for (let i = 0; i < 5; i++) { const t = performance.now(); await window.gdt.stutterOverview(); ts.push(performance.now() - t); } ts.sort((a, b) => a - b); return Math.round(ts[2]);');
+    await c.check(`Stutter Detection overview, 30 drivers: ${ovMs} ms (limit ${BUDGET.stutterOverviewMs} ms)`, () => assert.ok(ovMs <= BUDGET.stutterOverviewMs));
 
     const renderMs = await page.eval(`
       for (const v of ['614.09', '621.24', '617.14']) document.querySelector('[data-expand="' + v + '"]').click();

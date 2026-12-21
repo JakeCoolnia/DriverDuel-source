@@ -15,7 +15,28 @@ const { fpsOverTime, representativeRun } = require('../shared/frametimes.cjs');
 const { methodCheck, methodNote, METHOD_MARKS, RETEST_AFTER } = require('../shared/method.cjs');
 const { parseChangelog, whatsNew } = require('../shared/whatsnew.cjs');
 const { findStalls, compareStalls, stallHits, stallNote } = require('../shared/stalls.cjs');
-const { analyzeRun, labelRuns, describeSlow, median } = require('../shared/smoothness.cjs');
+const { analyzeRun, labelRuns, describeSlow, median, DETECT_VERSION } = require('../shared/smoothness.cjs');
+const { Watcher, PAUSE_MS } = require('./watch.cjs');
+const { startTracer } = require('./tracer.cjs');
+const { deepAt } = require('../shared/deep.cjs');
+// A chart mark (and the causes table) says what the Stutters list says: a
+// likely cause from deep tracing replaces a timing-only label.
+const WEAK_LABELS = new Set(['unknown', 'game', 'gpu']);
+function deepMark(f, atS, deep) {
+  const c = deepAt(deep, atS);
+  const top = c && c[0];
+  if (top && top.confidence === 'likely' && WEAK_LABELS.has(f.label)) {
+    f.label = 'deep';
+    f.cause = top.cause;
+    f.detail = `deep trace: ${top.evidence}`;
+  }
+  return f;
+}
+// Deep tracing in DriverDuel's own benchmark tests (the light set): on, as
+// its cost couldn't be seen in the scores (FurMark GL on the user's PC,
+// 2026-12-21, 9 runs each way: average −0.02%, 1% low +0.04%, 0.1% low
+// −0.44%, all inside the runs' own spread).
+const DEEP_IN_TESTS = true;
 const { stutterList } = require('../shared/stutters.cjs');
 const { driftCheck, normalizeRemindDays, REMIND_CHOICES } = require('../shared/drift.cjs');
 const { windowsBuild } = require('./system.cjs');
@@ -50,6 +71,16 @@ const SMOOTH_SLICE_MS = 40;
 // "18 Dec, 7:42 pm" for naming a run's test; one formatter, as making one per run is slow.
 const RUN_WHEN = new Intl.DateTimeFormat([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 
+// The benchmark fix tips, said for a game (Watch a game): "Close Discord
+// before testing." → "Close Discord while you play.".
+function playTip(tip) {
+  return tip
+    .replace(/ before testing\./, ' while you play.')
+    .replace(/ while testing /, ' while you play ')
+    .replace(/, or test when no scan is due\./, ', or play when no scan is due.')
+    .replace(/don’t click or type anything until the test ends\./, 'turn off its pop-ups while you play.');
+}
+
 class Service {
   constructor({ dataDir, appToolsDir, defaultResolution }) {
     fs.mkdirSync(dataDir, { recursive: true });
@@ -57,6 +88,7 @@ class Service {
     this.appToolsDir = appToolsDir;
     this.defaultResolution = defaultResolution || { width: DEFAULTS.width, height: DEFAULTS.height };
     this.elevated = isElevated();
+    this.reallyElevated = this.elevated; // --pretend-admin changes elevated, not this
     this.tools = locateAll(this.settings(), appToolsDir);
     this.runner = new Runner({ db: this.db, tools: this.tools });
     this.runner.workDir = dataDir; // Heaven gets its settings file here
@@ -70,6 +102,17 @@ class Service {
     this.gpuPath.then((p) => { this.gpuPathFound = p; });
     this.runner.gpuPath = this.gpuPath;
     this.folder = null;
+    // Watch a game (1.1.0): never at the same time as a test.
+    this.watcher = new Watcher({
+      db: this.db, tools: () => this.tools, isTestRunning: () => this.runner.active,
+      refreshHz: () => this.defaultResolution.refreshHz || 60,
+    });
+    this.runner.watching = () => this.watcher.busy;
+    // Deep tracing in benchmark runs: off until its cost is shown to be invisible in the scores.
+    this.runner.makeTracer = startTracer;
+    // Only with real admin rights (a kernel trace needs them); test copies that
+    // pretend to be admin go without, so their runs don't each say it didn't run.
+    this.runner.deepTests = () => DEEP_IN_TESTS && this.reallyElevated;
   }
 
   settings() {
@@ -219,16 +262,21 @@ class Service {
     if (!run) return null;
     const pack = (r) => {
       const ft = this.db.frameTimes(r.id);
+      const deep = this.db.runDeep(r.id);
       const group = this.scoredRuns(runs, r.driverVersion, r.benchKey);
       const inGroup = group.some((x) => x.id === r.id);
       const smooth = (inGroup ? this.smoothRuns(group, true).find((x) => x && x.id === r.id) : this.smoothRuns([r], true)[0]) || null;
       return {
         smooth: smooth && { steadyPct: smooth.steadyPct, stuttersPerMin: smooth.stuttersPerMin, stutters: smooth.stutters, counts: smooth.counts, hasGpu: smooth.hasGpu,
+          small: smooth.small, smallPerMin: smooth.smallPerMin, pacing: smooth.pacing, pacingPerMin: smooth.pacingPerMin, lostMsPerMin: smooth.lostMsPerMin,
+          refreshHz: smooth.refreshMs ? Math.round(1000 / smooth.refreshMs) : null, refreshGuessed: !!smooth.refreshGuessed,
           // Scene cuts (Heaven has ~120 a run) need no words: the window says those itself.
-          slow: smooth.slow.map((s) => {
+          // Marked on the chart: big ones only (stutters and benchmark scene
+          // cuts); the many small hitches are a count, not marks.
+          slow: smooth.slow.filter((s) => s.size === 'big').map((s) => {
             const f = { t: s.atS, ms: +s.ms.toFixed(1), typicalMs: +s.typicalMs.toFixed(2), label: s.label };
             if (s.label !== 'scene') [f.cause, f.detail] = describeSlow(s, group.length - 1);
-            return f;
+            return deepMark(f, s.atS, deep);
           }) },
         otherRuns: Math.max(0, group.length - (group.some((x) => x.id === r.id) ? 1 : 0)),
         run: { id: r.id, version: r.driverVersion, benchKey: r.benchKey, benchName: r.benchName, runIndex: r.runIndex, startedAt: r.startedAt,
@@ -259,7 +307,7 @@ class Service {
     const name = (r) => (tests > 1 ? `run ${r.runIndex} (${RUN_WHEN.format(new Date(r.startedAt))})` : `run ${r.runIndex}`);
     const minutes = (r) => { const a = this.smoothOf(r, true); return a ? a.minutes : 0; };
     const smooth = this.smoothRuns(list, true);
-    const mine = list.map((r, i) => smooth[i] && { id: r.id, runIndex: r.runIndex, name: name(r), minutes: minutes(r), slow: smooth[i].slow, clues: this.db.runClues(r.id) }).filter(Boolean);
+    const mine = list.map((r, i) => smooth[i] && { id: r.id, runIndex: r.runIndex, name: name(r), minutes: minutes(r), slow: smooth[i].slow, small: smooth[i].small, pacing: smooth[i].pacing, clues: this.db.runClues(r.id), deep: this.db.runDeep(r.id) }).filter(Boolean);
     if (!mine.length) return null;
     let other = null;
     if (otherVersion) {
@@ -268,7 +316,148 @@ class Service {
       const oruns = og.map((r, i) => os[i] && { minutes: minutes(r), slow: os[i].slow }).filter(Boolean);
       if (oruns.length) other = { version: otherVersion, runs: oruns };
     }
-    return { ...stutterList(mine, other), runs: mine.length, version: run.driverVersion, other: other ? other.version : null };
+    return {
+      ...stutterList(mine, other), runs: mine.length, version: run.driverVersion, other: other ? other.version : null,
+      lostMsPerMin: median(smooth.filter(Boolean).map((x) => x.lostMsPerMin)), // as the overview refreshGuessed: smooth.some((x) => x && x.refreshGuessed),
+      refreshHz: (smooth.find(Boolean) || {}).refreshMs ? Math.round(1000 / smooth.find(Boolean).refreshMs) : null,
+    };
+  }
+
+  /**
+   * The Stutter Detection page (1.1.0): one row per driver and benchmark
+   * (counted, uncapped runs), and the What to fix box: fix tips across every
+   * stutter, grouped, most stutters first. Uses only runs whose smoothness is
+   * worked out already, so it never holds up the window; pending says some
+   * aren't yet (the window is told when they are, as for the leaderboard).
+   */
+  stutterOverview() {
+    this.labelCache = new Map();
+    try {
+      return this.stutterOverviewNow();
+    } finally {
+      this.labelCache = null;
+    }
+  }
+
+  stutterOverviewNow() {
+    const runs = this.scoringRuns();
+    const baseline = this.leaderboardBaseline(runs);
+    const pairs = new Map();
+    for (const r of runs) {
+      if (!r.valid || r.isWarmup || r.capped) continue;
+      const k = `${r.driverVersion}\n${r.benchKey}`;
+      if (!pairs.has(k)) pairs.set(k, { version: r.driverVersion, benchKey: r.benchKey, benchName: r.benchName });
+    }
+    const ready = (version, benchKey) => {
+      const group = this.scoredRuns(runs, version, benchKey);
+      const s = this.smoothRuns(group);
+      return s.some(Boolean) ? { group, s } : null;
+    };
+    const rows = [];
+    const fixes = new Map();
+    let pending = false;
+    let guessed = false;
+    for (const p of pairs.values()) {
+      const mine = ready(p.version, p.benchKey);
+      if (!mine) { pending = true; rows.push({ ...p, runs: this.scoredRuns(runs, p.version, p.benchKey).length, smooth: null }); continue; }
+      const s = mine.s.filter(Boolean);
+      guessed ||= s.some((x) => x.refreshGuessed);
+      const med = (k) => median(s.map((x) => x[k]));
+      const other = baseline && baseline !== p.version && ready(baseline, p.benchKey) ? baseline : null;
+      const list = this.stutters(mine.group[mine.group.length - 1], runs, other);
+      const rows0 = list ? list.rows : [];
+      const tipped = rows0.filter((x) => x.tip && x.label !== 'driver' && x.label !== 'pacing');
+      rows.push({
+        ...p, runs: s.length, baseline: p.version === baseline,
+        smooth: { stuttersPerMin: med('stuttersPerMin'), smallPerMin: med('smallPerMin'), pacingPerMin: med('pacingPerMin'), lostMsPerMin: med('lostMsPerMin'), steadyPct: med('steadyPct') },
+        stutters: rows0.filter((x) => x.label !== 'pacing').length, withTip: tipped.length,
+      });
+      for (const x of tipped) {
+        // Without GPU numbers the tip still comes from a busy program: say that, not “Unknown”.
+        if (!fixes.has(x.tip)) fixes.set(x.tip, { tip: x.tip, cause: x.label === 'unknown' ? 'a busy program' : x.cause, stutters: 0, where: new Map() });
+        const f = fixes.get(x.tip);
+        f.stutters++;
+        const w = `${p.version}\n${p.benchKey}`;
+        if (!f.where.has(w)) f.where.set(w, { version: p.version, benchKey: p.benchKey, benchName: p.benchName, stutters: 0 });
+        f.where.get(w).stutters++;
+      }
+    }
+    const fixList = [...fixes.values()].sort((a, b) => b.stutters - a.stutters || a.tip.localeCompare(b.tip))
+      .map((f) => ({ ...f, where: [...f.where.values()].sort((a, b) => b.stutters - a.stutters) }));
+    return { rows, fixes: fixList, baseline, pending, refreshGuessed: guessed, refreshHz: this.refreshOf({}).hz };
+  }
+
+  // --- Watch a game (1.1.0) ---
+
+  // A watch labelled like a run (shared/smoothness.cjs labelRuns): one run on
+  // its own, so no benchmark-scene or first-run labels.
+  watchSmooth(w, data = this.db.watchData(w.id)) {
+    if (!data || !Number.isFinite(w.durationS)) return null;
+    const analysis = { steadyPct: w.steadyPct, minutes: w.durationS / 60, slow: data.slowFrames, pacing: data.pacing, hasGpu: w.smoothGpu };
+    return labelRuns([{ index: 1, analysis, refreshMs: 1000 / (w.refreshHz || this.refreshOf({}).hz) }])[0];
+  }
+
+  // Watched games, newest first, with their numbers (kept: a watch never changes).
+  watchList() {
+    if (!this.watchSums) this.watchSums = new Map();
+    return this.db.listWatches().map((w) => {
+      if (!this.watchSums.has(w.id)) {
+        const s = this.watchSmooth(w);
+        const list = s ? this.watchStutters(w, s) : null;
+        this.watchSums.set(w.id, s && {
+          stuttersPerMin: s.stuttersPerMin, smallPerMin: s.smallPerMin, pacingPerMin: s.pacingPerMin, lostMsPerMin: s.lostMsPerMin, steadyPct: s.steadyPct,
+          stutters: s.stutters, withTip: list ? list.rows.filter((x) => x.tip && x.label !== 'pacing').length : 0,
+        });
+      }
+      return { ...w, smooth: this.watchSums.get(w.id) };
+    });
+  }
+
+  watchStutters(w, s, data = null) {
+    const d = data || this.db.watchData(w.id);
+    const mine = [{ id: w.id, runIndex: 1, name: 'this watch', minutes: w.durationS / 60, slow: s.slow, small: s.small, pacing: s.pacing, clues: d ? d.clues : null, deep: d ? d.deep : null }];
+    const list = stutterList(mine, null);
+    for (const r of list.rows) if (r.tip) r.tip = playTip(r.tip);
+    return { ...list, runs: 1, version: w.name, other: null, watch: true, deepError: d && d.deep && !d.deep.ok ? d.deep.error : null, lostMsPerMin: s.lostMsPerMin, refreshHz: w.refreshHz || this.refreshOf({}).hz, refreshGuessed: false };
+  }
+
+  // One watch's graph and stutter list, shaped like frameGraph's.
+  watchGraph(id) {
+    const w = this.db.getWatch(id);
+    if (!w) return null;
+    const data = this.db.watchData(w.id);
+    const s = this.watchSmooth(w, data);
+    const stutters = s ? this.watchStutters(w, s, data) : null;
+    const fixes = new Map();
+    for (const x of stutters ? stutters.rows : []) {
+      if (!x.tip || x.label === 'pacing') continue;
+      if (!fixes.has(x.tip)) fixes.set(x.tip, { tip: x.tip, cause: x.label === 'unknown' ? 'a busy program' : x.cause, stutters: 0 });
+      fixes.get(x.tip).stutters++;
+    }
+    const ft = data ? data.frameTimes : [];
+    return {
+      watch: { ...w, pauses: w.pauses || [] },
+      run: { id: w.id, version: w.driverVersion || '—', benchKey: null, benchName: w.name, runIndex: 1, startedAt: w.startedAt,
+        avgFps: w.avgFps, p1Low: w.p1Low, p01Low: w.p01Low, minFps: null, maxFps: null, longestFrameMs: null, frames: w.frames, spikes: null },
+      fps: fpsOverTime(ft, { pauseMs: PAUSE_MS }), // pauses take their time, so the stutter marks line up
+      smooth: s && { steadyPct: s.steadyPct, stuttersPerMin: s.stuttersPerMin, stutters: s.stutters, counts: s.counts, hasGpu: s.hasGpu,
+        small: s.small, smallPerMin: s.smallPerMin, pacing: s.pacing, pacingPerMin: s.pacingPerMin, lostMsPerMin: s.lostMsPerMin,
+        refreshHz: w.refreshHz || null, refreshGuessed: false,
+        slow: s.slow.filter((f) => f.size === 'big').map((f) => {
+          const out = { t: f.atS, ms: +f.ms.toFixed(1), typicalMs: +f.typicalMs.toFixed(2), label: f.label };
+          [out.cause, out.detail] = describeSlow(f, 0);
+          return deepMark(out, f.atS, data && data.deep);
+        }) },
+      stutters,
+      fixes: [...fixes.values()].sort((a, b) => b.stutters - a.stutters),
+      baseline: null,
+      otherRuns: 0,
+    };
+  }
+
+  deleteWatch(id) {
+    if (this.watchSums) this.watchSums.delete(Number(id));
+    return this.db.deleteWatch(id);
   }
 
   // The runs the scores use for one driver and benchmark: counted and uncapped.
@@ -307,15 +496,30 @@ class Service {
     if (this.smoothCache.has(r.id)) return this.smoothCache.get(r.id);
     let a = null;
     const slow = Number.isFinite(r.steadyPct) ? this.db.slowFrames(r.id) : null;
-    if (slow && Number.isFinite(r.durationS)) {
-      a = { steadyPct: r.steadyPct, minutes: r.durationS / 60, slow, hasGpu: r.smoothGpu };
+    if (slow && Number.isFinite(r.durationS) && r.detectV >= DETECT_VERSION) {
+      a = { steadyPct: r.steadyPct, minutes: r.durationS / 60, slow, pacing: this.db.pacing(r.id) || [], hasGpu: r.smoothGpu };
     } else if (!now) {
       this.queueSmooth(r.id);
       return null;
     } else {
       const ft = this.db.frameTimes(r.id);
       a = ft && ft.length >= 2 ? analyzeRun(Array.from(ft)) : null;
-      if (a) this.db.setSmoothness(r.id, { steadyPct: a.steadyPct, slowFrames: a.slow, smoothGpu: false });
+      if (a) {
+        // Worked out again from the frame times (1.1.0's rules, or a run from
+        // before 1.0.8). What was seen at each slow frame (GPU busy, clock) was
+        // saved only for the 1.0.8/1.0.9 rule's slow frames: kept where the same
+        // frame is slow now; the rest have none (timing only).
+        const seen = slow || [];
+        const usualClock = (seen.find((x) => Number.isFinite(x.usualClock)) || {}).usualClock ?? null;
+        a.slow = a.slow.map((f) => {
+          const o = seen.find((x) => Math.abs(x.atS - f.atS) <= 0.002);
+          return o ? { ...f, gpuBusy: o.gpuBusy, side: o.side, clock: o.clock, usualClock: o.usualClock, reasons: o.reasons } : { ...f, usualClock };
+        });
+        a.hasGpu = !!(slow && r.smoothGpu);
+        this.db.setSmoothness(r.id, { steadyPct: a.steadyPct, slowFrames: a.slow, smoothGpu: a.hasGpu, pacing: a.pacing, detectV: DETECT_VERSION });
+      } else if (slow && Number.isFinite(r.durationS)) {
+        a = { steadyPct: r.steadyPct, minutes: r.durationS / 60, slow, pacing: [], hasGpu: r.smoothGpu };
+      }
     }
     this.smoothCache.set(r.id, a);
     return a;
@@ -361,16 +565,44 @@ class Service {
   smoothRuns(runs, now = false) {
     const each = runs.map((r) => this.smoothOf(r, now));
     if (each.some((a, i) => !a && !this.smoothCache.has(runs[i].id))) return runs.map(() => null);
-    const labelled = labelRuns(runs.map((r, i) => ({ index: r.runIndex, test: r.sessionId, analysis: each[i] })));
+    // During one Stutter Detection overview the same runs are labelled once
+    // (it asks for the baseline's runs once per driver); not kept after it,
+    // as every run's slow frames would stay in memory. Callers only read.
+    if (!this.labelCache) return this.labelRunsNow(runs, each);
+    const key = runs.map((r) => r.id).join(',');
+    if (!this.labelCache.has(key)) this.labelCache.set(key, this.labelRunsNow(runs, each));
+    return this.labelCache.get(key);
+  }
+
+  labelRunsNow(runs, each) {
+    const labelled = labelRuns(runs.map((r, i) => ({ index: r.runIndex, test: r.sessionId, analysis: each[i], refreshMs: 1000 / this.refreshOf(r).hz })));
     let k = 0;
-    return runs.map((r, i) => (each[i] ? { id: r.id, ...labelled[k++] } : null));
+    return runs.map((r, i) => (each[i] ? { id: r.id, ...labelled[k++], refreshGuessed: this.refreshOf(r).guessed } : null));
+  }
+
+  /**
+   * The screen's refresh rate during a run, for sizing its stutters: saved with
+   * runs from 1.1.0 on; older runs use the screen's rate now (a guess), or
+   * 60 Hz if that's unknown too.
+   */
+  refreshOf(r) {
+    if (r.refreshHz > 0) return { hz: r.refreshHz, guessed: false };
+    const now = this.defaultResolution && this.defaultResolution.refreshHz;
+    return { hz: now > 0 ? now : 60, guessed: true };
   }
 
   // A driver's smoothness on one benchmark: the median of its counted runs.
   smoothSummary(runs, now = false) {
     const s = this.smoothRuns(runs, now).filter(Boolean);
     if (!s.length) return null;
-    return { runs: s.length, stuttersPerMin: median(s.map((x) => x.stuttersPerMin)), steadyPct: median(s.map((x) => x.steadyPct)) };
+    return {
+      runs: s.length,
+      stuttersPerMin: median(s.map((x) => x.stuttersPerMin)),
+      steadyPct: median(s.map((x) => x.steadyPct)),
+      smallPerMin: median(s.map((x) => x.smallPerMin)),
+      pacingPerMin: median(s.map((x) => x.pacingPerMin)),
+      lostMsPerMin: median(s.map((x) => x.lostMsPerMin)),
+    };
   }
 
   // Same rule as the leaderboard: the chosen baseline if it has results, else the first driver tested.

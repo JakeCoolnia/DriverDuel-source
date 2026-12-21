@@ -1,0 +1,175 @@
+// Watch a game (1.1.0) against a fake game and fake PresentMon: waiting for
+// an .exe to start, following it by pid, the game closing, Stop, a game that
+// draws nothing, and nothing left running afterwards. Uses the real helper
+// (main/foreground.cjs) to find the game by its path. Needs no admin rights.
+//
+//   node test/fake/watch.mjs
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { buildBin, leftovers } from './harness.mjs';
+import { tempDir, removeDir, sweepStale } from '../tmpdir.cjs';
+
+const require = createRequire(import.meta.url);
+sweepStale();
+
+const bin = buildBin();
+const results = [];
+let failed = 0;
+
+function setup(scenario, gameS) {
+  const dir = tempDir(`watch-${scenario}`);
+  const state = path.join(dir, 'state');
+  mkdirSync(state, { recursive: true });
+  Object.assign(process.env, { FAKE_SCENARIO: scenario, FAKE_STATE: state, FAKE_NODE: process.execPath, FAKE_GAME_S: String(gameS), PATH: `${bin};${process.env.PATH}` });
+  const { ResultsDb } = require('../../main/db.cjs');
+  const { Watcher } = require('../../main/watch.cjs');
+  const db = new ResultsDb(path.join(dir, 'results.db'));
+  const w = new Watcher({
+    db, tools: () => ({ presentmon: { path: path.join(bin, 'presentmon.exe') } }), refreshHz: () => 60,
+    readActivity: async () => [], readEvents: async () => [], detect: async () => ({ version: '617.14', gpuName: 'Fake GPU' }),
+  });
+  const states = [];
+  w.on('state', (s) => states.push(s));
+  const ended = new Promise((r) => w.once('end', r));
+  return { dir, db, w, states, ended };
+}
+
+const game = () => spawn(path.join(bin, 'fakegame.exe'), [], { stdio: 'ignore', env: process.env });
+
+async function check(name, fn) {
+  const t = Date.now();
+  try {
+    await fn();
+    results.push(`ok   ${name} (${((Date.now() - t) / 1000).toFixed(1)} s)`);
+  } catch (err) {
+    failed++;
+    results.push(`FAIL ${name}: ${err.stack || err.message}`);
+  }
+  console.log(results[results.length - 1]);
+}
+
+await check('waits for the .exe, watches it, ends when it closes', async () => {
+  const { dir, db, w, states, ended } = setup('watch-game', 26);
+  const exe = path.join(bin, 'fakegame.exe');
+  const s0 = await w.start({ path: exe });
+  assert.equal(s0.phase, 'waiting');
+  assert.ok(w.busy);
+  await new Promise((r) => setTimeout(r, 2500));
+  assert.equal(w.state().phase, 'waiting', 'still waiting: the game isn’t running');
+  game();
+  const e = await ended;
+  assert.equal(e.error, null, e.error);
+  assert.equal(e.endedHow, 'closed');
+  assert.ok(states.some((s) => s.phase === 'watching' && s.fps > 200), 'live FPS shown');
+  const live = Math.max(...states.map((s) => s.stutters || 0));
+  assert.ok(live >= 3, `live stutter count ${live}`);
+  const [row] = db.listWatches();
+  assert.equal(row.name, 'fakegame');
+  assert.equal(row.exe, 'fakegame.exe');
+  assert.equal(row.driverVersion, '617.14');
+  assert.equal(row.endedHow, 'closed');
+  assert.equal(row.detectV, 2);
+  assert.equal(row.pauses.length, 1, JSON.stringify(row.pauses));
+  assert.ok(row.pauses[0].ms > 2400 && row.pauses[0].ms < 2700);
+  assert.ok(row.durationS > 18 && row.durationS < 26, `played ${row.durationS} s (pause left out)`);
+  assert.ok(row.avgFps > 250 && row.avgFps < 350, `avg ${row.avgFps}`);
+  const data = db.watchData(row.id);
+  assert.ok(data.frameTimes.length > 4000);
+  assert.ok(data.clues && Array.isArray(data.clues.windows || []), 'clues saved');
+  // The service's numbers: three big stutters, the pacing stretch.
+  const { Service } = require('../../main/service.cjs');
+  db.close();
+  const svc = new Service({ dataDir: dir, appToolsDir: bin, defaultResolution: { width: 2560, height: 1440, refreshHz: 60 } });
+  const [sum] = svc.watchList();
+  assert.equal(sum.smooth.stutters, 3, JSON.stringify(sum.smooth));
+  const g = svc.watchGraph(row.id);
+  assert.equal(g.smooth.slow.length, 3);
+  assert.ok(g.stutters.rows.some((r) => r.label === 'pacing'), `pacing row: ${g.stutters.rows.map((r) => r.label).join(', ')}`);
+  assert.equal(g.watch.pauses.length, 1);
+  assert.ok(svc.deleteWatch(row.id));
+  assert.equal(svc.watchList().length, 0);
+  svc.db.close();
+  removeDir(dir);
+});
+
+await check('follows a running game by pid; Stop ends and saves it', async () => {
+  const { dir, db, w, ended } = setup('normal', 60);
+  const g = game();
+  await new Promise((r) => setTimeout(r, 1500));
+  await w.start({ pid: g.pid, path: path.join(bin, 'fakegame.exe'), name: 'Fake Game' });
+  assert.equal(w.state().phase, 'watching');
+  await assert.rejects(w.start({ pid: g.pid }), /already running/);
+  await new Promise((r) => setTimeout(r, 6000));
+  assert.ok(w.stop());
+  const e = await ended;
+  assert.equal(e.error, null, e.error);
+  assert.equal(e.endedHow, 'stopped');
+  const [row] = db.listWatches();
+  assert.equal(row.name, 'Fake Game');
+  assert.equal(row.endedHow, 'stopped');
+  assert.ok(row.durationS > 3);
+  assert.equal(w.busy, false);
+  g.kill();
+  await w.shutdown();
+  db.close();
+  removeDir(dir);
+});
+
+await check('Cancel while waiting saves nothing', async () => {
+  const { dir, db, w, ended } = setup('normal', 5);
+  await w.start({ path: path.join(bin, 'fakegame.exe') });
+  await new Promise((r) => setTimeout(r, 1200));
+  assert.ok(w.stop());
+  const e = await ended;
+  assert.equal(e.watch, null);
+  assert.equal(e.error, null);
+  assert.equal(db.listWatches().length, 0);
+  assert.equal(w.busy, false);
+  await w.shutdown();
+  db.close();
+  removeDir(dir);
+});
+
+await check('a game that draws nothing: an error, nothing saved', async () => {
+  const { dir, db, w, ended } = setup('watch-noframes', 5);
+  const g = game();
+  await new Promise((r) => setTimeout(r, 1000));
+  await w.start({ pid: g.pid, path: path.join(bin, 'fakegame.exe'), name: 'Quiet' });
+  const e = await ended;
+  assert.match(e.error || '', /no frames/);
+  assert.equal(db.listWatches().length, 0);
+  await w.shutdown();
+  db.close();
+  removeDir(dir);
+});
+
+await check('a test can’t start while a game is watched, and the other way round', async () => {
+  const { dir, db, ended } = setup('normal', 60);
+  db.close();
+  const { Service } = require('../../main/service.cjs');
+  const svc = new Service({ dataDir: dir, appToolsDir: bin, defaultResolution: { width: 2560, height: 1440, refreshHz: 60 } });
+  svc.tools = { ...svc.tools, presentmon: { path: path.join(bin, 'presentmon.exe') } };
+  const g = game();
+  await new Promise((r) => setTimeout(r, 1000));
+  await svc.watcher.start({ pid: g.pid, path: path.join(bin, 'fakegame.exe'), name: 'Fake' });
+  await assert.rejects(svc.runner.start(['furmark-gl'], {}), /being watched/);
+  svc.watcher.stop();
+  await new Promise((r) => svc.watcher.once('end', r));
+  svc.runner.active = true;
+  await assert.rejects(svc.watcher.start({ pid: g.pid }), /test is running/);
+  svc.runner.active = false;
+  g.kill();
+  await svc.watcher.shutdown();
+  svc.db.close();
+  void ended;
+  removeDir(dir);
+});
+
+await new Promise((r) => setTimeout(r, 1500));
+const left = leftovers(bin);
+if (left.length) { failed++; console.log(`FAIL left running: ${left.map((l) => l.cmd).join(' | ')}`); }
+console.log(`\n${results.length - failed + (left.length ? 1 : 0)}/${results.length} passed${left.length ? ', but processes were left running' : ''}`);
+process.exit(failed ? 1 : 0);

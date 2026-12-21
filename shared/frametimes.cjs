@@ -9,10 +9,12 @@ const { percentile } = require('./metrics.cjs');
  * FPS over the run: the average FPS of each step of time (1 s for most runs,
  * 0.5 s for short ones, longer steps past 10 minutes so there are never more
  * than 600 points), plus the slowest frame in that step for the hover readout.
- * A frame belongs to the step it finishes in.
+ * A frame belongs to the step it finishes in. pauseMs (Watch a game): frames
+ * at least this long (loading screens, menus) take their time on the graph
+ * but don't pull its FPS down; the steps they cover are left out.
  * @returns {{ t: number[], fps: number[], slowMs: number[], stepS: number, durationS: number }}
  */
-function fpsOverTime(frameTimes) {
+function fpsOverTime(frameTimes, { pauseMs = Infinity } = {}) {
   const ft = (frameTimes || []).filter((v) => Number.isFinite(v) && v > 0);
   const total = ft.reduce((s, v) => s + v, 0);
   const empty = { t: [], fps: [], slowMs: [], stepS: 1, durationS: 0 };
@@ -31,6 +33,7 @@ function fpsOverTime(frameTimes) {
     let slow = 0;
     while (i < ft.length && at + ft[i] <= end + 1e-9) {
       at += ft[i];
+      if (ft[i] >= pauseMs) { i++; continue; }
       sum += ft[i];
       if (ft[i] > slow) slow = ft[i];
       count++;

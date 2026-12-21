@@ -11,7 +11,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { ResultsDb } = require('../../main/db.cjs');
 const { computeMetrics } = require('../../shared/metrics.cjs');
-const { analyzeRun } = require('../../shared/smoothness.cjs');
+const { analyzeRun, DETECT_VERSION } = require('../../shared/smoothness.cjs');
+const { deepForRun } = require('../../shared/deep.cjs');
 
 const DAY = 86400000;
 const START = Date.UTC(2026, 10, 18, 9, 0, 0);
@@ -37,17 +38,54 @@ function frames(n, fps, lowFactor, stutter, seed) {
   const out = new Float64Array(n);
   for (let i = 0; i < n; i++) {
     let ft = base * (0.9 + r() * 0.2);
-    // Slow frames (about 2%) set the 1% low; rare stutters the 0.1% low.
+    // Slow frames (about 2%) set the 1% low; rare longer ones the 0.1% low
+    // (under 2.5×, so they never look like a benchmark's scene changes).
     if (r() < 0.02) ft = base * (1.3 + r() * 0.3) / lowFactor;
-    if (r() < 0.003 * stutter) ft = base * (2 + r() * 0.8) / lowFactor;
+    if (r() < 0.003 * stutter) ft = base * (1.9 + r() * 0.5) / lowFactor;
     out[i] = ft;
   }
   return out;
 }
 
+// One long frame at about atS seconds.
+function bigFrame(ft, atS, ms) {
+  let t = 0;
+  for (let i = 0; i < ft.length; i++) { if (t >= atS * 1000) { ft[i] = ms; return; } t += ft[i]; }
+}
+
+// A watched game (Watch a game, 1.1.0): about 3 minutes at 144 FPS with four
+// big stutters (two while Discord was busy), a 3 s loading screen at 60 s and
+// fast-slow pacing at 120 s.
+function addWatch(db, version, at) {
+  const ft = Array.from(frames(26000, 144, 1, 0.3, 991));
+  bigFrame(ft, 20, 45);
+  bigFrame(ft, 45.2, 52);
+  bigFrame(ft, 90, 40);
+  bigFrame(ft, 150, 61);
+  let t = 0;
+  for (let i = 0; i < ft.length; i++) {
+    if (t >= 60000 && t < 60000 + ft[i]) ft[i] = 3000;
+    else if (t >= 120000 && t < 122000) ft[i] = i % 2 ? 4.4 : 9.6;
+    t += ft[i];
+  }
+  const a = analyzeRun(ft, { pauseMs: 2000 });
+  const m = computeMetrics(ft.filter((v) => v < 2000));
+  // Deep tracing saw the Wi-Fi driver's interrupts during the 40 ms stutter.
+  const wifi = a.slow.find((f) => Math.round(f.ms) === 40);
+  const deep = deepForRun({ dpc: [{ at: wifi.atS * 1000 + 30, ms: 21, module: 'Netwtw14.sys' }], isr: [], cs: [], disk: [], hf: [], sc: [], gap: [], stats: {}, names: {} },
+    { slow: a.slow, zeroAt: 0, gamePid: 1, flags: 'full' });
+  db.insertWatch({
+    startedAt: at, endedAt: at + t, exe: 'ArcRaiders.exe', name: 'Demo Game', driverVersion: version, gpuName: 'NVIDIA GeForce RTX 5080', endedHow: 'closed',
+    durationS: a.minutes * 60, frames: m.frames || ft.length, avgFps: m.avgFps, p1Low: m.p1Low, p01Low: m.p01Low, steadyPct: a.steadyPct, smoothGpu: false,
+    refreshHz: 240, presentMode: 'Hardware: Independent Flip (DXGI, sync interval 0, tearing allowed)', detectV: DETECT_VERSION, tempMax: 68,
+    frameTimes: ft, slowFrames: a.slow, pacing: a.pacing, pauses: a.pauses, deep,
+    clues: { busy: [{ atS: 20, pct: 38, proc: 'discord', label: 'Discord' }, { atS: 45.2, pct: 44, proc: 'discord', label: 'Discord' }], windows: [], events: [], gpu: [] },
+  });
+}
+
 // whatsNewSeen: the version whose notes were last shown (null: the What's new card shows).
 const APP_VERSION = require('../../package.json').version;
-function seed(dataDir, { drivers = 4, runs = 3, frameCount = 12000, drift = true, whatsNewSeen = APP_VERSION, smooth = true } = {}) {
+function seed(dataDir, { drivers = 4, runs = 3, frameCount = 12000, drift = true, whatsNewSeen = APP_VERSION, smooth = true, watches = true } = {}) {
   fs.mkdirSync(dataDir, { recursive: true });
   const file = path.join(dataDir, 'results.db');
   for (const f of [file, `${file}-wal`, `${file}-shm`]) fs.rmSync(f, { force: true });
@@ -64,19 +102,26 @@ function seed(dataDir, { drivers = 4, runs = 3, frameCount = 12000, drift = true
       for (let k = 0; k <= runs; k++) {
         const isWarmup = k === 0;
         const ft = frames(isWarmup ? 2000 : frameCount, b.fps * avgF * (1 + ((vi * 7 + k) % 5 - 2) * 0.002), lowF * factor, stutter / factor, seedN++);
+        // The third driver stutters in Heaven (1.1.0's Stutter Detection page):
+        // a big stutter in every run while Discord was busy, one more in run 2
+        // as a window opened. Saved with clues, as 1.0.9 and later save them.
+        const at = 4 + k * 7; // a different moment in each run (the same spot would be a benchmark scene)
+        const clues = !isWarmup && vi === 2 && b.key.startsWith('heaven') ? { busy: [{ atS: at, pct: 41, proc: 'discord', label: 'Discord' }], windows: k === 2 ? [{ atS: 29.8, proc: 'steamwebhelper', label: 'Steam' }] : [], events: [], gpu: [] } : null;
+        if (clues) { bigFrame(ft, at + 0.2, 38); if (k === 2) bigFrame(ft, 30, 31); }
         const m = computeMetrics(ft);
         delete m.medianFrameMs;
         // Saved like a 1.0.8 run (smooth: false saves it like an older run, whose
         // smoothness the app works out in the background).
         if (smooth && !isWarmup) {
           const a = analyzeRun(ft);
-          Object.assign(m, { steadyPct: a.steadyPct, slowFrames: a.slow, smoothGpu: false });
+          Object.assign(m, { steadyPct: a.steadyPct, slowFrames: a.slow, smoothGpu: false, pacing: a.pacing, detectV: DETECT_VERSION, refreshHz: 240 });
         }
         db.insertRun({
           sessionId: id, driverVersion: version, benchKey: b.key, benchName: b.name, runIndex: k, isWarmup, valid: true,
           startedAt: t, source: 'presentmon', exitCode: 0, ...m, frameTimes: isWarmup ? null : ft,
           gpuClockAvg: 2790 + vi * 5, gpuClockMin: 2700, tempMax: 66 + k, powerAvg: 338 + vi, utilAvg: 99, throttle: 'Power limit',
           toolResult: b.key.startsWith('heaven') ? `Heaven's own result: ${(m.avgFps * 0.996).toFixed(1)} FPS average` : null,
+          ...(clues ? { clues } : {}),
         });
         t += 70000;
       }
@@ -105,6 +150,7 @@ function seed(dataDir, { drivers = 4, runs = 3, frameCount = 12000, drift = true
       }
     });
   });
+  if (watches) addWatch(db, versions[versions.length - 1], START + (drivers * 4 + 3) * DAY);
   if (whatsNewSeen) db.setSetting('whatsNewSeen', whatsNewSeen);
   if (drift) {
     // The baseline tested again later, on a newer Windows build: its lows dropped.

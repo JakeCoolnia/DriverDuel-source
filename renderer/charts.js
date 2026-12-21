@@ -160,6 +160,13 @@ export function lineChart({ series, hrefs = [], pins = [], yUnit = 'FPS', height
   const kinds = new Set();
   series.forEach((s, si) => {
     const y = H - m.b - 7 - si * 11;
+    // Uneven pacing (1.1.0): a short bar along the marks row, over its stretch.
+    for (const p of (s.pacing || []).filter((q) => q.endS >= x0 && q.atS <= x1)) {
+      const a = sx(Math.max(p.atS, x0));
+      const b = Math.max(a + 6, sx(Math.min(p.endS, x1)));
+      kinds.add('pacing');
+      svg += `<rect x="${r1(a)}" y="${y - 2}" width="${r1(b - a)}" height="4" rx="2" class="pacing-mark" style="fill:${SERIES[si]}"/>`;
+    }
     const marks = (s.slow || []).filter((f) => f.t >= x0 && f.t <= x1).sort((a, b) => (a.label === 'scene' ? 0 : 1) - (b.label === 'scene' ? 0 : 1));
     for (const f of marks) {
       const x = r1(sx(f.t));
@@ -186,6 +193,7 @@ export function lineChart({ series, hrefs = [], pins = [], yUnit = 'FPS', height
   const stallKeys = [
     ['scene', '<svg width="10" height="10" aria-hidden="true"><circle cx="5" cy="5" r="2.5" class="slow-scene"/></svg>', 'slow frame at the benchmark’s own scene change (other runs too)'],
     ['stutter', '<svg width="11" height="10" aria-hidden="true"><path d="M5.5 1L10 9H1Z" fill="currentColor" stroke="currentColor"/></svg>', 'stutter (hover for its likely cause)'],
+    ['pacing', '<svg width="14" height="10" aria-hidden="true"><rect x="1" y="3" width="12" height="4" rx="2" fill="currentColor"/></svg>', 'uneven pacing'],
   ].filter(([k]) => kinds.has(k)).map(([, icon, text]) => `<span class="stall-key">${icon}${text}</span>`).join('');
   const legend = series.length > 1 || stallKeys
     ? `<div class="legend">${series.length > 1 && names ? series.map((s, i) => `<span><i style="background:${SERIES[i]}"></i>${esc(s.name)}</span>`).join('') : ''}${hrefs.length && series.length > 1 ? '<span><i class="dash"></i>1% low of each run</span>' : ''}${stallKeys}</div>`

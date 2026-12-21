@@ -35,6 +35,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 
 public static class GdtMonitor {
@@ -55,6 +56,11 @@ public static class GdtMonitor {
   [StructLayout(LayoutKind.Sequential)] struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
   [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO li);
   [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int cls, IntPtr buf, int len, out int needed);
+  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder buf, ref int size);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder buf, int max);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
 
   // Milliseconds since the last keyboard or mouse input anywhere on the PC.
   static long IdleMs() {
@@ -132,15 +138,74 @@ public static class GdtMonitor {
 
   static string Clean(string s) { return (s ?? "").Replace("\t", " ").Replace("\r", " ").Replace("\n", " "); }
 
-  // "name<tab>description" of a process, e.g. "brave<tab>Brave Browser".
-  static string Describe(uint pid) {
+  // A process's .exe path, asking Windows with the least access there is (as
+  // Task Manager does): never the process's memory, so it's safe with games'
+  // anti-cheat (1.1.0, Watch a game). Null if Windows won't say.
+  static string ImagePath(uint pid) {
+    IntPtr h = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+    if (h == IntPtr.Zero) return null;
     try {
-      using (Process p = Process.GetProcessById((int)pid)) {
-        string d = "";
-        try { d = p.MainModule.FileVersionInfo.FileDescription; } catch { }
-        return Clean(p.ProcessName) + "\t" + Clean(d);
-      }
-    } catch { return "\t"; }
+      var sb = new StringBuilder(1024);
+      int n = sb.Capacity;
+      return QueryFullProcessImageName(h, 0, sb, ref n) ? sb.ToString() : null;
+    } finally { CloseHandle(h); }
+  }
+
+  // "name<tab>description" of a process, e.g. "brave<tab>Brave Browser". The
+  // description comes from its .exe file on disk (1.0.9 read it through the
+  // running process, which reads that process's memory).
+  static string Describe(uint pid) {
+    string path = ImagePath(pid);
+    string name = path != null ? System.IO.Path.GetFileNameWithoutExtension(path) : "";
+    if (name == "") {
+      try { using (Process p = Process.GetProcessById((int)pid)) name = p.ProcessName; } catch { }
+    }
+    string d = "";
+    if (path != null) { try { d = FileVersionInfo.GetVersionInfo(path).FileDescription; } catch { } }
+    return Clean(name) + "\t" + Clean(d);
+  }
+
+  // Programs with a window open now, for Watch a game's list: one line each,
+  // "win<tab>tag<tab>pid<tab>name<tab>description<tab>path<tab>window title", the
+  // biggest window of each, then "winsend<tab>tag". Tool windows, tiny ones
+  // and ones without a title are left out.
+  static void Windows(string tag) {
+    var best = new Dictionary<uint, KeyValuePair<long, IntPtr>>();
+    EnumWindows(delegate (IntPtr h, IntPtr l) {
+      if (!IsWindowVisible(h) || GetWindow(h, 4) != IntPtr.Zero) return true;
+      if ((GetWindowLong(h, -20) & 0x80) != 0) return true; // WS_EX_TOOLWINDOW
+      uint pid;
+      GetWindowThreadProcessId(h, out pid);
+      RECT r;
+      GetWindowRect(h, out r);
+      long area = IsIconic(h) ? 1 : (long)(r.R - r.L) * (r.B - r.T);
+      if (area <= 0 || (!IsIconic(h) && (r.R - r.L < 120 || r.B - r.T < 80))) return true;
+      KeyValuePair<long, IntPtr> cur;
+      if (!best.TryGetValue(pid, out cur) || area > cur.Key) best[pid] = new KeyValuePair<long, IntPtr>(area, h);
+      return true;
+    }, IntPtr.Zero);
+    foreach (var kv in best) {
+      var t = new StringBuilder(256);
+      GetWindowText(kv.Value.Value, t, t.Capacity);
+      if (t.Length == 0) continue;
+      Say("win\t" + tag + "\t" + kv.Key + "\t" + Describe(kv.Key) + "\t" + Clean(ImagePath(kv.Key)) + "\t" + Clean(t.ToString()));
+    }
+    Say("winsend\t" + tag);
+  }
+
+  // Running processes started from this .exe (by full path, any case):
+  // "found<tab>tag<tab>pid,pid,...".
+  static void Find(string tag, string exePath) {
+    var names = new Dictionary<uint, string>();
+    var times = CpuTimes(names);
+    string want = System.IO.Path.GetFileNameWithoutExtension(exePath).ToLowerInvariant();
+    var hits = new List<string>();
+    foreach (var kv in names) {
+      if (kv.Value != want) continue;
+      string p = ImagePath(kv.Key);
+      if (p != null && string.Equals(p, exePath, StringComparison.OrdinalIgnoreCase)) hits.Add(kv.Key.ToString());
+    }
+    Say("found\t" + tag + "\t" + string.Join(",", hits.ToArray()));
   }
 
   static readonly object OutLock = new object();
@@ -290,6 +355,8 @@ public static class GdtMonitor {
         if (a[0] == "focus" && a.Length > 1) target = a[1];
         if (a[0] == "gpu" && a.Length > 2) GpuSnapshot(a[1], a[2] == "1");
         if (a[0] == "idle" && a.Length > 1) Say("idle\t" + a[1] + "\t" + IdleMs());
+        if (a[0] == "wins" && a.Length > 1) Windows(a[1]);
+        if (a[0] == "find" && a.Length > 2) Find(a[1], a[2]);
         // "cpu<tab>name,name,..." starts the busiest-program check (skipping
         // those programs); "cpu" alone stops it.
         if (a[0] == "cpu") {
@@ -350,6 +417,8 @@ function startMonitor() {
   const snaps = new Map();
   const idles = new Map();
   const fronts = new Map();
+  const winLists = new Map();
+  const finds = new Map();
   let n = 0;
   let buf = '';
   let gone = false;
@@ -389,6 +458,17 @@ function startMonitor() {
         const r = idles.get(f[1]);
         idles.delete(f[1]);
         if (r) r(Number(f[2]) >= 0 ? Number(f[2]) : null);
+      } else if (f[0] === 'win') {
+        const w = winLists.get(f[1]);
+        if (w) w.list.push({ pid: Number(f[2]), proc: f[3] || '', label: (f[4] || '').trim() || f[3] || '', path: f[5] || null, title: f[6] || '' });
+      } else if (f[0] === 'winsend') {
+        const w = winLists.get(f[1]);
+        winLists.delete(f[1]);
+        if (w) w.resolve(w.list);
+      } else if (f[0] === 'found') {
+        const r = finds.get(f[1]);
+        finds.delete(f[1]);
+        if (r) r((f[2] || '').split(',').filter(Boolean).map(Number));
       } else if (f[0] === 'front') {
         const r = fronts.get(f[1]);
         fronts.delete(f[1]);
@@ -406,6 +486,10 @@ function startMonitor() {
     idles.clear();
     for (const r of fronts.values()) r(null);
     fronts.clear();
+    for (const w of winLists.values()) w.resolve([]);
+    winLists.clear();
+    for (const r of finds.values()) r([]);
+    finds.clear();
   });
   const send = (line) => { if (!gone) child.stdin.write(`${line}\n`); };
   return {
@@ -443,6 +527,27 @@ function startMonitor() {
         send(`front\t${tag}\t${pid}`);
       });
     },
+    // Programs with a window open now (Watch a game): [{ pid, proc, label, path, title }].
+    windows() {
+      if (gone) return Promise.resolve([]);
+      const tag = `w${++n}`;
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => { winLists.delete(tag); resolve([]); }, 10000);
+        winLists.set(tag, { list: [], resolve: (v) => { clearTimeout(timer); resolve(v); } });
+        send(`wins\t${tag}`);
+      });
+    },
+    // Pids of running processes started from this .exe path.
+    find(exePath) {
+      if (gone || !exePath) return Promise.resolve([]);
+      const tag = `p${++n}`;
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => { finds.delete(tag); resolve([]); }, 10000);
+        finds.set(tag, (v) => { clearTimeout(timer); resolve(v); });
+        send(`find\t${tag}\t${String(exePath).replace(/[\t\r\n]/g, ' ')}`);
+      });
+    },
+    get gone() { return gone; },
     gpuSnapshot(describe = false) {
       if (gone) return Promise.resolve(null);
       const tag = String(++n);

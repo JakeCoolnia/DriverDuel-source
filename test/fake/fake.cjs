@@ -93,6 +93,13 @@ async function presentMon() {
   let n = 0;
   let stuttered = false;
   const clueStutters = [6, 10, 14]; // stutter-clues: game-side stutters at these seconds
+  // watch-game (Watch a game, 1.1.0): big stutters at these seconds, a 2.5 s
+  // pause (a loading screen) at 16 s, and fast-slow pacing from 20 to 22 s.
+  const watchStutters = [5, 9, 13];
+  let paused = false;
+  let swing = false;
+  const bigStutters = [5, 9]; // big-stutter
+  let lastHitch = -Infinity; // small-hitches
   for (;;) {
     await sleep(50);
     if (has(`term-${session}`)) { if (pending) process.stdout.write(pending); log(`#${instance} terminated cleanly`); return 0; }
@@ -104,7 +111,7 @@ async function presentMon() {
     // dropout: the first recording goes quiet after 4 s while the GPU stays busy.
     if (scenario === 'dropout' && instance === 1 && el > 4) { skip(); continue; }
     // no-draw: the program never draws (it couldn't open full screen).
-    if (has(`no-frames-${pid}`)) { skip(); continue; }
+    if (has(`no-frames-${pid}`) || scenario === 'watch-noframes') { skip(); continue; }
     // hang: frames stop after 6 s and the GPU goes idle.
     if (scenario === 'hang' && el > 6) { if (!has('gpu-idle')) { touch('gpu-idle'); log('hang: frames stopped'); } skip(); continue; }
     // Frames come at the pace of their own frame times: a 200 ms frame takes 200 ms.
@@ -126,6 +133,18 @@ async function presentMon() {
         if (scenario === 'start-stutter' && at > 1.5 && !stuttered) { stuttered = true; ft = 200; }
         if (scenario === 'never-steady' && n % 40 === 0) ft = 40;
         // stutter-clues: 150 ms frames with the GPU nearly idle (waiting on the game/CPU).
+        if (scenario === 'watch-game') {
+          if (watchStutters.length && at > watchStutters[0]) { watchStutters.shift(); ft = 60; }
+          else if (!paused && at > 16) { paused = true; ft = 2500; }
+          else if (at > 20 && at < 22) { swing = !swing; ft = swing ? 2.2 : 5.2; }
+        }
+        // 1.1.0's detection on a benchmark (300 FPS, a 240 Hz screen: a refresh is 4.2 ms).
+        // big-stutter: 40 ms frames at 5 and 9 s (12× the frames around them, ~10 refreshes).
+        if (scenario === 'big-stutter' && bigStutters.length && at > bigStutters[0]) { bigStutters.shift(); ft = 40; }
+        // small-hitches: an 8 ms frame every second from 3 s (noticeable: 1.9 refreshes, under 3).
+        if (scenario === 'small-hitches' && at > 3 && at - lastHitch >= 1) { lastHitch = at; ft = 8; }
+        // uneven-pacing: frames flip 2.5 / 6 ms from 4 to 6 s, with no stutter.
+        if (scenario === 'uneven-pacing' && at > 4 && at < 6) { swing = !swing; ft = swing ? 2.5 : 6; }
         if (scenario === 'stutter-clues' && clueStutters.length && at > clueStutters[0]) { clueStutters.shift(); next = { ft: 150, composed, gpuBusy: 5 }; }
         else next = { ft, composed };
       }
@@ -213,7 +232,15 @@ async function superposition() {
   return 0;
 }
 
-const ROLES = { 'nvidia-smi': nvidiaSmi, presentmon: presentMon, furmark: furmark, heaven: heaven, superposition: superposition };
+// A game for Watch a game: runs for FAKE_GAME_S seconds (default 26), then closes.
+async function fakeGame() {
+  const s = Number(process.env.FAKE_GAME_S || 26);
+  log(`game for ${s}s`);
+  await sleep(s * 1000);
+  return 0;
+}
+
+const ROLES = { 'nvidia-smi': nvidiaSmi, presentmon: presentMon, furmark: furmark, heaven: heaven, superposition: superposition, fakegame: fakeGame };
 const fn = ROLES[role];
 if (!fn) { process.stderr.write(`unknown fake role ${role}\n`); process.exit(9); }
 fn().then((code) => process.exit(code || 0), (err) => { log(`error ${err.stack}`); process.exit(8); });

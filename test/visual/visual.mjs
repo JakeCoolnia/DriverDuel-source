@@ -100,13 +100,28 @@ export async function visual({ update = UPDATE } = {}) {
     await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: r[0], y: r[1] });
     await shoot('frame-times-hover');
     await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
-    // The Stutters list (1.0.9), one row picked: the graph above marks it.
-    await page.eval("document.querySelector('[data-graph=\"614.09\"] [data-stutter=\"1\"]').click(); return true;");
-    await until(page, "return document.querySelector('[data-graph=\"614.09\"] tr.stutter-row.active')");
-    await scrollTo('[data-graph="614.09"] table.stutters');
+    // The frame-time card's one-line stutter summary (1.1.0), then the Stutter
+    // Detection page: the overview, a driver and benchmark opened from What to
+    // fix with one stutter picked (the graph marks it), and a watched game.
+    await scrollTo('[data-graph="614.09"] .stutter-summary');
+    await shoot('stutter-summary');
+    await go('stutters');
+    await until(page, "return document.querySelector('#page-stutters .fixes')", 15000);
+    await shoot('stutter-detection');
+    await page.eval("document.querySelector('#page-stutters .fixes [data-version]').click(); return true;");
+    await until(page, "return document.querySelector('#stutter-drill table.stutters')", 15000);
+    await page.eval("document.querySelector('#stutter-drill [data-stutter=\"1\"]').click(); return true;");
+    await until(page, "return document.querySelector('#stutter-drill tr.stutter-row.active')");
+    await scrollTo('#stutter-drill table.stutters');
     await shoot('stutters');
-    await scrollTo('[data-graph="614.09"] svg.chart-line');
+    await scrollTo('#stutter-drill svg.chart-line');
     await shoot('stutters-graph');
+    await page.eval("document.querySelector('#page-stutters tr.watch-row').click(); return true;");
+    await until(page, "return document.querySelector('#watch-drill table.stutters')", 15000);
+    await scrollTo('#watch-drill .graph-card');
+    await shoot('watch-graph');
+    await scrollTo('#watch-drill table.stutters');
+    await shoot('watch-stutters');
     await go('test');
     await shoot('run-test');
     await go('drivers');
@@ -150,8 +165,11 @@ export async function visual({ update = UPDATE } = {}) {
       await shoot(`theme-${theme}-charts`);
       await scrollTo('[data-graph="614.09"] .graph-card');
       await shoot(`theme-${theme}-frame-times`);
-      await scrollTo('[data-graph="614.09"] table.stutters');
-      await shoot(`theme-${theme}-stutters`);
+      await go('stutters');
+      await until(page, "return document.querySelector('#page-stutters .fixes')", 15000);
+      await wait(300);
+      await page.eval("document.querySelector('main').scrollTop = 0; return true;");
+      await shoot(`theme-${theme}-stutter-detection`);
       await go('test');
       await shoot(`theme-${theme}-run-test`);
       await go('drivers');

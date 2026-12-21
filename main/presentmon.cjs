@@ -6,7 +6,7 @@ const { run } = require('./proc.cjs');
 const SESSION = 'DriverDuel';
 // Every trace session name the app uses, and the ones it used as GPU Driver
 // Tester, so a session left over from an older version is still cleaned up.
-const SESSIONS = [SESSION, `${SESSION}Stress`, `${SESSION}Run`, 'GpuDriverTester', 'GpuDriverTesterStress', 'GpuDriverTesterRun'];
+const SESSIONS = [SESSION, `${SESSION}Stress`, `${SESSION}Run`, `${SESSION}Watch`, `${SESSION}Trace`, 'GpuDriverTester', 'GpuDriverTesterStress', 'GpuDriverTesterRun'];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

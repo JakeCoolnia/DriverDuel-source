@@ -1,7 +1,7 @@
 {
   "name": "driverduel",
   "productName": "DriverDuel",
-  "version": "1.0.9",
+  "version": "1.1.0",
   "description": "Benchmark and compare the GPU drivers you install, ranked by 1% lows",
   "main": "main/main.cjs",
   "private": true,
@@ -12,7 +12,7 @@
     "lint": "oxlint main shared renderer test",
     "audit:app": "npm audit --omit=dev --audit-level=low",
     "test:e2e": "node test/e2e/run.mjs",
-    "test:fake": "node test/fake/run.mjs",
+    "test:fake": "node test/fake/run.mjs && node test/fake/watch.mjs",
     "test:visual": "node test/visual/visual.mjs",
     "test:budgets": "node test/budgets.mjs",
     "test:soak": "node test/soak/soak.mjs --minutes 120",

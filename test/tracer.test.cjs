@@ -1,0 +1,91 @@
+'use strict';
+
+// Deep tracing (1.1.0): the tracer (main/tracer.cs) reads kernel events the
+// same way whether Windows sends them or a test makes them up, so made-up
+// events check what it keeps, without admin. Starting a real trace needs
+// admin: without it, it must say so and leave nothing behind.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { startTracer, parseDump, FLAGS } = require('../main/tracer.cjs');
+
+const u32 = (v) => { const b = Buffer.alloc(4); b.writeUInt32LE(v >>> 0); return b; };
+const u64 = (v) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt.asUintN(64, typeof v === 'bigint' ? v : BigInt(Math.round(v)))); return b; };
+const u8 = (v) => Buffer.from([v]);
+const wstr = (s) => Buffer.from(`${s}\0`, 'utf16le');
+const hex = (...parts) => Buffer.concat(parts).toString('hex');
+
+const P = { PERFINFO: 'ce1dbfb4', THREAD: '3d6fa8d1', PAGEFAULT: '3d6fa8d3', DISKIO: '3d6fa8d4', IMAGE: '2cb15d1d', FILEIO: '90cbdc39' };
+
+test('without admin, a real trace says it needs admin', { skip: process.platform !== 'win32' }, async () => {
+  const t = startTracer({ flags: FLAGS.full });
+  const s = await t.started;
+  await t.stop();
+  if (s.ok) return; // running as admin: nothing to check here
+  assert.equal(s.code, 5);
+  assert.match(s.error, /needs DriverDuel to run as admin/);
+});
+
+test('what the tracer keeps from kernel events', { skip: process.platform !== 'win32' }, async () => {
+  const t = startTracer({ flags: 0 });
+  assert.deepEqual(await t.started, { ok: true, idle: true });
+  const tick = (ms) => Math.round((ms * t.freq) / 1000);
+  const GAME = 4242, OTHER = 777, GT = 100, OT = 200;
+  // Kernel drivers (process 0) and threads, as the trace's start lists them.
+  t.inject(P.IMAGE, 3, 3, { hex: hex(u64(0xfffff80010000000n), u64(0x200000), u32(0), Buffer.alloc(36), wstr('\\SystemRoot\\System32\\drivers\\nvlddmkm.sys')) });
+  t.inject(P.IMAGE, 3, 3, { hex: hex(u64(0xfffff80020000000n), u64(0x100000), u32(0), Buffer.alloc(36), wstr('\\SystemRoot\\System32\\drivers\\Netwtw14.sys')) });
+  t.inject(P.IMAGE, 3, 3, { hex: hex(u64(0x7ff600000000n), u64(0x100000), u32(GAME), Buffer.alloc(36), wstr('C:\\Game\\game.exe')) });
+  t.inject(P.THREAD, 3, 3, { hex: hex(u32(GAME), u32(GT)) });
+  t.inject(P.THREAD, 3, 3, { hex: hex(u32(OTHER), u32(OT)) });
+  t.target(GAME);
+  // A 2.5 ms DPC in the Wi-Fi driver ending at 1000 ms; a short one (kept out); an ISR in the GPU driver.
+  t.inject(P.PERFINFO, 68, 2, { ticks: tick(1000), hex: hex(u64(tick(997.5)), u64(0xfffff80020001234n)) });
+  t.inject(P.PERFINFO, 68, 2, { ticks: tick(1001), hex: hex(u64(tick(1000.99)), u64(0xfffff80020001234n)) });
+  t.inject(P.PERFINFO, 67, 2, { ticks: tick(1002), hex: hex(u64(tick(1001.9)), u64(0xfffff80010000100n), u8(1), Buffer.alloc(3)) });
+  // The game's thread preempted (Ready) by another program's for 4 ms; then waiting (not kept).
+  const cs = (next, prev, state) => hex(u32(next), u32(prev), u8(8), u8(8), u8(0), u8(0), u8(0), u8(0), u8(state), u8(0), u32(0), u32(0));
+  t.inject(P.THREAD, 36, 2, { ticks: tick(2000), hex: cs(OT, GT, 1) });
+  t.inject(P.THREAD, 36, 2, { ticks: tick(2004), hex: cs(GT, OT, 5) });
+  t.inject(P.THREAD, 36, 2, { ticks: tick(2010), hex: cs(OT, GT, 5) });
+  t.inject(P.THREAD, 36, 2, { ticks: tick(2030), hex: cs(GT, OT, 5) });
+  // A 120 ms disk read by the game; a 3 ms one (kept out).
+  const disk = (lat, tid) => hex(u32(1), u32(0), u32(65536), u32(0), u64(0), u64(0), u64(0), u64(tick(lat)), u32(tid), u32(0));
+  t.inject(P.DISKIO, 10, 3, { ticks: tick(3000), hex: disk(120, GT) });
+  t.inject(P.DISKIO, 10, 3, { ticks: tick(3001), hex: disk(3, GT) });
+  // The game's hard fault (6 ms), another program's (kept out).
+  t.inject(P.PAGEFAULT, 32, 2, { ticks: tick(4000), hex: hex(u64(tick(3994)), u64(0), u64(0), u64(0), u32(GT), u32(4096)) });
+  t.inject(P.PAGEFAULT, 32, 2, { ticks: tick(4000), hex: hex(u64(tick(3990)), u64(0), u64(0), u64(0), u32(OT), u32(4096)) });
+  // The game opens and writes to NVIDIA's shader cache; and to its own save file (kept out).
+  const create = (fo, p) => hex(u64(1), u64(fo), u32(GT), u32(0), u32(0), u32(0), wstr(p));
+  t.inject(P.FILEIO, 64, 3, { ticks: tick(5000), tid: GT, hex: create(0xabc, 'C:\\Users\\x\\AppData\\Local\\NVIDIA\\DXCache\\c7f1a2.toc') });
+  t.inject(P.FILEIO, 64, 3, { ticks: tick(5001), tid: GT, hex: create(0xdef, 'C:\\Users\\x\\Saved Games\\save1.dat') });
+  const write = (fo) => hex(u64(0), u64(1), u64(fo), u64(0), u32(GT), u32(8192), u32(0));
+  t.inject(P.FILEIO, 68, 3, { ticks: tick(5100), hex: write(0xabc) });
+  t.inject(P.FILEIO, 68, 3, { ticks: tick(5101), hex: write(0xdef) });
+  // Events through to 7 s, then a 6 ms silence on the whole PC, then more (a 2 ms one at 7.1 s is left out).
+  for (let ms = 5200; ms < 7000; ms += 0.1) t.inject(P.THREAD, 99, 2, { ticks: tick(ms), hex: '00' });
+  for (let ms = 7006; ms < 7100; ms += 0.1) t.inject(P.THREAD, 99, 2, { ticks: tick(ms), hex: '00' });
+  for (let ms = 7102; ms < 7150; ms += 0.1) t.inject(P.THREAD, 99, 2, { ticks: tick(ms), hex: '00' });
+
+  const d = await t.dump();
+  await t.stop();
+  const off = d.dpc.length ? d.dpc[0].at - 1000 : 0; // the trace's start, in the app's clock
+  const rel = (x) => +(x.at - off).toFixed(1);
+  assert.deepEqual(d.dpc.map((x) => [rel(x), x.ms, x.module]), [[1000, 2.5, 'Netwtw14.sys']]);
+  assert.deepEqual(d.isr.map((x) => [rel(x), x.ms, x.module]), [[1002, 0.1, 'nvlddmkm.sys']]);
+  assert.deepEqual(d.cs.map((x) => [rel(x), x.ms, x.pid]), [[2000, 4, OTHER]]);
+  assert.deepEqual(d.disk.map((x) => [rel(x), x.ms, x.pid, x.write]), [[3000, 120, GAME, false]]);
+  assert.deepEqual(d.hf.map((x) => [rel(x), x.ms]), [[4000, 6]]);
+  assert.deepEqual(d.sc.map((x) => [rel(x), x.kind]), [[5000, 'open'], [5100, 'write']]);
+  assert.ok(d.gap.some((g) => Math.abs(rel(g) - 7000) < 0.5 && g.ms >= 5.5 && g.ms <= 6.25) && !d.gap.some((g) => rel(g) > 7050), JSON.stringify(d.gap.map((g) => [rel(g), g.ms])));
+  assert.equal(d.stats.drivers, 2);
+  assert.equal(d.stats.dropped, 0);
+  assert.ok(Math.abs(off - Date.now()) < 120000, 'lined up with the app’s clock');
+});
+
+test('a dump in the app’s clock', () => {
+  const d = parseDump(['dpc\t10.5\t1.25\tndis.sys', 'gap\t20\t2', 'disk\t30\t55\t\t4096\tw\t0', 'name\t77\tsteam', 'stat\tdropped\t0'], 1000);
+  assert.deepEqual(d.dpc, [{ at: 1010.5, ms: 1.25, module: 'ndis.sys' }]);
+  assert.deepEqual(d.gap, [{ at: 1020, ms: 2 }]);
+  assert.deepEqual(d.disk, [{ at: 1030, ms: 55, pid: null, bytes: 4096, write: true, disk: 0 }]);
+  assert.equal(d.names['77'], 'steam');
+});

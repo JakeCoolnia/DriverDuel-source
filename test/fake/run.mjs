@@ -23,13 +23,27 @@ function readDb(dir) {
   const q = (sql) => db.prepare(sql).all();
   const out = {
     sessions: q('SELECT * FROM sessions ORDER BY id'),
-    runs: q('SELECT id, bench_key, run_index, is_warmup, valid, error, warning, tool_result, avg_fps, p1_low, frames, util_avg, gpu_clock_avg, capped, present_mode, runtime, start_signal_s, start_wait_s, start_how, first_frame_s, length(frame_times) AS ft, steady_pct, slow_frames, smooth_gpu, clues FROM runs ORDER BY id'),
+    runs: q('SELECT id, bench_key, run_index, is_warmup, valid, error, warning, tool_result, avg_fps, p1_low, frames, util_avg, gpu_clock_avg, capped, present_mode, runtime, start_signal_s, start_wait_s, start_how, first_frame_s, length(frame_times) AS ft, steady_pct, slow_frames, smooth_gpu, clues, refresh_hz FROM runs ORDER BY id'),
     legs: q('SELECT * FROM stability_legs ORDER BY id'),
     events: q('SELECT * FROM stability_events ORDER BY id'),
     logs: q('SELECT session_id, message FROM session_logs ORDER BY rowid'),
   };
   db.close();
   return out;
+}
+
+// What the app shows for a test's detection (1.1.0): the frame-time graph with
+// its stutter list, and the Stutter Detection overview, with the screen at hz.
+function detection(dir, db, hz = 240) {
+  const svc = new Service({ dataDir: dir, appToolsDir: path.join(root, 'tools'), defaultResolution: { width: 2560, height: 1440, refreshHz: hz } });
+  try {
+    const r = db.runs.find((x) => x.valid && !x.is_warmup);
+    // every slow frame with its size (the graph marks only big ones)
+    const sized = svc.smoothRuns(svc.scoringRuns().filter((x) => x.benchKey === r.bench_key), true)[0].slow;
+    return { g: svc.frameGraph({ version: db.sessions[0].driver_version, benchKey: r.bench_key }), ov: svc.stutterOverviewNow(), sized };
+  } finally {
+    svc.db.db.close();
+  }
 }
 
 function readOut(file) {
@@ -400,6 +414,77 @@ const SCENARIOS = {
         assert.match(got[2], /^event: A Microsoft Defender scan was running \| Let the scan finish/);
       } finally {
         svc.db.db.close();
+      }
+    },
+  },
+  // 1.1.0's detection through a whole test (rules from Stuttometer, sizes in
+  // screen refreshes). One run each: in two runs the same spot would rightly
+  // be the benchmark's own scene. 240 Hz is pinned, so GitHub's virtual screen
+  // gives the same answers.
+  'big-stutter': {
+    args: ['--bench', 'furmark-gl', '--warmup', '0', '--duration', '12', '--runs', '1', '--refresh-hz', '240'],
+    check({ db, dir }) {
+      const r = db.runs[0];
+      assert.equal(r.valid, 1, r.error);
+      assert.equal(r.refresh_hz, 240, 'the screen’s refresh rate is saved with the run');
+      const { g, ov } = detection(dir, db);
+      assert.equal(g.smooth.stutters, 2, JSON.stringify(g.smooth.counts));
+      assert.equal(g.smooth.pacing.length, 0);
+      const big = g.stutters.rows.filter((x) => x.size === 'big');
+      assert.equal(big.length, 2, JSON.stringify(g.stutters.rows));
+      assert.ok(big.every((x) => x.ms >= 39 && x.ms <= 41), JSON.stringify(big.map((x) => x.ms)));
+      assert.ok(g.stutters.lostMsPerMin > 0);
+      const row = ov.rows.find((x) => x.benchKey === r.bench_key);
+      assert.ok(row && row.smooth && row.smooth.stuttersPerMin > 0, JSON.stringify(row));
+      assert.ok(!ov.refreshGuessed);
+    },
+  },
+  'small-hitches': {
+    args: ['--bench', 'furmark-gl', '--warmup', '0', '--duration', '12', '--runs', '1', '--refresh-hz', '240'],
+    check({ db, dir }) {
+      assert.equal(db.runs[0].valid, 1, db.runs[0].error);
+      const { g, ov, sized } = detection(dir, db);
+      assert.equal(g.smooth.stutters, 0, 'no stutters: none is 3 refreshes long');
+      // The 8 ms frames, sized noticeable (1.9 refreshes); the fake's rare 5 ms ones are small.
+      const noticeable = sized.filter((x) => x.size === 'noticeable');
+      assert.ok(noticeable.length >= 7 && noticeable.every((x) => x.ms > 7.5 && x.ms < 8.5), JSON.stringify(noticeable.map((x) => x.ms)));
+      assert.ok(g.smooth.small >= noticeable.length, `${g.smooth.small} small hitches`);
+      assert.equal(g.smooth.pacing.length, 0, 'separate hitches aren’t uneven pacing');
+      assert.equal(g.stutters.rows.filter((x) => x.size === 'big').length, 0);
+      const row = ov.rows.find((x) => x.benchKey === db.runs[0].bench_key);
+      assert.equal(row.smooth.stuttersPerMin, 0);
+      assert.ok(row.smooth.smallPerMin > 0, JSON.stringify(row));
+    },
+  },
+  'uneven-pacing': {
+    args: ['--bench', 'furmark-gl', '--warmup', '0', '--duration', '12', '--runs', '1', '--refresh-hz', '240'],
+    check({ db, dir }) {
+      assert.equal(db.runs[0].valid, 1, db.runs[0].error);
+      const { g, ov } = detection(dir, db);
+      assert.equal(g.smooth.stutters, 0);
+      assert.equal(g.smooth.pacing.length, 1, JSON.stringify(g.smooth.pacing));
+      assert.ok(g.smooth.pacing[0].swings >= 100, `${g.smooth.pacing[0].swings} swings`);
+      assert.ok(g.smooth.pacing[0].endS - g.smooth.pacing[0].atS > 1.5);
+      const rows = g.stutters.rows.filter((x) => x.label === 'pacing');
+      assert.equal(rows.length, 1, JSON.stringify(g.stutters.rows));
+      assert.ok(ov.rows.find((x) => x.benchKey === db.runs[0].bench_key).smooth.pacingPerMin > 0);
+    },
+  },
+  'no-refresh': {
+    // Windows didn't say the screen's refresh rate: nothing is saved, and
+    // it's guessed from the screen when the results are shown (and said so).
+    args: ['--bench', 'furmark-gl', '--warmup', '0', '--duration', '10', '--runs', '1', '--refresh-hz', '0'],
+    check({ db, dir }) {
+      const r = db.runs[0];
+      assert.equal(r.valid, 1, r.error);
+      assert.equal(r.refresh_hz, null);
+      for (const hz of [144, 60]) {
+        const { g, ov } = detection(dir, db, hz);
+        assert.equal(g.smooth.refreshHz, hz);
+        assert.equal(g.smooth.refreshGuessed, true);
+        assert.equal(ov.refreshGuessed, true);
+        assert.equal(ov.refreshHz, hz);
+        assert.ok(Number.isFinite(ov.rows.find((x) => x.benchKey === r.bench_key).smooth.stuttersPerMin));
       }
     },
   },

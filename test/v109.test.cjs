@@ -8,7 +8,7 @@ const { ResultsDb } = require('../main/db.cjs');
 const { tempDir, removeDir } = require('./tmpdir.cjs');
 
 // A labelled slow frame (as smoothness.cjs labelRuns gives them).
-const slow = (atS, label, extra = {}) => ({ atS, ms: 40, typicalMs: 8, gpuBusy: label === 'game' ? 6 : 38, side: label === 'unknown' ? 'unknown' : label === 'game' ? 'game' : 'gpu', clock: 2700, usualClock: 2700, reasons: null, label, ...extra });
+const slow = (atS, label, extra = {}) => ({ atS, ms: 40, typicalMs: 8, gpuBusy: label === 'game' ? 6 : 38, side: label === 'unknown' ? 'unknown' : label === 'game' ? 'game' : 'gpu', clock: 2700, usualClock: 2700, reasons: null, label, size: 'big', ...extra });
 const run = (id, runIndex, frames, clues = null, minutes = 1) => ({ id, runIndex, name: `run ${runIndex}`, minutes, slow: frames, clues });
 
 test('slow frames in a row are one stutter; apart, two', () => {

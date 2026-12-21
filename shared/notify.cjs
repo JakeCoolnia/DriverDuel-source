@@ -21,13 +21,34 @@ function endNotice({ status, note, driverVersion, summary }) {
 // to the open window and closes. The installer registers the link
 // (build/installer.nsh).
 const SHOW_TEST_LINK = 'driverduel://test';
-const isShowTestLink = (arg) => typeof arg === 'string' && arg.replace(/\/+$/, '').toLowerCase() === SHOW_TEST_LINK;
+// 1.1.0: the end of a watch opens Stutter Detection.
+const SHOW_STUTTERS_LINK = 'driverduel://stutters';
+const linkOf = (arg) => (typeof arg === 'string' ? arg.replace(/\/+$/, '').toLowerCase() : '');
+const isShowTestLink = (arg) => linkOf(arg) === SHOW_TEST_LINK;
+// The page a notification link opens ('test' or 'stutters'), or null.
+const linkPage = (arg) => ({ [SHOW_TEST_LINK]: 'test', [SHOW_STUTTERS_LINK]: 'stutters' })[linkOf(arg)] || null;
+
+/**
+ * The end of a watch (main/watch.cjs 'end', with the watch's numbers from
+ * the service), e.g. "Watch finished · Cyberpunk 2077" / "12 stutters, 3 with
+ * a fix tip · 45 min". Null for a watch cancelled before the game started.
+ */
+function watchNotice({ name, endedHow, error, sum, durationS }) {
+  if (!error && !sum) return null;
+  const title = `${error ? 'Watch ended' : 'Watch finished'} · ${name}`;
+  if (error) return { title, body: String(error).split(/(?<=\.)\s/)[0], link: SHOW_STUTTERS_LINK };
+  const n = sum.stutters || 0;
+  const bits = [`${n === 1 ? '1 stutter' : `${n} stutters`}${n && sum.withTip ? `, ${sum.withTip} with a fix tip` : ''}`];
+  if (Number.isFinite(durationS)) bits.push(`${Math.max(1, Math.round(durationS / 60))} min`);
+  const body = [endedHow === 'limit' ? 'Stopped after 4 hours, the longest a watch runs.' : '', bits.join(' · ')].filter(Boolean).join('\n');
+  return { title, body, link: SHOW_STUTTERS_LINK };
+}
 
 // The notification as Windows' toast XML: the words, and the link to open.
-function toastXml({ title, body }) {
+function toastXml({ title, body, link = SHOW_TEST_LINK }) {
   const esc = (s) => String(s).replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]);
   const lines = [title, ...String(body || '').split('\n').filter(Boolean)];
-  return `<toast activationType="protocol" launch="${SHOW_TEST_LINK}"><visual><binding template="ToastGeneric">${lines.map((l) => `<text>${esc(l)}</text>`).join('')}</binding></visual></toast>`;
+  return `<toast activationType="protocol" launch="${esc(link)}"><visual><binding template="ToastGeneric">${lines.map((l) => `<text>${esc(l)}</text>`).join('')}</binding></visual></toast>`;
 }
 
 // Only the installed copy shows notifications. Windows needs a Start menu
@@ -50,4 +71,4 @@ function logText(lines, { driverVersion = '', startedAt = null } = {}) {
   return `${head}\n\n${lines.map((l) => `${t(l.at)}  ${l.message}`).join('\n')}\n`;
 }
 
-module.exports = { endNotice, logText, toastXml, isShowTestLink, isInstalledCopy, SHOW_TEST_LINK };
+module.exports = { endNotice, watchNotice, logText, toastXml, isShowTestLink, linkPage, isInstalledCopy, SHOW_TEST_LINK, SHOW_STUTTERS_LINK };

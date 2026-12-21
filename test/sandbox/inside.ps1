@@ -124,6 +124,9 @@ Check 'Upgrade: your results are kept' ($s -and $s.runs -eq $cfg.seededRuns) "$(
 Check 'Upgrade: every page opens with no errors' ($s -and $s.ok) (Describe $s)
 Check 'Upgrade: every run says how it was measured (filled in from how its start was found)' ($s -and $s.methodsSet -eq $cfg.seededRuns -and $s.methodsWrong -eq 0) "$($s.methodsSet) of $($cfg.seededRuns) set, $($s.methodsWrong) wrong"
 Check 'Upgrade: test logs can be saved (table added)' ($s -and $s.logTable) ''
+Check 'Upgrade: watched games can be saved (table added)' ($s -and $s.watchTable) ''
+Check 'Upgrade: runs get the refresh rate, pacing and deep-trace columns' ($s -and $s.runColumns110) ''
+Check 'Upgrade: Stutter Detection opens' ($s -and $s.pages.stutters) ''
 Check "Upgrade: What's new shows this version's notes" ($s -and $s.whatsNewCard -like "*$($cfg.new)*") "$($s.whatsNewCard)"
 $w = StartApp; Start-Sleep 6; Shot 'after-upgrade'
 Check 'Upgrade: the new version starts' ($null -ne $w) ''

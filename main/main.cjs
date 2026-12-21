@@ -255,13 +255,18 @@ function createWindow() {
         out.methodsSet = q('SELECT COUNT(*) n FROM runs WHERE method IS NOT NULL');
         out.methodsWrong = q("SELECT COUNT(*) n FROM runs WHERE method IS NOT CASE WHEN start_how = 'steady' THEN 2 ELSE 1 END");
         out.logTable = q("SELECT COUNT(*) n FROM sqlite_master WHERE type = 'table' AND name = 'session_logs'") === 1;
+        // Since 1.1.0: watched games, and each run's screen refresh rate and deep-trace result.
+        out.watchTable = q("SELECT COUNT(*) n FROM sqlite_master WHERE type = 'table' AND name = 'watches'") === 1;
+        out.runColumns110 = q("SELECT COUNT(*) n FROM pragma_table_info('runs') WHERE name IN ('refresh_hz', 'deep', 'pacing', 'detect_v')") === 4;
         out.tools = Object.fromEntries(Object.entries((await svc.state()).tools || {}).map(([k, t]) => [k, !!(t && t.path)]));
         await new Promise((r) => setTimeout(r, 2000));
         out.whatsNewCard = await win.webContents.executeJavaScript("document.querySelector('#whatsnew h2')?.textContent || null");
-        for (const page of ['leaderboard', 'test', 'drivers', 'settings']) {
+        for (const page of ['leaderboard', 'stutters', 'test', 'drivers', 'settings']) {
           out.pages[page] = await win.webContents.executeJavaScript(`(async () => {
             document.querySelector('[data-page="${page}"]').click();
             await new Promise((r) => setTimeout(r, 600));
+            // Stutter Detection loads its code when first opened.
+            for (let i = 0; i < 20 && '${page}' === 'stutters' && !document.querySelector('#watch-card'); i++) await new Promise((r) => setTimeout(r, 250));
             const el = document.getElementById('page-${page}');
             return !!el && el.classList.contains('active') && el.textContent.trim().length > 20;
           })()`);

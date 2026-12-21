@@ -112,3 +112,31 @@ test('a long watch: the tracer holds the last seconds, and keeps the records aro
   assert.deepEqual(d.dpc.map((x) => Math.round(x.at - app(0))), [3000, 5000, 9000], 'older records not kept are gone');
   assert.equal(d.stats['kept windows'], 2);
 });
+
+test('a long watch: each stutter keeps at most 200 records, those nearest its slow frame, so a busy spot can’t use them all up', { skip: process.platform !== 'win32' }, async () => {
+  const t = startTracer({ flags: 0, holdMs: 1000 });
+  assert.deepEqual(await t.started, { ok: true, idle: true });
+  const tick = (ms) => Math.round((ms * t.freq) / 1000);
+  t.inject(P.IMAGE, 3, 3, { hex: hex(u64(0xfffff80010000000n), u64(0x200000), u32(0), Buffer.alloc(36), wstr('\\SystemRoot\\System32\\drivers\\nvlddmkm.sys')) });
+  const dpc = (ms) => t.inject(P.PERFINFO, 68, 2, { ticks: tick(ms), hex: hex(u64(tick(ms - 1)), u64(0xfffff80010000100n)) });
+  dpc(1000);
+  const first = await t.dump();
+  const app = (ms) => first.dpc[0].at - 1000 + ms;
+  // A loading screen: a record every 2 ms; the slow frame is 2400–2500 ms.
+  for (let ms = 2000; ms < 2300; ms += 2) dpc(ms); // before the stutter is seen: held
+  await t.keep(app(1999), app(3000), [app(2400), app(2500)]);
+  for (let ms = 2300; ms < 3000; ms += 2) dpc(ms); // after: straight into the window
+  const open = await t.dump(); // not settled yet: what it would keep so far
+  dpc(5000); // the window settles (held for 1 s after it ends)
+  const d = await t.dump();
+  await t.stop();
+  const kept = (x) => x.dpc.map((r) => Math.round(r.at - app(0))).filter((ms) => ms >= 2000 && ms < 3000);
+  for (const x of [open, d]) {
+    const ms = kept(x);
+    assert.equal(ms.length, 200, `200 kept of 500: ${ms.length}, ${ms[0]}–${ms[ms.length - 1]}, trimmed ${x.stats.trimmed}, all ${x.dpc.length}`);
+    for (let m = 2400; m <= 2500; m += 2) assert.ok(ms.includes(m), `the slow frame’s own records (${m})`);
+    // The other 149, nearest first: about 75 each side, 2 ms apart.
+    assert.ok(Math.min(...ms) >= 2250 && Math.max(...ms) <= 2650, `the rest nearest it: ${Math.min(...ms)}–${Math.max(...ms)}`);
+    assert.equal(x.stats.trimmed, 300);
+  }
+});

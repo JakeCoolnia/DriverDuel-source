@@ -149,11 +149,12 @@ function startTracer({ flags = FLAGS.full, flushMs = 1000, bufferKb = 256, holdM
     get freq() { return freq; }, // trace ticks per second
     pid: child.pid,
     target(pid) { send(`target\t${Number(pid) >>> 0}`); },
-    // Keep the records between two times (the app's clock) for good.
-    async keep(from, to) {
+    // Keep the records between two times (the app's clock) for good: at most
+    // 200, those nearest core ([from, to] of the slow frame itself).
+    async keep(from, to, core = [from, to]) {
       if (gone) return;
       const off = await (offP ??= offset());
-      if (off != null) send(`keep\t${(from - off).toFixed(3)}\t${(to - off).toFixed(3)}`);
+      if (off != null) send(`keep\t${[from, to, ...core].map((t) => (t - off).toFixed(3)).join('\t')}`);
     },
     async dump() {
       if (gone) return null;

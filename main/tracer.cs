@@ -17,6 +17,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -222,15 +223,56 @@ public static unsafe class DdTrace {
   // for good. A benchmark run (hold 0) keeps every record. at: the record's time.
   static double holdMs;
   static Queue<KeyValuePair<double, string>> recent = new Queue<KeyValuePair<double, string>>();
-  static readonly List<double[]> keeps = new List<double[]>();
 
-  static bool Kept(double at) {
-    for (int i = keeps.Count - 1; i >= 0 && keeps[i][1] >= at - holdMs; i--) if (at >= keeps[i][0] && at <= keeps[i][1]) return true;
-    return false;
+  // Each kept window keeps at most PER_WINDOW records, those nearest its slow
+  // frame (core), so one busy spot (a loading screen) can't fill MAX_RECORDS
+  // and leave the rest of a long watch with none (a real 22-minute watch,
+  // 2026-12-21). A window is settled holdMs after it ends (late records).
+  const int PER_WINDOW = 200;
+  static long trimmed;
+  class Win {
+    public double from, to, coreFrom, coreTo;
+    public bool closed;
+    public List<KeyValuePair<double, string>> got = new List<KeyValuePair<double, string>>();
+  }
+  static readonly List<Win> keeps = new List<Win>();
+  static readonly Queue<Win> open = new Queue<Win>();
+  static double latest = double.MinValue;
+
+  static Win Kept(double at) {
+    for (int i = keeps.Count - 1; i >= 0 && keeps[i].to >= at - holdMs; i--) {
+      var w = keeps[i];
+      if (!w.closed && at >= w.from && at <= w.to) return w;
+    }
+    return null;
+  }
+
+  // The window's records nearest its slow frame (at most PER_WINDOW), in time order.
+  static List<KeyValuePair<double, string>> Pick(Win w) {
+    var all = new List<KeyValuePair<double, string>>(w.got);
+    if (all.Count > PER_WINDOW) {
+      Func<double, double> dist = (at) => at < w.coreFrom ? w.coreFrom - at : at > w.coreTo ? at - w.coreTo : 0;
+      all = all.Select((kv, i) => new { kv, i }).OrderBy((x) => dist(x.kv.Key)).ThenBy((x) => x.i).Take(PER_WINDOW).Select((x) => x.kv).ToList();
+    }
+    return all.OrderBy((kv) => kv.Key).ToList();
+  }
+
+  static void Close(Win w) {
+    var pick = Pick(w);
+    trimmed += w.got.Count - pick.Count;
+    foreach (var kv in pick) { if (records.Count < MAX_RECORDS) records.Add(kv.Value); else dropped++; }
+    w.closed = true;
+    w.got = null;
   }
 
   static void Keep(double at, string r) {
-    if (holdMs > 0 && !Kept(at)) {
+    if (holdMs > 0) {
+      if (at > latest) {
+        latest = at;
+        while (open.Count > 0 && open.Peek().to < latest - holdMs) Close(open.Dequeue());
+      }
+      var w = Kept(at);
+      if (w != null) { w.got.Add(new KeyValuePair<double, string>(at, r)); return; }
       recent.Enqueue(new KeyValuePair<double, string>(at, r));
       while (recent.Count > 0 && recent.Peek().Key < at - holdMs) recent.Dequeue();
       return;
@@ -239,14 +281,16 @@ public static unsafe class DdTrace {
     records.Add(r);
   }
 
-  static void KeepWindow(double from, double to) {
-    keeps.Add(new[] { from, to });
+  static void KeepWindow(double from, double to, double coreFrom, double coreTo) {
+    var w = new Win { from = from, to = to, coreFrom = coreFrom, coreTo = coreTo };
     var left = new Queue<KeyValuePair<double, string>>();
     foreach (var kv in recent) {
-      if (kv.Key >= from && kv.Key <= to) { if (records.Count < MAX_RECORDS) records.Add(kv.Value); else dropped++; }
+      if (kv.Key >= from && kv.Key <= to) w.got.Add(kv);
       else left.Enqueue(kv);
     }
     recent = left;
+    keeps.Add(w);
+    open.Enqueue(w);
   }
 
   static string ModuleOf(ulong addr) {
@@ -398,8 +442,14 @@ public static unsafe class DdTrace {
       foreach (var v in counts.Values) all += v;
       outp.Add("stat\tevents\t" + all);
       outp.AddRange(records);
+      long trimmedNow = trimmed;
+      foreach (var w in open) { // windows not settled yet: what they'd keep so far
+        var pick = Pick(w);
+        trimmedNow += w.got.Count - pick.Count;
+        foreach (var kv in pick) outp.Add(kv.Value);
+      }
       foreach (var kv in recent) outp.Add(kv.Value); // the last seconds, not yet told to keep
-      if (holdMs > 0) outp.Add("stat\tkept windows\t" + keeps.Count);
+      if (holdMs > 0) { outp.Add("stat\tkept windows\t" + keeps.Count); outp.Add("stat\ttrimmed\t" + trimmedNow); }
       if (gapsOn) Gaps(outp);
       foreach (var kv in stats) outp.Add("stat\t" + kv.Key + "\t" + kv.Value);
       outp.Add("stat\tdropped\t" + dropped);
@@ -489,7 +539,8 @@ public static unsafe class DdTrace {
         else if (a[0] == "hold" && a.Length > 1) { lock (gate) { holdMs = double.Parse(a[1], System.Globalization.CultureInfo.InvariantCulture); } }
         else if (a[0] == "keep" && a.Length > 2) {
           var inv = System.Globalization.CultureInfo.InvariantCulture;
-          lock (gate) KeepWindow(double.Parse(a[1], inv), double.Parse(a[2], inv));
+          double from = double.Parse(a[1], inv), to = double.Parse(a[2], inv);
+          lock (gate) KeepWindow(from, to, a.Length > 4 ? double.Parse(a[3], inv) : from, a.Length > 4 ? double.Parse(a[4], inv) : to);
         }
         else if (a[0] == "sync" && a.Length > 1) Say("sync\t" + a[1] + "\t" + F(Ms(Now() - t0)));
         else if (a[0] == "dump" && a.Length > 1) Dump(a[1]);

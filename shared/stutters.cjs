@@ -212,7 +212,7 @@ function explain(g, clues, { otherGpu = [], frameGen = false } = {}) {
     default:
       return {
         label: 'unknown',
-        why: [w.side === null ? (frameGen ? 'GPU numbers aren’t used with frame generation (a generated frame’s say nothing about the game)' : 'PresentMon gave no GPU numbers for this run') : 'the GPU was neither clearly busy nor clearly idle', busyWhy].filter(Boolean).join('; '),
+        why: [w.side === null ? (frameGen ? 'GPU numbers aren’t used with frame generation (generated frames’ GPU numbers say nothing about the game)' : 'PresentMon gave no GPU numbers for this run') : 'the GPU was neither clearly busy nor clearly idle', busyWhy].filter(Boolean).join('; '),
         tip: prog ? prog.tip : null,
       };
   }

@@ -357,7 +357,7 @@ function describeSlow(s, others = 0, frameGen = false) {
     clock: `the GPU clock was ${Math.round(s.clock)} MHz then, against its usual ${Math.round(s.usualClock)} MHz${s.reasons ? ` (${s.reasons})` : ''}`,
     gpu: Number.isFinite(s.gpuBusy) ? `the GPU was busy ${s.gpuBusy.toFixed(1)} ms of the ${s.ms.toFixed(1)} ms frame` : 'the GPU was busy for most of the frame',
     game: Number.isFinite(s.gpuBusy) ? `the GPU was busy only ${s.gpuBusy.toFixed(1)} ms of the ${s.ms.toFixed(1)} ms frame, waiting on the game or CPU` : 'the GPU sat idle waiting on the game or CPU',
-    unknown: s.side === null ? (frameGen ? 'GPU numbers aren’t used with frame generation (a generated frame’s say nothing about the game)' : 'PresentMon gave no GPU numbers for this run') : 'the GPU was neither clearly busy nor clearly idle',
+    unknown: s.side === null ? (frameGen ? 'GPU numbers aren’t used with frame generation (generated frames’ GPU numbers say nothing about the game)' : 'PresentMon gave no GPU numbers for this run') : 'the GPU was neither clearly busy nor clearly idle',
   }[s.label];
   return [LABEL_TEXT[s.label], detail];
 }

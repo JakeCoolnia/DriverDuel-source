@@ -241,7 +241,7 @@ class Watcher extends EventEmitter {
     c.frames = new FrameLog();
     c.clock = frameClock();
     const tracer = c.tracer;
-    c.live = liveCounter(1000 / (this.refreshHz() || 60), tracer ? (at, ms) => tracer.keep(at - ms - KEEP_BEFORE_MS, at + KEEP_AFTER_MS) : null);
+    c.live = liveCounter(1000 / (this.refreshHz() || 60), tracer ? (at, ms) => tracer.keep(at - ms - KEEP_BEFORE_MS, at + KEEP_AFTER_MS, [at - ms, at]) : null);
     c.start = steady.now();
     c.startedAt = Date.now();
     c.pm = presentmon.stream({

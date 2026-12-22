@@ -79,6 +79,7 @@ function addWatch(db, version, at) {
     durationS: a.minutes * 60, frames: m.frames || ft.length, avgFps: m.avgFps, p1Low: m.p1Low, p01Low: m.p01Low, steadyPct: a.steadyPct, smoothGpu: false,
     refreshHz: 240, presentMode: 'Hardware: Independent Flip (DXGI, sync interval 0, tearing allowed)', detectV: DETECT_VERSION, tempMax: 68,
     frameTimes: ft, slowFrames: a.slow, pacing: a.pacing, pauses: a.pauses, deep,
+    frameGen: false,
     clues: { busy: [{ atS: 20, pct: 38, proc: 'discord', label: 'Discord' }, { atS: 45.2, pct: 44, proc: 'discord', label: 'Discord' }], windows: [], events: [], gpu: [] },
   });
 }

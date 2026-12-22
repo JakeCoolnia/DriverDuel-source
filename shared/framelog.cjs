@@ -82,9 +82,12 @@ class FrameLog {
     return { frameTimes: out, gpuBusy, gpuWait, display, shown, others: (b - a) - out.length, hows };
   }
 
-  // Frames in the second up to `now` (the live FPS number).
+  // The live FPS number: frames in the last second handed over. PresentMon does
+  // that in batches about a second apart, so up to `now` most of them could be
+  // missing still. No frames for 2.5 s: they stopped, and it drops to 0.
   fpsAt(now) {
-    return this.indexAt(now + 1e-6) - this.indexAt(now - 1000 + 1e-6);
+    const end = now - this.lastAt < 2500 ? Math.min(now, this.lastAt) : now;
+    return this.indexAt(end + 1e-6) - this.indexAt(end - 1000 + 1e-6);
   }
 
   /**

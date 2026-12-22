@@ -5,7 +5,7 @@
 // first time the page opens (app.js renderStutters).
 import { state, api, esc, fmt, fmtRate, icon, showPage } from './app.js';
 import { hideTip } from './charts.js';
-import { drawGraph, fetchGraph, lostText, lengthText } from './graph.js';
+import { drawGraph, fetchGraph, frameGenBadge, lostText, lengthText } from './graph.js';
 
 let token = 0;
 // Watch a game: the live state from the main process, the game list while
@@ -156,11 +156,11 @@ function watchList() {
     const s = w.smooth;
     const cell = (v) => `<td class="num">${s ? v : '—'}</td>`;
     return `<tr class="clickable watch-row${state.watchSel === w.id ? ' active' : ''}" tabindex="0" data-watch="${w.id}" title="Show its graph and every stutter">
-      <td>${esc(w.name)}${w.frameGen ? ' <span class="small faint" title="Frame generation was on: frames are timed by when they reached the screen">· frame gen</span>' : ''}</td><td class="small">${esc(new Date(w.startedAt).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }))}</td><td>${esc(w.driverVersion || '—')}</td>
+      <td>${esc(w.name)}</td><td class="small">${esc(new Date(w.startedAt).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }))}</td><td>${esc(w.driverVersion || '—')}</td><td>${frameGenBadge(w.frameGen)}</td>
       <td class="num">${esc(lengthText(w.durationS))}</td><td class="num">${fmt(w.avgFps, 0)}</td>${cell(s && fmtRate(s.stuttersPerMin))}${cell(s && fmtRate(s.smallPerMin))}${cell(s && fmtRate(s.pacingPerMin))}${cell(s && lostText(s.lostMsPerMin))}
       <td class="num"><button class="btn small quiet" data-watch-delete="${w.id}" title="Delete this watch">Delete</button></td></tr>`;
   }).join('');
-  return `<h2 style="margin-top:24px">Watched games</h2><div class="table-card"><table><thead><tr><th>Game</th><th>When</th><th>Driver</th><th class="num">Played</th><th class="num">Avg FPS</th>
+  return `<h2 style="margin-top:24px">Watched games</h2><div class="table-card"><table><thead><tr><th>Game</th><th>When</th><th>Driver</th><th>Frame gen</th><th class="num">Played</th><th class="num">Avg FPS</th>
     <th class="num">Stutters<br>/ min</th><th class="num">Small hitches<br>/ min</th><th class="num">Uneven pacing<br>/ min</th><th class="num">Time<br>lost</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
     <p class="small faint">Kept apart from the leaderboard: a game isn’t the same test twice. Click a watch to see its graph and every stutter.</p>`;
 }

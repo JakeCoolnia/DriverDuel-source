@@ -57,7 +57,7 @@ export function drawGraph(el, g, sel, how) {
   // A watched game (Stutter Detection → Watch a game) has one "run": the watch.
   const w = g.watch;
   const sub = w
-    ? `${w.driverVersion ? `Driver ${esc(w.driverVersion)} · ` : ''}${esc(new Date(w.startedAt).toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }))} · ${esc(lengthText(w.durationS))} played${w.pauses.length ? ` · ${esc(plural(w.pauses.length, 'pause'))} of 2 s or more (loading screens, menus, the game in the background) left out` : ''}${w.endedHow === 'limit' ? ' · stopped after 4 hours' : ''}${w.frameGen ? ' · frame generation was on: frames are timed by when they reached the screen, and the FPS includes the generated ones' : ''}`
+    ? `${w.driverVersion ? `Driver ${esc(w.driverVersion)} · ` : ''}${esc(new Date(w.startedAt).toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }))} · ${esc(lengthText(w.durationS))} played${w.pauses.length ? ` · ${esc(plural(w.pauses.length, 'pause'))} of 2 s or more (loading screens, menus, the game in the background) left out` : ''}${w.endedHow === 'limit' ? ' · stopped after 4 hours' : ''}`
     : `${esc(name(g))}: ${esc(runText(g))}${sel.runId == null ? ' (the run closest to its median 1% low)' : ''}${g.baseline ? ` · compared with ${esc(name(g.baseline))}: ${esc(runText(g.baseline))}` : ''}`;
   const table = w ? watchTable(g) : `<table class="compact"><thead><tr><th>Driver</th><th class="num">Avg</th><th class="num">1% low</th><th class="num">0.1% low</th><th class="num">Min</th><th class="num">Max</th><th class="num">Slowest<br>frame</th><th class="num" title="Frames that took over 2.5× as long as the run’s typical frame, scene changes included">Spikes</th><th class="num" title="${esc(STUTTER_TIP)}">Stutters<br>/ min</th><th class="num" title="${esc(STEADY_TIP)}">Steady</th><th class="num" title="${esc(LOST_TIP)}">Time<br>lost</th><th class="num">Frames</th></tr></thead><tbody>
     ${both.map((x, i) => `<tr><td><i class="key" style="background:${SERIES[i]}"></i>${esc(name(x))}</td><td class="num">${fmt(x.run.avgFps)}</td><td class="num">${fmt(x.run.p1Low)}</td><td class="num">${fmt(x.run.p01Low)}</td>
@@ -65,6 +65,7 @@ export function drawGraph(el, g, sel, how) {
   el.innerHTML = `<div class="graph-card">
     <div class="row-between"><h2 style="margin:0">${w ? 'Watched' : 'Frame times'} · ${esc(g.run.benchName)}</h2><button class="btn small quiet" data-graph-close>${icon('close')}Close</button></div>
     <p class="small faint" style="margin:4px 0 10px">${sub}</p>
+    ${w ? frameGenLine(w.frameGen) : ''}
     ${table}
     ${compare ? `<h3>Compared with the baseline</h3><p class="small faint">Longer is better. Bars start at zero; the right-hand column gives the difference.</p>${compare}` : ''}
     <h3>FPS over the ${w ? 'game' : 'run'}</h3><p class="small faint">Each point is the average FPS over ${g.fps.stepS === 1 ? 'one second' : `${g.fps.stepS} seconds`}. The dashed ${w ? 'line is the' : 'lines are each run’s'} 1% low: the FPS ${w ? 'the' : 'its'} slowest 1% of frames ran at. The further a line sits below its curve, the more uneven the frames. The marks under the lines are stutters${w ? '' : ' and the benchmark’s scene changes'} (the many smaller hitches are counted, not marked). Hover for the slowest frame at each point and the likely cause of a stutter.</p>
@@ -102,6 +103,23 @@ const lengthText = (sec) => {
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
 };
 export { lengthText };
+
+// Whether a watched game had frame generation on. "Not detected" rather than
+// "off": only frames handed over in close pairs can be spotted (main/watch.cjs).
+const FRAME_GEN = {
+  on: ['On', 'info', 'Frames are timed by when they reached the screen, and the FPS includes the generated ones.'],
+  off: ['Not detected', '', 'No sign of generated frames. A kind that hands its frames over evenly spaced can’t be told apart from normal ones.'],
+  unknown: ['Not known', '', 'DriverDuel couldn’t tell for this watch.'],
+};
+const frameGenOf = (v) => FRAME_GEN[v == null ? 'unknown' : v ? 'on' : 'off'];
+export function frameGenBadge(v) {
+  const [text, cls, tip] = frameGenOf(v);
+  return `<span class="badge ${cls}" title="${esc(tip)}">${text}</span>`;
+}
+function frameGenLine(v) {
+  const [text, cls, tip] = frameGenOf(v);
+  return `<p class="small muted" style="margin:0 0 12px" data-frame-gen><span class="badge ${cls}">Frame generation: ${text}</span> ${esc(tip)}</p>`;
+}
 
 // A watched game's numbers: one row, no Min/Max/Spikes (a game has no fixed run).
 function watchTable(g) {

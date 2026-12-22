@@ -50,7 +50,9 @@ const KEEP_AFTER_MS = 500;
  * time between hand-overs swings short-long (about 0.2 then 4 ms, seen in a
  * real watch on 2026-12-21) and every other frame looks twice as long. Seen
  * as a quarter or more of the frames under 1 ms and under a quarter of the
- * average frame; without it that's rare, even at 1000 FPS.
+ * average frame; without it that's rare, even at 1000 FPS. A kind that
+ * spaces its frames evenly isn't spotted, so the window says "Not detected",
+ * never "off".
  */
 function frameGenOn(frameTimes) {
   if (!frameTimes.length) return false;
@@ -321,8 +323,9 @@ class Watcher extends EventEmitter {
 
   async save(c, end, endedHow) {
     const all = c.frames.window(c.start - 1000, end + 1000);
-    const frameGen = frameGenOn(all.frameTimes) && screenFrames(all);
-    const w = frameGen || all;
+    const paired = frameGenOn(all.frameTimes);
+    const screen = paired ? screenFrames(all) : null;
+    const w = screen || all;
     if (w.frameTimes.length < MIN_FRAMES) {
       throw new Error(`${c.name} drew ${w.frameTimes.length ? 'only a few frames' : 'no frames'} while watched${endedHow === 'closed' ? ' and closed' : ''}. If it opened through a launcher, start the game first, then pick its window from the list.`);
     }
@@ -357,7 +360,7 @@ class Watcher extends EventEmitter {
       durationS: a ? a.minutes * 60 : null, frames: counted.length, avgFps: m.avgFps, p1Low: m.p1Low, p01Low: m.p01Low,
       steadyPct: a ? a.steadyPct : null, smoothGpu: a ? a.hasGpu : false, refreshHz: this.refreshHz() || null, presentMode: present,
       detectV: DETECT_VERSION, frameTimes: w.frameTimes, slowFrames: a ? a.slow : [], pacing: a ? a.pacing : [], pauses: a ? a.pauses : [],
-      clues, frameGen: !!frameGen,
+      clues, frameGen: paired && !screen ? null : paired, // null: spotted, but with no screen times to judge it by
     };
     if (telemetry && Number.isFinite(telemetry.tempMax)) watch.tempMax = telemetry.tempMax;
     watch.deep = await this.deepResult(c, a, w);

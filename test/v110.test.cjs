@@ -387,6 +387,26 @@ test('watch: the deep trace is told live to keep what’s around each slow frame
   assert.equal(seen[1][0], at, 'with the time it reached the screen');
 });
 
+test('watch: frame generation is saved as on, not detected, or not known (spotted, but no screen times)', async () => {
+  const { Watcher } = require('../main/watch.cjs');
+  const { FrameLog } = require('../shared/framelog.cjs');
+  const { ResultsDb: Db } = require('../main/db.cjs');
+  const db = new Db(path.join(tmp(), 'r.db'));
+  const watcher = new Watcher({ db, tools: () => ({}), readActivity: async () => [], readEvents: async () => [] });
+  const save = async (hand, display) => {
+    const frames = new FrameLog();
+    let at = 0;
+    for (let i = 0; i < 4000; i++) { at += hand(i); frames.push(at, hand(i), '0x1', 'Hardware: Independent Flip', 1, 0, display, at); }
+    const c = { start: 0, startedAt: 1, name: 'G', exe: 'g.exe', own: [], busyFrom: 0, frames, driver: Promise.resolve(null), sampler: { clockSeries: () => [], stop: () => null, vramAt: () => null } };
+    return db.getWatch((await watcher.save(c, at, 'closed')).id).frameGen;
+  };
+  const pair = (i) => (i % 2 ? 4 : 0.2);
+  assert.equal(await save(pair, 2.1), true);
+  assert.equal(await save(() => 4, 4), false);
+  assert.equal(await save(pair, NaN), null, 'never saved as off');
+  db.close();
+});
+
 test('watch: busy programs from a real watch named right (memory compression, anti-cheat), and GPU numbers with frame generation', () => {
   const { busyProgram, stutterList } = require('../shared/stutters.cjs');
   const { describeSlow } = require('../shared/smoothness.cjs');

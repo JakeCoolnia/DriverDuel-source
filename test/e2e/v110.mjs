@@ -4,6 +4,8 @@
 // the third driver stutters in Heaven while Discord was busy (test/tools/seed.cjs).
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { launch, until, checker, wait } from './cdp.mjs';
 import { tempDir, removeDir } from '../tmpdir.cjs';
 
@@ -95,9 +97,10 @@ export async function v110() {
       assert.equal(rows.length, 1);
       assert.equal(rows[0][0], 'Demo Game');
       assert.equal(rows[0][2], versions[versions.length - 1]);
-      assert.equal(rows[0][3], '3 min');
-      assert.ok(Number(rows[0][5]) > 1, `stutters/min ${rows[0][5]}`);
-      assert.match(rows[0][8], /ms\/min$/);
+      assert.equal(rows[0][3], 'Not detected');
+      assert.equal(rows[0][4], '3 min');
+      assert.ok(Number(rows[0][6]) > 1, `stutters/min ${rows[0][6]}`);
+      assert.match(rows[0][9], /ms\/min$/);
       // Never on the leaderboard.
       assert.ok(!(await ev("return document.querySelector('#page-leaderboard').textContent")).includes('Demo Game'));
     });
@@ -120,6 +123,23 @@ export async function v110() {
       assert.equal(big, 4);
       await ev(`${wdrill}.querySelector('[data-stutter="3"]').click(); return true;`);
       await until(app.page, `return ${wdrill}.querySelector('tr.stutter-row.active[data-stutter="3"]')`, 10000, 'row 3 picked');
+    });
+
+    await c.check('frame generation: on, not detected or not known, said in the list and on the opened watch', async () => {
+      const shown = `return [${page}.querySelector('tr.watch-row').cells[3].textContent, (${wdrill}.querySelector('[data-frame-gen] .badge') || {}).textContent]`;
+      assert.deepEqual(await ev(shown), ['Not detected', 'Frame generation: Not detected']);
+      const set = async (v, text) => {
+        const db = new DatabaseSync(path.join(data, 'results.db'));
+        db.prepare('UPDATE watches SET frame_gen = ?').run(v);
+        db.close();
+        await ev("document.querySelector('.nav[data-page=\"leaderboard\"]').click(); document.querySelector('.nav[data-page=\"stutters\"]').click(); return true;");
+        await until(app.page, `return (${wdrill}.querySelector('[data-frame-gen]') || { textContent: '' }).textContent.startsWith('Frame generation: ${text} ')`, 15000, text);
+        assert.deepEqual(await ev(shown), [text, `Frame generation: ${text}`]);
+      };
+      await set(1, 'On');
+      assert.match(await ev(`return ${wdrill}.querySelector('[data-frame-gen]').textContent`), /the FPS includes the generated ones/);
+      await set(null, 'Not known');
+      await set(0, 'Not detected');
     });
 
     await c.check('Choose a game lists open windows (read only) and Cancel goes back', async () => {

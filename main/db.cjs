@@ -125,7 +125,7 @@ const WATCH_COLUMNS = {
   endedHow: 'ended_how', durationS: 'duration_s', frames: 'frames', avgFps: 'avg_fps', p1Low: 'p1_low', p01Low: 'p01_low',
   steadyPct: 'steady_pct', smoothGpu: 'smooth_gpu', refreshHz: 'refresh_hz', presentMode: 'present_mode', detectV: 'detect_v', tempMax: 'temp_max',
   frameTimes: 'frame_times', slowFrames: 'slow_frames', pacing: 'pacing', pauses: 'pauses', clues: 'clues', deep: 'deep',
-  // Frame generation was on: frameTimes are the times between frames reaching the screen.
+  // Frame generation was on: frameTimes are the times between frames reaching the screen. null: not known.
   frameGen: 'frame_gen',
 };
 const WATCH_BIG = ['frameTimes', 'slowFrames', 'pacing', 'clues', 'deep'];
@@ -394,7 +394,7 @@ class ResultsDb {
       const out = { id: row.id };
       for (const [k, c] of cols) out[k] = WATCH_JSON.includes(k) ? parseJson(row[c]) : row[c];
       out.smoothGpu = !!out.smoothGpu;
-      out.frameGen = !!out.frameGen;
+      out.frameGen = out.frameGen === null ? null : !!out.frameGen;
       return out;
     });
   }

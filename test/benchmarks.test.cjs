@@ -37,6 +37,13 @@ test('frame log: live FPS and per-second min/avg/max', () => {
   assert.ok(Math.abs(st.avg - 250 / 3) < 0.01);
 });
 
+test('frame log: live FPS is right however long ago the last batch came, and 0 once frames stop', () => {
+  const log = new FrameLog();
+  for (let i = 1; i <= 600; i++) log.push(i * 5, 5, 'a'); // 200 FPS up to 3000 ms
+  for (const now of [3000, 3100, 3900, 4200]) assert.equal(log.fpsAt(now), 200, `at ${now}`);
+  assert.equal(log.fpsAt(6000), 0);
+});
+
 test('Heaven: reads its own result from the PHORONIX output', () => {
   const out = 'Loading "heaven/heaven.world" 4694ms\nPhoronix running\nPhoronix finished\nTime:\t260.491\nFrames:\t60486\nFPS:\t232.2\nUnigine~# quit\n';
   assert.deepEqual(parseHeavenResult(out), { avgFps: 232.2, frames: 60486, seconds: 260.491 });

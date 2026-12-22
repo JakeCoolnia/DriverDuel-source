@@ -166,3 +166,20 @@ test('a long freeze: its longest records are kept, wherever in it they are, and 
   assert.deepEqual(d.sc.map((x) => x.kind), ['open'], 'the shader cache');
   assert.equal(d.stats.trimmed, 453); // 653 records, 200 kept
 });
+
+test('the heartbeat wakes about every millisecond while a watch is traced, and only when asked', { skip: process.platform !== 'win32' }, async () => {
+  assert.equal(!!(FLAGS.light & 0x10), false, 'benchmarks (the light set) go without');
+  const t = startTracer({ flags: 0, heartbeat: true });
+  await t.started;
+  const a = await t.dump();
+  await new Promise((r) => setTimeout(r, 1500));
+  const b = await t.dump();
+  await t.stop();
+  const n = b.stats.heartbeats - a.stats.heartbeats;
+  assert.ok(n > 500 && n < 2500, `${n} heartbeats in 1.5 s`);
+  const q = startTracer({ flags: 0 });
+  await q.started;
+  const c = await q.dump();
+  await q.stop();
+  assert.equal(c.stats.heartbeats, undefined);
+});

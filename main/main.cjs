@@ -63,6 +63,8 @@ function makeService() {
     svc.runner.startMonitor = () => require('./foreground.cjs').fakeMonitor(schedule);
   }
   if (process.argv.includes('--pretend-admin')) svc.elevated = true;
+  // A watch's trace saved to a file, to try changed rules on (test/tools/replay-trace.cjs).
+  if (argValue('--save-trace')) svc.watcher.saveTrace = path.resolve(argValue('--save-trace'));
   return svc;
 }
 

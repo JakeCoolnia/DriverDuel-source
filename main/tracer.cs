@@ -48,6 +48,10 @@ public static unsafe class DdTrace {
   [DllImport("advapi32.dll")] static extern int CloseTrace(long handle);
   [DllImport("kernel32.dll")] static extern bool QueryPerformanceCounter(out long v);
   [DllImport("kernel32.dll")] static extern bool QueryPerformanceFrequency(out long v);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWaitableTimerExW(IntPtr security, string name, uint flags, uint access);
+  [DllImport("kernel32.dll")] static extern bool SetWaitableTimer(IntPtr timer, ref long due, int periodMs, IntPtr done, IntPtr arg, bool resume);
+  [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr h, uint ms);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
   [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void RecordCallback(IntPtr rec);
 
   static readonly object gate = new object();
@@ -63,6 +67,26 @@ public static unsafe class DdTrace {
   // Silences only mean something while context switches are traced: without
   // them, idle CPU cores go quiet for milliseconds on their own.
   static bool gapsOn = true;
+
+  // The heartbeat (a watch): a thread that wakes every millisecond, each wake a
+  // context switch in the trace. An idle PC goes quiet for milliseconds by
+  // itself (measured 2026-12-22: 78 and 145 silences of 4 ms in 15 s on the
+  // desktop, 1 and 0 with this); with it, only a real stop of every CPU does.
+  static volatile bool beating;
+  static long beats;
+  static void StartBeat() {
+    beating = true;
+    var th = new Thread(() => {
+      IntPtr timer = CreateWaitableTimerExW(IntPtr.Zero, null, 2, 0x1F0003); // 2: high resolution
+      if (timer == IntPtr.Zero) return; // before Windows 10 1803: no heartbeat
+      long due = -10000; // 1 ms, in 100 ns
+      if (SetWaitableTimer(timer, ref due, 1, IntPtr.Zero, IntPtr.Zero, false)) while (beating) { WaitForSingleObject(timer, 1000); Interlocked.Increment(ref beats); }
+      CloseHandle(timer);
+    });
+    th.IsBackground = true;
+    th.Priority = ThreadPriority.Highest;
+    th.Start();
+  }
 
   static uint target;
 
@@ -172,6 +196,7 @@ public static unsafe class DdTrace {
   }
 
   public static void Stop() {
+    beating = false;
     if (flusher != null) { flusher.Dispose(); flusher = null; }
     IntPtr p = Props(0);
     try { if (session != 0) ControlTraceW(session, null, p, 1); else ControlTraceW(0, SESSION, p, 1); } finally { Marshal.FreeHGlobal(p); }
@@ -457,6 +482,7 @@ public static unsafe class DdTrace {
       foreach (var x in recent) outp.Add(x.r); // the last seconds, not yet told to keep
       if (holdMs > 0) { outp.Add("stat\tkept windows\t" + keeps.Count); outp.Add("stat\ttrimmed\t" + trimmedNow); }
       if (gapsOn) Gaps(outp);
+      if (beating) outp.Add("stat\theartbeats\t" + Interlocked.Read(ref beats));
       foreach (var kv in stats) outp.Add("stat\t" + kv.Key + "\t" + kv.Value);
       outp.Add("stat\tdropped\t" + dropped);
       outp.Add("stat\tdrivers\t" + mods.Count);
@@ -540,6 +566,7 @@ public static unsafe class DdTrace {
           if (a.Length > 3) bufferKb = Math.Max(16, Math.Min(1024, int.Parse(a[3])));
           Start(a.Length > 1 ? Convert.ToUInt32(a[1], 16) : 0, a.Length > 2 ? int.Parse(a[2]) : 1000);
         }
+        else if (a[0] == "beat") StartBeat();
         else if (a[0] == "info" && a.Length > 1) Info(a[1]);
         else if (a[0] == "target" && a.Length > 1) { lock (gate) { target = uint.Parse(a[1]); } }
         else if (a[0] == "hold" && a.Length > 1) { lock (gate) { holdMs = double.Parse(a[1], System.Globalization.CultureInfo.InvariantCulture); } }

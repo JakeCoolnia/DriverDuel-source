@@ -10,6 +10,7 @@
 // (never on the leaderboard) with the same clues as a benchmark run.
 
 const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
 const path = require('node:path');
 const presentmon = require('./presentmon.cjs');
 const foreground = require('./foreground.cjs');
@@ -137,6 +138,7 @@ class Watcher extends EventEmitter {
     this.detect = opts.detect || detectDriver;
     this.startTracer = opts.startTracer === undefined ? startTracer : opts.startTracer; // null: no deep tracing
     this.deepOn = opts.deepOn || (() => true);
+    this.saveTrace = null; // test hook: a file to save a watch's trace to
     this.monitor = null;
     this.idleTimer = null;
     this.cur = null; // the watch in progress
@@ -372,7 +374,9 @@ class Watcher extends EventEmitter {
       const dump = await c.tracer.dump();
       if (!dump) return { ok: false, error: 'Deep tracing stopped early.' };
       const zeroAt = traceZero(w, c.clock, c.frames.t[0]);
-      return deepForRun(dump, { slow: a ? a.slow : [], zeroAt, gamePid: c.pid, vramAt: (at) => c.vram(at), flags: 'full' });
+      const slow = a ? a.slow : [];
+      if (this.saveTrace) fs.writeFileSync(this.saveTrace, JSON.stringify({ dump, slow, zeroAt, gamePid: c.pid, vram: slow.map((f) => c.vram(zeroAt + f.atS * 1000 + f.ms)) }));
+      return deepForRun(dump, { slow, zeroAt, gamePid: c.pid, vramAt: (at) => c.vram(at), flags: 'full' });
     } catch (err) {
       return { ok: false, error: err.message };
     } finally {

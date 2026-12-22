@@ -56,8 +56,10 @@ function parseDump(lines, offset) {
  * holdMs: 0 keeps every record (up to the tracer's limit, enough for a
  * benchmark run); otherwise only the last holdMs of them, plus those around
  * the times given to keep(from, to) as they happen (a long watch).
+ * heartbeat: wake every millisecond, so an idle PC can't look like a firmware
+ * pause (needs context switches in the trace, so the full set has it).
  */
-function startTracer({ flags = FLAGS.full, flushMs = 1000, bufferKb = 256, holdMs = 0, spawnFn = spawn } = {}) {
+function startTracer({ flags = FLAGS.full, flushMs = 1000, bufferKb = 256, holdMs = 0, heartbeat = !!(flags & F.CSWITCH), spawnFn = spawn } = {}) {
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (k.toLowerCase() === 'psmodulepath') delete env[k];
   const script = `try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { };
@@ -124,6 +126,7 @@ function startTracer({ flags = FLAGS.full, flushMs = 1000, bufferKb = 256, holdM
   readyP.then((f) => { freq = f; });
   readyP.then((freq) => {
     if (freq && holdMs) send(`hold\t${holdMs}`);
+    if (freq && heartbeat) send('beat');
     if (freq && flags) send(`start\t${flags.toString(16)}\t${flushMs}\t${bufferKb}`); else if (freq) startedR({ ok: true, idle: true });
   });
 

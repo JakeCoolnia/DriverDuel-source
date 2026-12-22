@@ -37,6 +37,8 @@ npm start
 
 Frame capture uses PresentMon, which needs admin rights. Press **Restart as admin** on the Run test page (or start a terminal as admin first). To skip that step, **Settings → Add desktop shortcut** makes a shortcut that opens the app as admin (Windows still asks with UAC each time). The app only makes it when you press the button.
 
+The **Introduction** page, at the top of the sidebar, has step-by-step guides: running a driver test, changing it, the driver folder and leaderboard, and finding stutters in a game. DriverDuel opens on it until there's a test result or a watched game.
+
 ## How a test works
 
 1. You install a driver, then open the app. It detects the version with `nvidia-smi`.

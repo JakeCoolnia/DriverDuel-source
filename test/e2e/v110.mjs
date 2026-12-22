@@ -11,6 +11,7 @@ import { tempDir, removeDir } from '../tmpdir.cjs';
 
 const req = createRequire(import.meta.url);
 const { seed, BENCHES } = req('../tools/seed.cjs');
+const { ResultsDb } = req('../../main/db.cjs');
 
 export async function v110() {
   const c = checker('v110');
@@ -25,10 +26,36 @@ export async function v110() {
   try {
     await until(app.page, "return document.querySelector('#page-leaderboard .best')", 20000, 'the leaderboard');
 
-    await c.check('the sidebar has Stutter Detection right under Leaderboard; its code isn’t loaded at start', async () => {
+    await c.check('it opens on the Leaderboard once there are results; the sidebar’s order; code for Stutter Detection and the Introduction isn’t loaded at start', async () => {
+      await wait(500);
+      assert.equal(await ev("return document.querySelector('.page.active').id"), 'page-leaderboard');
       const nav = await ev("return [...document.querySelectorAll('.nav')].map((n) => n.textContent.trim())");
-      assert.deepEqual(nav.slice(0, 2), ['Leaderboard', 'Stutter Detection']);
-      assert.ok(!(await loaded()).includes('stutterpage.js'));
+      assert.deepEqual(nav, ['Introduction', 'Run test', 'Leaderboard', 'Stutter Detection', 'Driver folder', 'Settings']);
+      const code = await loaded();
+      assert.ok(!code.includes('stutterpage.js') && !code.includes('intro.js'));
+    });
+
+    await c.check('Introduction: its four guides, naming buttons and labels that are really on the pages', async () => {
+      const intro = "document.querySelector('#page-intro')";
+      await ev("document.querySelector('.nav[data-page=intro]').click(); return true;");
+      await until(app.page, `return ${intro}.querySelectorAll('[data-intro]').length === 4`, 10000, 'the page');
+      const text = await ev(`return ${intro}.innerText`);
+      assert.ok(!/undefined|NaN|null/.test(text), text);
+      assert.match(text, /up to 4 sets/);
+      assert.match(text, /\(now 50% 1% low, 30% average, 20% 0\.1% low\)/);
+      const has = { test: ['Detected driver', 'Start test', 'Test length', 'Quick', 'Stability test', 'Settings'], settings: ['Tools', 'Check again', 'Test settings', 'Score', 'Save'], drivers: ['Choose folder'], leaderboard: ['Baseline'] };
+      for (const [p, names] of Object.entries(has)) {
+        const there = await ev(`return document.querySelector('#page-${p}').textContent${p === 'test' ? " + document.querySelector('#actionbar').textContent" : ''}`);
+        for (const n of names) {
+          assert.ok(text.includes(n), `the Introduction says ${n}`);
+          assert.ok(there.includes(n), `${n} is on the ${p} page`);
+        }
+      }
+      // Its buttons open the pages, from the top.
+      for (const p of ['test', 'settings', 'drivers', 'leaderboard', 'stutters']) {
+        await ev(`document.querySelector('.nav[data-page=intro]').click(); document.querySelector('main').scrollTop = 900; ${intro}.querySelector('[data-intro-goto="${p}"]').click(); return true;`);
+        assert.deepEqual(await ev("return [document.querySelector('.page.active').id, document.querySelector('main').scrollTop]"), [`page-${p}`, 0]);
+      }
     });
 
     await ev("document.querySelector('[data-page=stutters]').click(); return true;");
@@ -93,6 +120,7 @@ export async function v110() {
       const card = await ev("return document.querySelector('#watch-card').innerText");
       assert.match(card, /Watch a game/);
       assert.match(card, /nothing is added to the game and its memory is never read/);
+      assert.match(card, /Choose a game/); // the Introduction names it
       const rows = await ev(`return [...${page}.querySelectorAll('tr.watch-row')].map((tr) => [...tr.cells].map((td) => td.textContent.replace(/\\s+/g, ' ').trim()))`);
       assert.equal(rows.length, 1);
       assert.equal(rows[0][0], 'Demo Game');
@@ -168,5 +196,30 @@ export async function v110() {
     await app.close();
     removeDir(data);
   }
+
+  // With nothing saved yet, the guides come first.
+  const opens = async (setup, args = []) => {
+    const dir = tempDir('110-new');
+    const db = new ResultsDb(path.join(dir, 'results.db'));
+    if (setup) setup(db);
+    db.close();
+    const a = await launch(dir, { port: 9377, args });
+    try {
+      await until(a.page, "return document.querySelector('#page-settings h1')", 20000, 'the pages');
+      await wait(1000);
+      const at = await a.page.eval("return [document.querySelector('.page.active').id, document.querySelector('.nav.active').textContent.trim(), document.querySelectorAll('[data-intro]').length]");
+      assert.deepEqual(a.errors, []);
+      return at;
+    } finally {
+      await a.close();
+      removeDir(dir);
+    }
+  };
+  await c.check('with no results yet it opens on the Introduction', async () => assert.deepEqual(await opens(), ['page-intro', 'Introduction', 4]));
+  await c.check('with only a watched game it opens on the Leaderboard', async () => {
+    const watched = (db) => db.insertWatch({ startedAt: 5, name: 'G', exe: 'g.exe', frameTimes: [4, 4], slowFrames: [], pacing: [], pauses: [], durationS: 12, detectV: 2 });
+    assert.deepEqual((await opens(watched)).slice(0, 2), ['page-leaderboard', 'Leaderboard']);
+  });
+  await c.check('opened from a notification it stays on that page', async () => assert.equal((await opens(null, ['driverduel://stutters']))[0], 'page-stutters'));
   return c.done();
 }

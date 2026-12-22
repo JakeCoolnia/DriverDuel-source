@@ -263,7 +263,7 @@ function createWindow() {
         out.tools = Object.fromEntries(Object.entries((await svc.state()).tools || {}).map(([k, t]) => [k, !!(t && t.path)]));
         await new Promise((r) => setTimeout(r, 2000));
         out.whatsNewCard = await win.webContents.executeJavaScript("document.querySelector('#whatsnew h2')?.textContent || null");
-        for (const page of ['leaderboard', 'stutters', 'test', 'drivers', 'settings']) {
+        for (const page of ['intro', 'leaderboard', 'stutters', 'test', 'drivers', 'settings']) {
           out.pages[page] = await win.webContents.executeJavaScript(`(async () => {
             document.querySelector('[data-page="${page}"]').click();
             await new Promise((r) => setTimeout(r, 600));

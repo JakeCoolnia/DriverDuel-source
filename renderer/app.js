@@ -47,6 +47,7 @@ const errText = (err) => String(err.message || err).replace(/^Error invoking rem
 const say = (el, text, ok = false) => { el.textContent = text; el.className = `small ${ok ? 'up' : 'down'}`; };
 // Line icons, 16 × 16, drawn in the text colour (.ic in styles.css).
 const ICONS = {
+  info: 'M8 1.75a6.25 6.25 0 1 0 0 12.5a6.25 6.25 0 1 0 0-12.5ZM8 7.25V11M8 4.9V5',
   board: 'M2 14h12M4 14V9M8 14V3.5M12 14V7',
   pulse: 'M1.5 8.5h3l1.75-5 3.5 9 1.75-4h3',
   test: 'M8 1.75a6.25 6.25 0 1 0 0 12.5a6.25 6.25 0 1 0 0-12.5ZM6.6 5.4v5.2l4.1-2.6Z',
@@ -72,7 +73,7 @@ function applyLook(look) {
   try { localStorage.setItem('look', JSON.stringify({ theme: look.theme, accent: look.accent })); } catch { /* not saved */ }
 }
 try { applyLook(JSON.parse(localStorage.getItem('look') || 'null')); } catch { /* defaults */ }
-const NAV_ICONS = { leaderboard: 'board', stutters: 'pulse', test: 'test', drivers: 'folder', settings: 'sliders' };
+const NAV_ICONS = { intro: 'info', leaderboard: 'board', stutters: 'pulse', test: 'test', drivers: 'folder', settings: 'sliders' };
 document.querySelectorAll('.nav').forEach((n) => n.insertAdjacentHTML('afterbegin', icon(NAV_ICONS[n.dataset.page])));
 
 const fmtTime = (s) => {
@@ -1306,6 +1307,7 @@ function showPage(name) {
   document.querySelectorAll('.nav').forEach((n) => n.classList.toggle('active', n.dataset.page === name));
   document.querySelectorAll('.page').forEach((p) => p.classList.toggle('active', p.id === `page-${name}`));
   if (name === 'stutters') renderStutters();
+  if (name === 'intro') import('./intro.js').then((m) => m.renderIntro()); // loaded the first time it opens
 }
 
 // The Stutter Detection page (stutterpage.js), loaded the first time it opens;
@@ -1393,6 +1395,9 @@ api.onDriverSig((e) => {
 setInterval(() => { if (!document.hidden) updateProgressBar(); }, 1000);
 
 refreshAll().then(async () => {
+  // Nothing tested or watched yet: the guides first (unless another page was opened already).
+  const none = !state.lb.tested.length && state.lb.rows.every((r) => r.stability === 'untested') && !(await api.watchList()).length;
+  if (none && $('#page-leaderboard').classList.contains('active')) showPage('intro');
   // After a restart: the last test's saved log, and what's new.
   const last = await api.lastLog();
   if (last && !state.log.length && !state.running) {
@@ -1406,5 +1411,5 @@ refreshAll().then(async () => {
   document.querySelector('main').innerHTML = `<div class="banner bad">Couldn’t start: ${esc(err.message)}</div>`;
 });
 
-// For graph.js and stutterpage.js (loaded later; the same module, so the same state).
-export { state, api, esc, fmt, icon, BAR_METRICS, signed, smoothCells, fmtRate, STUTTER_TIP, STEADY_TIP, renderLeaderboard, openStutters, showPage };
+// For graph.js, stutterpage.js and intro.js (loaded later; the same module, so the same state).
+export { state, api, esc, fmt, icon, BAR_METRICS, signed, smoothCells, fmtRate, STUTTER_TIP, STEADY_TIP, renderLeaderboard, openStutters, showPage, weightsText };

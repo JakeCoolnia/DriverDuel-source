@@ -200,6 +200,11 @@ details.more[open] summary { margin-bottom: 4px; }
 .whatsnew { border-left: 3px solid var(--accent); }
 .whatsnew ul { margin: 6px 0 10px; padding-left: 20px; line-height: 1.5; }
 .whatsnew h2 { margin: 0; }
+#page-intro .card { margin-bottom: 16px; }
+#page-intro h2 { margin-top: 0; }
+.steps { margin: 0 0 16px; padding-left: 22px; line-height: 1.55; max-width: 860px; }
+.steps li { margin: 8px 0; padding-left: 4px; }
+.steps li::marker { color: var(--accent); font-weight: 600; }
 .empty { text-align: center; padding: 50px 20px; }
 .empty p { color: var(--muted); }
 .field { display: flex; flex-direction: column; gap: 6px; }

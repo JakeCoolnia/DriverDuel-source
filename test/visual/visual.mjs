@@ -122,6 +122,11 @@ export async function visual({ update = UPDATE } = {}) {
     await shoot('watch-graph');
     await scrollTo('#watch-drill table.stutters');
     await shoot('watch-stutters');
+    await go('intro');
+    await until(page, "return document.querySelector('#page-intro [data-intro]')");
+    await shoot('introduction');
+    await scrollTo('[data-intro="folder"]');
+    await shoot('introduction-end');
     await go('test');
     await shoot('run-test');
     await go('drivers');
@@ -170,6 +175,8 @@ export async function visual({ update = UPDATE } = {}) {
       await wait(300);
       await page.eval("document.querySelector('main').scrollTop = 0; return true;");
       await shoot(`theme-${theme}-stutter-detection`);
+      await go('intro');
+      await shoot(`theme-${theme}-introduction`);
       await go('test');
       await shoot(`theme-${theme}-run-test`);
       await go('drivers');

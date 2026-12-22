@@ -167,6 +167,9 @@ export async function visual({ update = UPDATE } = {}) {
         if (width === 980 && p !== 'intro' && p !== 'settings') await shoot(`small-${p}`);
       }
       await go('test');
+      // The stability dropdown stays beside its text, however long the text is (all three stress tests on).
+      const beside = await page.eval("const s = document.querySelector('#stab-preset'), t = s.previousElementSibling, was = t.firstElementChild.textContent; t.firstElementChild.textContent = 'Runs after the benchmarks: FurMark OpenGL, then Vulkan, then Unigine Heaven looped, back to back. '.repeat(2); const ok = s.getBoundingClientRect().left >= t.getBoundingClientRect().right; t.firstElementChild.textContent = was; return ok;");
+      if (!beside) throw new Error(`${width} × ${height}: the stability dropdown dropped below its text`);
       for (const y of [0, 300, 99999]) {
         const b = await page.eval(`document.querySelector('main').scrollTop = ${y}; const r = document.querySelector('#start-test').getBoundingClientRect(); return [r.top, r.bottom];`);
         if (b[0] < 0 || b[1] > height) throw new Error(`${width} × ${height}: Start is out of view at scroll ${y} (${b.map(Math.round)})`);

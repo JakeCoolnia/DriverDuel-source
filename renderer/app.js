@@ -654,7 +654,7 @@ function renderTest() {
   const legCount = s.stressHeaven && a.tools.heaven ? 3 : 2;
   const presetOpts = [['off', 'Off'], ...Object.entries(a.presets).map(([k, p]) => [k, `${p.label} · ${legCount} × ${p.legMinutes} min`])]
     .map(([k, label]) => `<option value="${k}" ${s.stabilityPreset === k ? 'selected' : ''}>${esc(label)}</option>`).join('');
-  html += `<h2>Stability test</h2><div class="card row-between" style="align-items:flex-start"><div style="max-width:680px">
+  html += `<h2>Stability test</h2><div class="card row-between" style="align-items:flex-start;flex-wrap:nowrap"><div style="max-width:680px">
     <div>Runs after the benchmarks: FurMark OpenGL, then Vulkan${s.stressHeaven ? ', then Unigine Heaven looped' : ''}, back to back.</div>
     ${a.tools.heaven ? `<label class="small" style="display:block;margin-top:6px"><input type="checkbox" id="stress-heaven" ${s.stressHeaven ? 'checked' : ''} ${state.running ? 'disabled' : ''}> Also run Unigine Heaven in a loop (DirectX 11), which is closer to a game than FurMark</label>` : ''}
     <details class="more"><summary>What counts as a failure</summary><div class="small muted"><b>Fails</b> on driver resets, NVIDIA driver errors, GPU hangs, blue screens, crashes, or no new frames for 10+ seconds.

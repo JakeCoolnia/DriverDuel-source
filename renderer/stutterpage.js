@@ -112,7 +112,7 @@ function bind(el, ov) {
 
 // --- Watch a game ------------------------------------------------------------
 
-const WATCH_ABOUT = 'DriverDuel follows the game’s frames through Windows’ own event tracing, like a frame counter: nothing is added to the game and its memory is never read, so it’s safe with anti-cheat. Nothing shows in the game; a notification comes when it ends. It ends when the game closes or you press Stop. Pauses of 2 s or more (loading screens, menus, the game in the background) aren’t counted.';
+const WATCH_ABOUT = 'DriverDuel follows the game’s frames through Windows’ own event tracing, like a frame counter: nothing is added to the game and its memory is never read. Nothing shows in the game; a notification comes when it ends. It ends when the game closes or you press Stop. Pauses of 2 s or more (loading screens, menus, the game in the background) aren’t counted.';
 
 function gameButton(g, i) {
   const pic = g.icon ? `<img src="${esc(g.icon)}" alt="" width="32" height="32">` : `<span class="game-icon">${icon('pulse')}</span>`;

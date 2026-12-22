@@ -140,3 +140,29 @@ test('a long watch: each stutter keeps at most 200 records, those nearest its sl
     assert.equal(x.stats.trimmed, 300);
   }
 });
+
+test('a long freeze: its longest records are kept, wherever in it they are, and the shader cache’s', { skip: process.platform !== 'win32' }, async () => {
+  const t = startTracer({ flags: 0, holdMs: 1000 });
+  assert.deepEqual(await t.started, { ok: true, idle: true });
+  const tick = (ms) => Math.round((ms * t.freq) / 1000);
+  const GAME = 4242, GT = 100;
+  t.inject(P.IMAGE, 3, 3, { hex: hex(u64(0xfffff80010000000n), u64(0x200000), u32(0), Buffer.alloc(36), wstr('\\SystemRoot\\System32\\drivers\\nvlddmkm.sys')) });
+  t.inject(P.THREAD, 3, 3, { hex: hex(u32(GAME), u32(GT)) });
+  t.target(GAME);
+  const dpc = (at, ms) => t.inject(P.PERFINFO, 68, 2, { ticks: tick(at), hex: hex(u64(tick(at - ms)), u64(0xfffff80010000100n)) });
+  dpc(1000, 1);
+  const first = await t.dump();
+  const app = (ms) => first.dpc[0].at - 1000 + ms;
+  await t.keep(app(1500), app(4000), [app(2000), app(3500)]); // a 1.5 s freeze
+  for (let ms = 2000; ms < 3300; ms += 2) dpc(ms, 0.1); // 650 small interrupts first
+  const create = hex(u64(1), u64(0xabc), u32(GT), u32(0), u32(0), u32(0), wstr('C:\\Users\\x\\AppData\\Local\\NVIDIA\\DXCache\\c7f1a2.toc'));
+  t.inject(P.FILEIO, 64, 3, { ticks: tick(3350), tid: GT, hex: create });
+  t.inject(P.DISKIO, 10, 3, { ticks: tick(3400), hex: hex(u32(1), u32(0), u32(65536), u32(0), u64(0), u64(0), u64(0), u64(tick(900)), u32(GT), u32(0)) });
+  dpc(3450, 30);
+  const d = await t.dump();
+  await t.stop();
+  assert.deepEqual(d.disk.map((x) => [Math.round(x.at - app(0)), x.ms]), [[3400, 900]], 'the slow read near its end');
+  assert.ok(d.dpc.some((x) => x.ms === 30), 'the long interrupt near its end');
+  assert.deepEqual(d.sc.map((x) => x.kind), ['open'], 'the shader cache');
+  assert.equal(d.stats.trimmed, 453); // 653 records, 200 kept
+});

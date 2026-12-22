@@ -56,12 +56,20 @@ test('memory, shaders, full video memory and firmware pauses', () => {
   const d = empty();
   d.hf.push({ at: 1010, ms: 9 }, { at: 1030, ms: 9 });
   d.sc.push({ at: 1012, kind: 'write', detail: '8192' });
-  d.gap.push({ at: 1020, ms: 6 }, { at: 1012, ms: 2 }); // the 2 ms one: idle cores, not a pause
+  d.gap.push({ at: 1020, ms: 7 }, { at: 1012, ms: 2 }); // the 2 ms one: idle cores, not a pause
   const c = deepCauses(d, { ...W, vram: { used: 15800, total: 16303 } });
   assert.deepEqual(c.map((x) => [x.kind, x.confidence]), [['shaders', 'likely'], ['memory', 'likely'], ['firmware', 'possible'], ['vram', 'possible']]);
   assert.match(c.find((x) => x.kind === 'vram').evidence, /97% full \(15\.4 of 15\.9 GB\)/);
   assert.match(c.find((x) => x.kind === 'shaders').tip, /goes away next time/);
   assert.deepEqual(deepCauses(empty(), { ...W, vram: { used: 8000, total: 16000 } }), []);
+});
+
+test('a firmware pause must fill a fifth of the stutter: a long freeze with a short silence in it isn’t one', () => {
+  const d = empty();
+  d.gap.push({ at: 1300, ms: 7.5 }); // the real watch, 2026-12-22: 7.5 ms quiet in a 1.5 s freeze
+  assert.deepEqual(deepCauses(d, { from: 1000, to: 2504, extraMs: 1502, gamePid: 50 }), []);
+  const c = deepCauses(d, { from: 1298, to: 1310, extraMs: 10, gamePid: 50 });
+  assert.deepEqual(c.map((x) => [x.kind, x.confidence, x.ms]), [['firmware', 'possible', 7.5]]);
 });
 
 test('driver kinds: known ones named; unknown ones get a general tip', () => {

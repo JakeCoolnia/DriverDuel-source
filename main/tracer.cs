@@ -220,20 +220,23 @@ public static unsafe class DdTrace {
 
   // A watch (hold > 0) holds only the last holdMs of records (recent); those
   // in a window the app asks for (keep: around a stutter, told live) are kept
-  // for good. A benchmark run (hold 0) keeps every record. at: the record's time.
+  // for good. A benchmark run (hold 0) keeps every record. at: the record's time;
+  // ms: how long it took.
+  struct Rec { public double at, ms; public string r; }
   static double holdMs;
-  static Queue<KeyValuePair<double, string>> recent = new Queue<KeyValuePair<double, string>>();
+  static Queue<Rec> recent = new Queue<Rec>();
 
   // Each kept window keeps at most PER_WINDOW records, those nearest its slow
-  // frame (core), so one busy spot (a loading screen) can't fill MAX_RECORDS
-  // and leave the rest of a long watch with none (a real 22-minute watch,
-  // 2026-12-21). A window is settled holdMs after it ends (late records).
+  // frame (core) and the longest inside it, so one busy spot (a loading
+  // screen) can't fill MAX_RECORDS and leave the rest of a long watch with none
+  // (a real 22-minute watch, 2026-12-21). A window is settled holdMs after it ends (late records).
   const int PER_WINDOW = 200;
+  const double SC_MS = 1; // a shader cache use has no length: it goes before the many tiny records
   static long trimmed;
   class Win {
     public double from, to, coreFrom, coreTo;
     public bool closed;
-    public List<KeyValuePair<double, string>> got = new List<KeyValuePair<double, string>>();
+    public List<Rec> got = new List<Rec>();
   }
   static readonly List<Win> keeps = new List<Win>();
   static readonly Queue<Win> open = new Queue<Win>();
@@ -247,34 +250,37 @@ public static unsafe class DdTrace {
     return null;
   }
 
-  // The window's records nearest its slow frame (at most PER_WINDOW), in time order.
-  static List<KeyValuePair<double, string>> Pick(Win w) {
-    var all = new List<KeyValuePair<double, string>>(w.got);
+  // The window's records nearest its slow frame, the longest first inside it (at
+  // most PER_WINDOW), in time order. A freeze of a second can hold thousands:
+  // the long ones are what explains it, wherever in it they are.
+  static List<Rec> Pick(Win w) {
+    var all = new List<Rec>(w.got);
     if (all.Count > PER_WINDOW) {
       Func<double, double> dist = (at) => at < w.coreFrom ? w.coreFrom - at : at > w.coreTo ? at - w.coreTo : 0;
-      all = all.Select((kv, i) => new { kv, i }).OrderBy((x) => dist(x.kv.Key)).ThenBy((x) => x.i).Take(PER_WINDOW).Select((x) => x.kv).ToList();
+      all = all.OrderBy((x) => dist(x.at)).ThenByDescending((x) => x.ms).Take(PER_WINDOW).ToList();
     }
-    return all.OrderBy((kv) => kv.Key).ToList();
+    return all.OrderBy((x) => x.at).ToList();
   }
 
   static void Close(Win w) {
     var pick = Pick(w);
     trimmed += w.got.Count - pick.Count;
-    foreach (var kv in pick) { if (records.Count < MAX_RECORDS) records.Add(kv.Value); else dropped++; }
+    foreach (var x in pick) { if (records.Count < MAX_RECORDS) records.Add(x.r); else dropped++; }
     w.closed = true;
     w.got = null;
   }
 
-  static void Keep(double at, string r) {
+  static void Keep(double at, double ms, string r) {
     if (holdMs > 0) {
       if (at > latest) {
         latest = at;
         while (open.Count > 0 && open.Peek().to < latest - holdMs) Close(open.Dequeue());
       }
       var w = Kept(at);
-      if (w != null) { w.got.Add(new KeyValuePair<double, string>(at, r)); return; }
-      recent.Enqueue(new KeyValuePair<double, string>(at, r));
-      while (recent.Count > 0 && recent.Peek().Key < at - holdMs) recent.Dequeue();
+      var x = new Rec { at = at, ms = ms, r = r };
+      if (w != null) { w.got.Add(x); return; }
+      recent.Enqueue(x);
+      while (recent.Count > 0 && recent.Peek().at < at - holdMs) recent.Dequeue();
       return;
     }
     if (records.Count >= MAX_RECORDS) { dropped++; return; }
@@ -283,10 +289,10 @@ public static unsafe class DdTrace {
 
   static void KeepWindow(double from, double to, double coreFrom, double coreTo) {
     var w = new Win { from = from, to = to, coreFrom = coreFrom, coreTo = coreTo };
-    var left = new Queue<KeyValuePair<double, string>>();
-    foreach (var kv in recent) {
-      if (kv.Key >= from && kv.Key <= to) w.got.Add(kv);
-      else left.Enqueue(kv);
+    var left = new Queue<Rec>();
+    foreach (var x in recent) {
+      if (x.at >= from && x.at <= to) w.got.Add(x);
+      else left.Enqueue(x);
     }
     recent = left;
     keeps.Add(w);
@@ -344,7 +350,7 @@ public static unsafe class DdTrace {
           if (dur < 0 || dur > freq) return;
           bool isr = op == 67 || op == 50;
           // Every DPC/ISR of 50 µs or longer (most take a few µs).
-          if (dur * 20000 >= freq) Keep(Ms(ts - t0), (isr ? "isr\t" : "dpc\t") + F(Ms(ts - t0)) + "\t" + F(Ms(dur)) + "\t" + ModuleOf(routine));
+          if (dur * 20000 >= freq) Keep(Ms(ts - t0), Ms(dur), (isr ? "isr\t" : "dpc\t") + F(Ms(ts - t0)) + "\t" + F(Ms(dur)) + "\t" + ModuleOf(routine));
         } else if (prov == THREAD && (op == 1 || op == 3) && len >= 8) {
           threadPid[*(uint*)(d + 4)] = *(uint*)d;
         } else if (prov == THREAD && op == 36 && len >= 16 && target != 0) {
@@ -360,7 +366,7 @@ public static unsafe class DdTrace {
             preemptedAt.Remove(next);
             long dur = ts - since;
             uint by; preemptedBy.TryGetValue(next, out by);
-            if (dur * 2000 >= freq) Keep(Ms(since - t0), "cs\t" + F(Ms(since - t0)) + "\t" + F(Ms(dur)) + "\t" + by);
+            if (dur * 2000 >= freq) Keep(Ms(since - t0), Ms(dur), "cs\t" + F(Ms(since - t0)) + "\t" + F(Ms(dur)) + "\t" + by);
           }
         } else if (prov == IMAGE && (op == 3 || op == 10) && len >= 60) {
           uint pid = *(uint*)(d + 16);
@@ -376,12 +382,12 @@ public static unsafe class DdTrace {
           if (lat < 10) return;
           uint tid = len >= 52 ? *(uint*)(d + 48) : htid;
           uint pid = PidOf(tid);
-          Keep(Ms(ts - t0), "disk\t" + F(Ms(ts - t0)) + "\t" + F(lat) + "\t" + (pid == uint.MaxValue ? "" : pid.ToString()) + "\t" + *(uint*)(d + 8) + "\t" + (op == 11 ? "w" : "r") + "\t" + *(uint*)d);
+          Keep(Ms(ts - t0), lat, "disk\t" + F(Ms(ts - t0)) + "\t" + F(lat) + "\t" + (pid == uint.MaxValue ? "" : pid.ToString()) + "\t" + *(uint*)(d + 8) + "\t" + (op == 11 ? "w" : "r") + "\t" + *(uint*)d);
         } else if (prov == PAGEFAULT && op == 32 && len >= 40 && target != 0) {
           uint tid = *(uint*)(d + 32);
           if (PidOf(tid) != target) return;
           long dur = ts - *(long*)d;
-          if (dur > 0 && dur < freq) Keep(Ms(ts - t0), "hf\t" + F(Ms(ts - t0)) + "\t" + F(Ms(dur)));
+          if (dur > 0 && dur < freq) Keep(Ms(ts - t0), Ms(dur), "hf\t" + F(Ms(ts - t0)) + "\t" + F(Ms(dur)));
         } else if (prov == FILEIO && target != 0) {
           if (op == 64 && len > 36) {
             // Create: IrpPtr, FileObject, TTID, CreateOptions, FileAttributes, ShareAccess, OpenPath (version 3; 2 has a wider TTID).
@@ -390,13 +396,13 @@ public static unsafe class DdTrace {
             if (!IsShaderCache(path)) return;
             ulong fo = *(ulong*)(d + (ver >= 3 ? 8 : 16));
             cacheFiles.Add(fo);
-            if (PidOf(htid) == target) Keep(Ms(ts - t0), "sc\t" + F(Ms(ts - t0)) + "\topen\t" + path.Substring(Math.Max(0, path.Length - 80)));
+            if (PidOf(htid) == target) Keep(Ms(ts - t0), SC_MS, "sc\t" + F(Ms(ts - t0)) + "\topen\t" + path.Substring(Math.Max(0, path.Length - 80)));
           } else if ((op == 0 || op == 32 || op == 36) && len > 8) {
             if (IsShaderCache(Str(d, len, 8))) cacheFiles.Add(*(ulong*)d);
           } else if (op == 68 && len >= 40) {
             ulong fo = *(ulong*)(d + (ver >= 3 ? 16 : 24));
             uint tid = ver >= 3 ? *(uint*)(d + 32) : htid;
-            if (cacheFiles.Contains(fo) && PidOf(tid) == target) Keep(Ms(ts - t0), "sc\t" + F(Ms(ts - t0)) + "\twrite\t" + *(uint*)(d + 36));
+            if (cacheFiles.Contains(fo) && PidOf(tid) == target) Keep(Ms(ts - t0), SC_MS, "sc\t" + F(Ms(ts - t0)) + "\twrite\t" + *(uint*)(d + 36));
           }
         }
       }
@@ -446,9 +452,9 @@ public static unsafe class DdTrace {
       foreach (var w in open) { // windows not settled yet: what they'd keep so far
         var pick = Pick(w);
         trimmedNow += w.got.Count - pick.Count;
-        foreach (var kv in pick) outp.Add(kv.Value);
+        foreach (var x in pick) outp.Add(x.r);
       }
-      foreach (var kv in recent) outp.Add(kv.Value); // the last seconds, not yet told to keep
+      foreach (var x in recent) outp.Add(x.r); // the last seconds, not yet told to keep
       if (holdMs > 0) { outp.Add("stat\tkept windows\t" + keeps.Count); outp.Add("stat\ttrimmed\t" + trimmedNow); }
       if (gapsOn) Gaps(outp);
       foreach (var kv in stats) outp.Add("stat\t" + kv.Key + "\t" + kv.Value);

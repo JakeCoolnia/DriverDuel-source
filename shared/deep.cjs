@@ -202,10 +202,12 @@ function deepCauses(dump, { from, to, extraMs, gamePid = null, vram = null }) {
 
   // A whole-PC silence: every CPU stopped at once (a firmware pause, SMI).
   const gaps = near(ix.gap, from, to).filter((g) => g.ms >= GAP_MIN_MS && overlap(g.at, g.at + g.ms, from, to) > 0);
-  if (gaps.length) {
-    const ms = gaps.reduce((s, g) => s + overlap(g.at, g.at + g.ms, from, to), 0);
+  // Only when it fills enough of the stutter: a PC whose game is stuck goes quiet
+  // too (a real watch, 2026-12-22: a 7.5 ms silence in a 1.5 s freeze).
+  const gapMs = gaps.reduce((s, g) => s + overlap(g.at, g.at + g.ms, from, to), 0);
+  if (rate(gapMs, extra)) {
     out.push({
-      kind: 'firmware', confidence: 'possible', ms,
+      kind: 'firmware', confidence: 'possible', ms: gapMs,
       cause: 'Firmware pause',
       evidence: `every CPU went quiet at once for ${r1(Math.max(...gaps.map((g) => g.ms)))} ms, which the BIOS does when it takes over (an SMI)`,
       tip: 'Update the BIOS. Tools that read sensors through the BIOS (some fan, RGB and monitoring tools) can cause these: close them and test again.',

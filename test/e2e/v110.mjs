@@ -90,7 +90,7 @@ export async function v110() {
     await c.check('Watch a game: the card explains it; the watched game is listed apart, with its numbers', async () => {
       const card = await ev("return document.querySelector('#watch-card').innerText");
       assert.match(card, /Watch a game/);
-      assert.match(card, /safe with anti-cheat/);
+      assert.match(card, /nothing is added to the game and its memory is never read/);
       const rows = await ev(`return [...${page}.querySelectorAll('tr.watch-row')].map((tr) => [...tr.cells].map((td) => td.textContent.replace(/\\s+/g, ' ').trim()))`);
       assert.equal(rows.length, 1);
       assert.equal(rows[0][0], 'Demo Game');

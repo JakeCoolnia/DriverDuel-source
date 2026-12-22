@@ -3,7 +3,7 @@
 // watched games, then an overview row per driver and benchmark, the What to
 // fix box, and the picked one's graph with its full Stutters list. Loaded the
 // first time the page opens (app.js renderStutters).
-import { state, api, esc, fmt, fmtRate, icon, showPage } from './app.js';
+import { state, api, esc, fmt, fmtRate, icon, notice, showPage } from './app.js';
 import { hideTip } from './charts.js';
 import { drawGraph, fetchGraph, frameGenBadge, lostText, lengthText } from './graph.js';
 
@@ -19,7 +19,7 @@ export async function renderStutterPage() {
   try {
     [ov, watch.list, watch.live] = await Promise.all([api.stutterOverview(), api.watchList(), api.watchState()]);
   } catch (err) {
-    if (my === token) el.innerHTML = `<h1>Stutter Detection</h1><div class="banner bad"><span>Couldn’t load stutters: ${esc(err.message)}</span></div>`;
+    if (my === token) el.innerHTML = `<h1>Stutter Detection</h1>${notice('bad', 'Couldn’t load stutters', esc(err.message))}`;
     return;
   }
   if (my !== token) return;
@@ -43,15 +43,16 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const isSel = (r) => state.stutterSel && state.stutterSel.version === r.version && state.stutterSel.benchKey === r.benchKey;
 
 function pageHtml(ov) {
-  const head = `<h1>Stutter Detection</h1>
-    <p class="sub">Hunt stutters in any game while you play, and see how smoothly each driver runs each benchmark, what likely caused its stutters and what you could fix. Sizes go by your screen’s refresh rate (${Math.round(ov.refreshHz)} Hz${ov.refreshGuessed ? ', a guess for runs from before DriverDuel saved it' : ''}).</p>
-    <div id="watch-card">${watchCard()}</div><div id="watch-list">${watchList()}</div><div id="watch-drill"></div>
-    <h2 style="margin-top:24px">Benchmarks</h2>`;
+  // The graphs open under both columns, at full width.
+  const page = (benchmarks, side = '') => `<h1>Stutter Detection</h1>
+    <p class="sub">Find stutters in a game while you play, and see which driver runs most smoothly.</p>
+    <div class="cols"><div class="main"><div id="watch-list">${watchList()}</div><h2>Benchmarks</h2>${benchmarks}</div>
+    <aside class="side"><div id="watch-card">${watchCard()}</div>${side}</aside></div><div id="watch-drill"></div><div id="stutter-drill"></div>`;
   if (!ov.rows.length) {
-    return `${head}<div class="card empty"><h2>No results yet</h2><p>Run a benchmark test. Every run is checked for stutters, and they show up here.</p>
-      <button class="btn primary" data-goto-page="test">Run a test</button></div>`;
+    return page(`<div class="card empty"><h2>No results yet</h2><p>Every benchmark run is checked for stutters, and they show up here.</p>
+      <button class="btn primary" data-goto-page="test">Run a test</button></div>`);
   }
-  const pending = ov.pending ? '<div class="banner info"><span>Still checking older runs for stutters with the new rules. They show up here in a moment.</span></div>' : '';
+  const pending = ov.pending ? notice('info', 'Checking older runs for stutters', 'They show up here in a moment.') : '';
   const rows = ordered(ov.rows).map((r) => {
     const s = r.smooth;
     const cell = (v) => `<td class="num">${s ? v : '<span class="faint">…</span>'}</td>`;
@@ -64,8 +65,8 @@ function pageHtml(ov) {
     <th class="num" title="Slow frames too short to be a stutter: under 3 screen refreshes, or under 3× the frames around them.">Small hitches<br>/ min</th>
     <th class="num" title="Stretches where frames swing fast-slow-fast-slow by at least half a normal frame (5 swings or more), away from stutters.">Uneven pacing<br>/ min</th>
     <th class="num" title="The extra time stutters and smaller hitches took over the frames around them.">Time<br>lost</th><th class="num">Runs</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <p class="small faint">Medians of each driver’s counted runs. Lower is smoother. Click a row to see its graph and every stutter below.</p>`;
-  return `${head}${pending}${table}${fixesCard(ov)}<div id="stutter-drill"></div>`;
+    <p class="small muted">Lower is smoother. Select a row for its graph and every stutter. Sizes go by your screen’s refresh rate (${Math.round(ov.refreshHz)} Hz${ov.refreshGuessed ? ', a guess for runs from before DriverDuel saved it' : ''}).</p>`;
+  return page(pending + table, fixesCard(ov));
 }
 
 // Tips grouped by what to do, most stutters first; only causes with a simple fix.
@@ -78,8 +79,8 @@ function fixesCard(ov) {
       <div class="small muted">${esc(plural(f.stutters, 'stutter'))} · likely cause: ${esc(f.cause)}</div>
       <div class="where small">${f.where.map((w) => `<button class="btn small link" data-version="${esc(w.version)}" data-bench="${esc(w.benchKey)}">${esc(w.version)} · ${esc(w.benchName)} (${w.stutters})</button>`).join('')}</div></li>`).join('')}</ul>`;
   }
-  return `<div class="card" style="margin-top:16px"><h2 style="margin-top:0">What to fix</h2>
-    <p class="small faint">Suggestions only: DriverDuel never changes a setting. Fix these, then test again for cleaner results.</p>${body}</div>`;
+  return `<div class="card late"><h2>What to fix</h2>
+    <p class="small muted">Suggestions only. DriverDuel never changes a setting.</p>${body}</div>`;
 }
 
 function bind(el, ov) {
@@ -112,7 +113,8 @@ function bind(el, ov) {
 
 // --- Watch a game ------------------------------------------------------------
 
-const WATCH_ABOUT = 'DriverDuel follows the game’s frames through Windows’ own event tracing, like a frame counter: nothing is added to the game and its memory is never read. Nothing shows in the game; a notification comes when it ends. It ends when the game closes or you press Stop. Pauses of 2 s or more (loading screens, menus, the game in the background) aren’t counted.';
+const WATCH_ABOUT = 'Play as normal while DriverDuel records every frame, then see each stutter and its likely cause. It ends when you close the game or press Stop.';
+const WATCH_HOW = 'Frames are recorded through Windows’ own event tracing, like a frame counter: nothing is added to the game and its memory is never read. Pauses of 2 seconds or more (loading screens, menus, the game in the background) aren’t counted. A notification comes when it ends.';
 
 function gameButton(g, i) {
   const pic = g.icon ? `<img src="${esc(g.icon)}" alt="" width="32" height="32">` : `<span class="game-icon">${icon('pulse')}</span>`;
@@ -138,11 +140,12 @@ function watchCard() {
   } else {
     const busy = state.running; // a test running
     body = `<p class="small muted" style="margin-top:0">${esc(WATCH_ABOUT)}</p>
-      <button class="btn primary" data-watch-choose${busy ? ' disabled title="A test is running"' : ''}>${icon('pulse')}Choose a game</button>`;
+      <button class="btn primary" data-watch-choose${busy ? ' disabled title="A test is running"' : ''}>${icon('pulse')}Choose a game</button>
+      <details class="more" style="margin-top:12px"><summary>How it works</summary><div class="small muted">${esc(WATCH_HOW)}</div></details>`;
   }
-  const note = watch.error ? `<div class="banner bad" style="margin:12px 0 0"><span>${esc(watch.error)}</span></div>`
-    : watch.ended ? `<div class="banner info" style="margin:12px 0 0"><span>${esc(watch.ended)}</span></div>` : '';
-  return `<div class="card"><h2 style="margin-top:0">Watch a game</h2>${body}${l.phase === 'idle' ? note : ''}</div>`;
+  const note = watch.error ? `<p class="small down" style="margin-bottom:0">${esc(watch.error)}</p>`
+    : watch.ended ? `<p class="small up" style="margin-bottom:0">${esc(watch.ended)}</p>` : '';
+  return `<div class="card"><h2>Watch a game</h2>${body}${l.phase === 'idle' ? note : ''}</div>`;
 }
 
 function liveText(l) {
@@ -160,9 +163,9 @@ function watchList() {
       <td class="num">${esc(lengthText(w.durationS))}</td><td class="num">${fmt(w.avgFps, 0)}</td>${cell(s && fmtRate(s.stuttersPerMin))}${cell(s && fmtRate(s.smallPerMin))}${cell(s && fmtRate(s.pacingPerMin))}${cell(s && lostText(s.lostMsPerMin))}
       <td class="num"><button class="btn small quiet" data-watch-delete="${w.id}" title="Delete this watch">Delete</button></td></tr>`;
   }).join('');
-  return `<h2 style="margin-top:24px">Watched games</h2><div class="table-card"><table><thead><tr><th>Game</th><th>When</th><th>Driver</th><th>Frame gen</th><th class="num">Played</th><th class="num">Avg FPS</th>
+  return `<h2>Watched games</h2><div class="table-card"><table><thead><tr><th>Game</th><th>When</th><th>Driver</th><th>Frame gen</th><th class="num">Played</th><th class="num">Avg FPS</th>
     <th class="num">Stutters<br>/ min</th><th class="num">Small hitches<br>/ min</th><th class="num">Uneven pacing<br>/ min</th><th class="num">Time<br>lost</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
-    <p class="small faint">Kept apart from the leaderboard: a game isn’t the same test twice. Click a watch to see its graph and every stutter.</p>`;
+    <p class="small muted">Select a game for its graph and every stutter. Games are never on the leaderboard, because no two sessions are the same.</p>`;
 }
 
 function redrawCard() {

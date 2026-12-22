@@ -56,8 +56,8 @@ export function barChart({ groups, legend = [], ref = null, ariaLabel = 'Bar cha
   const vals = groups.flatMap((g) => g.bars.map((b) => b.value)).filter(Number.isFinite);
   if (vals.length === 0) return '<div class="small faint">No results to chart yet.</div>';
   const W = width; // drawn this many pixels wide, scaled to fit
-  const left = 112;
-  const right = W < 600 ? 112 : 132;
+  const left = W < 600 ? 72 : 112; // narrower beside a side panel
+  const right = W < 600 ? 100 : 132;
   const top = ref ? 20 : 6;
   const barH = 9;
   const gap = 3;

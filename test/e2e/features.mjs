@@ -27,14 +27,14 @@ export async function features() {
 
     await c.check('leaderboard shows 4 drivers, the score weights and a best driver', async () => {
       assert.equal(await page.eval("return document.querySelectorAll('tr[data-expand]').length"), 4);
-      assert.match(await text('#page-leaderboard .sub'), /50% 1% low, 30% average, 20% 0\.1% low/);
+      assert.match(await text('#page-leaderboard .sub'), /1% low \(50%\), average \(30%\) and 0\.1% low \(20%\)/);
     });
 
-    await c.check('the drifted baseline gets a banner and a badge', async () => {
+    await c.check('a baseline whose results have changed gets a notice and a badge', async () => {
       const banners = await page.eval("return [...document.querySelectorAll('#page-leaderboard .banner')].map((b) => b.textContent).join('|')");
-      assert.match(banners, /Your baseline 610\.47 drifted/);
-      assert.match(banners, /lower than before on 4 benchmarks/);
-      assert.equal(await page.eval("return [...document.querySelectorAll('tr[data-expand] .badge')].filter((b) => b.textContent === 'drifted').length"), 1);
+      assert.match(banners, /Your baseline driver’s results have changed/);
+      assert.match(banners, /610\.47 scored \d+(–\d+)?% lower on 4 benchmarks in its latest test/);
+      assert.equal(await page.eval("return [...document.querySelectorAll('tr[data-expand] .badge')].filter((b) => b.textContent === 'Changed').length"), 1);
     });
 
     await c.check('by benchmark: one bar chart per benchmark, a row per driver, three bars each from zero', async () => {
@@ -49,7 +49,7 @@ export async function features() {
       const notes = await page.eval("return [...document.querySelectorAll('.bench-charts > :first-child .chart-bars text.note')].map((t) => t.textContent)");
       assert.equal(notes.length, 4);
       assert.ok(notes.includes('baseline'));
-      assert.ok(notes.some((n) => /^[+−]\d+\.\d% 1% low$|^tie on 1% low$/.test(n)));
+      assert.ok(notes.some((n) => /^[+−]\d+\.\d% 1% low$|^Same 1% low$/.test(n)));
       assert.match(await text('#page-leaderboard .legend'), /Average.*1% low.*0\.1% low/);
     });
 
@@ -71,6 +71,12 @@ export async function features() {
       assert.match(t, /Average: [\d.]+ FPS/);
       assert.match(t, /1% low: [\d.]+ FPS \(runs .+–/);
       assert.match(t, /0\.1% low: [\d.]+ FPS/);
+      // Scrolling away takes the tooltip with it.
+      await page.eval("document.querySelector('main').scrollTop = 0; return true;");
+      await wait(100);
+      assert.equal(await tipText(), null);
+      await page.eval("document.querySelector('.chart-bars .mark').scrollIntoView({ block: 'center' }); return true;");
+      await wait(100);
     });
 
     await c.check('keyboard focus on a driver shows the same tooltip', async () => {
@@ -173,7 +179,7 @@ export async function features() {
       const before = await page.eval("return [...document.querySelectorAll('tr[data-expand]')].map((r) => r.dataset.expand).join(',')");
       await setWeights(0, 100, 0);
       await until(page, "return /re-ranked/.test(document.querySelector('#weights-msg').textContent)");
-      assert.match(await text('#page-leaderboard .sub'), /0% 1% low, 100% average, 0% 0\.1% low/);
+      assert.match(await text('#page-leaderboard .sub'), /1% low \(0%\), average \(100%\) and 0\.1% low \(0%\)/);
       const after = await page.eval("return [...document.querySelectorAll('tr[data-expand]')].map((r) => r.dataset.expand).join(',')");
       const scores = await page.eval("return [...document.querySelectorAll('tr[data-expand] .score-cell')].map((s) => parseFloat(s.textContent))");
       // Pure average-FPS scores are small changes around 100.
@@ -184,38 +190,37 @@ export async function features() {
     await c.check('weights: survive a restart of the window (saved)', async () => {
       await page.eval('location.reload(); return true;');
       await until(page, "return document.querySelector('#page-leaderboard .sub')", 20000);
-      assert.match(await text('#page-leaderboard .sub'), /100% average/);
+      assert.match(await text('#page-leaderboard .sub'), /average \(100%\)/);
       assert.equal(await page.eval("return document.querySelector('#w-avgFps').value"), '100');
     });
 
     await c.check('weights: Reset goes back to 50 / 30 / 20', async () => {
       await page.eval("document.querySelector('[data-page=\"settings\"]').click(); document.querySelector('#reset-weights').click(); return true;");
       await until(page, "return /default weights/.test(document.querySelector('#weights-msg').textContent)");
-      assert.match(await text('#page-leaderboard .sub'), /50% 1% low, 30% average, 20% 0\.1% low/);
+      assert.match(await text('#page-leaderboard .sub'), /1% low \(50%\), average \(30%\) and 0\.1% low \(20%\)/);
       assert.equal(await page.eval("return document.querySelector('#w-p1Low').value"), '50');
     });
 
     // --- drift reminder ---
     await c.check('drift reminder: an old baseline with newer drivers asks for a re-test', async () => {
       await page.eval("document.querySelector('[data-page=\"leaderboard\"]').click(); const s = document.querySelector('#baseline'); s.value = '614.09'; s.dispatchEvent(new Event('change')); return true;");
-      await until(page, "return /Drift check:/.test(document.querySelector('#page-leaderboard').textContent)");
+      await until(page, "return /Test your baseline 614\\.09 again/.test(document.querySelector('#page-leaderboard').textContent)");
       const t = await text('#page-leaderboard .banner.info');
-      assert.match(t, /re-test your baseline 614\.09/);
       assert.match(t, /days old/);
       assert.match(t, /3 newer drivers/); // 617.14, 621.24 and the re-test of 610.47
     });
 
     await c.check('drift reminder: "Remind me in a week" hides it', async () => {
       await click('[data-snooze]');
-      await until(page, "return !/Drift check:/.test(document.querySelector('#page-leaderboard').textContent)");
+      await until(page, "return !/Test your baseline 614\\.09 again/.test(document.querySelector('#page-leaderboard').textContent)");
     });
 
     await c.check('drift reminder: setting it Off keeps it hidden; 7 days clears the snooze', async () => {
       await page.eval("const s = document.querySelector('#drift-days'); s.value = '0'; s.dispatchEvent(new Event('change')); return true;");
       await wait(300);
-      assert.equal(await page.eval("return /Drift check:/.test(document.querySelector('#page-leaderboard').textContent)"), false);
+      assert.equal(await page.eval("return /Test your baseline 614\\.09 again/.test(document.querySelector('#page-leaderboard').textContent)"), false);
       await page.eval("const s = document.querySelector('#drift-days'); s.value = '7'; s.dispatchEvent(new Event('change')); return true;");
-      await until(page, "return /Drift check:/.test(document.querySelector('#page-leaderboard').textContent)");
+      await until(page, "return /Test your baseline 614\\.09 again/.test(document.querySelector('#page-leaderboard').textContent)");
     });
 
     await c.check('no errors in the window', async () => {

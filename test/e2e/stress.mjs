@@ -104,7 +104,7 @@ export async function stress() {
       const w = await page.eval('return (await window.gdt.state()).settings.weights');
       assert.deepEqual([w.p1Low, w.avgFps, w.p01Low].map((x) => Math.round(x * 100)), [70, 20, 10]);
       await page.eval("document.querySelector('[data-page=\"leaderboard\"]').click(); return true;");
-      await until(page, "return /70% 1% low, 20% average, 10% 0\\.1% low/.test(document.querySelector('#page-leaderboard .sub').textContent)", 5000);
+      await until(page, "return /1% low \\(70%\\), average \\(20%\\) and 0\\.1% low \\(10%\\)/.test(document.querySelector('#page-leaderboard .sub').textContent)", 5000);
     });
 
     await c.check('50 redraws keep one chart per benchmark in "By benchmark"', async () => {

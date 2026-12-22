@@ -143,7 +143,7 @@ export async function visual({ update = UPDATE } = {}) {
     await shoot('whats-new');
     await page.eval("document.querySelector('#whatsnew-ok').click(); return true;");
     // Full screen on a 2560 × 1440 monitor: pages centred, four charts 2 × 2,
-    // the Run test bar along the bottom edge, lined up with the page.
+    // Start lined up with the page’s right edge.
     await page.send('Emulation.setDeviceMetricsOverride', { width: 2560, height: 1440, deviceScaleFactor: 1, mobile: false });
     await go('leaderboard');
     await scrollTo('.bench-charts');
@@ -151,12 +151,27 @@ export async function visual({ update = UPDATE } = {}) {
     await go('test');
     await shoot('fullscreen-run-test');
     const geo = await page.eval(`const r = (s) => document.querySelector(s).getBoundingClientRect();
-      const m = r('main'), p = r('#page-test'), bar = r('#actionbar'), b = r('#start-test'), ch = [...document.querySelectorAll('#page-leaderboard .bench-charts > *')];
-      return { centred: Math.abs((p.left - m.left) - (m.right - p.right)) < 20, pageW: p.width, barAtBottom: Math.abs(bar.bottom - innerHeight) < 1,
-        barFull: Math.abs(bar.left - m.left) < 1 && Math.abs(bar.right - m.right) < 20, buttonLinedUp: Math.abs(b.right - p.right) < 1 };`);
+      const m = r('main'), p = r('#page-test'), go = r('#actionbar'), ch = [...document.querySelectorAll('#page-leaderboard .bench-charts > *')];
+      return { centred: Math.abs((p.left - m.left) - (m.right - p.right)) < 20, pageW: p.width, startLinedUp: Math.abs(go.right - p.right) < 1 };`);
     for (const [k, v] of Object.entries(geo)) if (v === false) throw new Error(`full screen layout: ${k} is false (${JSON.stringify(geo)})`);
     if (geo.pageW !== 1480) throw new Error(`full screen: page is ${geo.pageW} px wide, not 1480`);
-    await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 840, deviceScaleFactor: 1, mobile: false });
+    // The smallest window (one column): nothing cut off or wider than the window.
+    // There and at the default size, Start stays in view wherever the page is.
+    for (const [width, height] of [[980, 640], [1280, 840]]) {
+      await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      for (const p of ['leaderboard', 'test', 'stutters', 'intro', 'drivers', 'settings']) {
+        await go(p);
+        await wait(200);
+        const wide = await page.eval("return [...document.querySelectorAll('main, .page.active .card, .page.active .table-card')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => `${e.tagName}.${e.className} ${e.scrollWidth} > ${e.clientWidth}`)");
+        if (wide.length) throw new Error(`${width} × ${height}, ${p}: wider than its space: ${wide.join(', ')}`);
+        if (width === 980 && p !== 'intro' && p !== 'settings') await shoot(`small-${p}`);
+      }
+      await go('test');
+      for (const y of [0, 300, 99999]) {
+        const b = await page.eval(`document.querySelector('main').scrollTop = ${y}; const r = document.querySelector('#start-test').getBoundingClientRect(); return [r.top, r.bottom];`);
+        if (b[0] < 0 || b[1] > height) throw new Error(`${width} × ${height}: Start is out of view at scroll ${y} (${b.map(Math.round)})`);
+      }
+    }
     // Every page in each theme, picked the way you would (Settings → Appearance).
     for (const [theme, accent] of [['light', 'blue'], ['midnight', 'teal'], ['graphite', 'violet']]) {
       await go('settings');

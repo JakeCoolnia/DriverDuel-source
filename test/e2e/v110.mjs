@@ -26,13 +26,13 @@ export async function v110() {
   try {
     await until(app.page, "return document.querySelector('#page-leaderboard .best')", 20000, 'the leaderboard');
 
-    await c.check('it opens on the Leaderboard once there are results; the sidebar’s order; code for Stutter Detection and the Introduction isn’t loaded at start', async () => {
+    await c.check('it opens on the Leaderboard once there are results; the sidebar’s order; code for Stutter Detection, the Introduction and driver details isn’t loaded at start', async () => {
       await wait(500);
       assert.equal(await ev("return document.querySelector('.page.active').id"), 'page-leaderboard');
       const nav = await ev("return [...document.querySelectorAll('.nav')].map((n) => n.textContent.trim())");
       assert.deepEqual(nav, ['Introduction', 'Run test', 'Leaderboard', 'Stutter Detection', 'Driver folder', 'Settings']);
       const code = await loaded();
-      assert.ok(!code.includes('stutterpage.js') && !code.includes('intro.js'));
+      assert.ok(!['stutterpage.js', 'intro.js', 'details.js', 'graph.js'].some((f) => code.includes(f)));
     });
 
     await c.check('Introduction: its four guides, naming buttons and labels that are really on the pages', async () => {
@@ -43,9 +43,9 @@ export async function v110() {
       assert.ok(!/undefined|NaN|null/.test(text), text);
       assert.match(text, /up to 4 sets/);
       assert.match(text, /\(now 50% 1% low, 30% average, 20% 0\.1% low\)/);
-      const has = { test: ['Detected driver', 'Start test', 'Test length', 'Quick', 'Stability test', 'Settings'], settings: ['Tools', 'Check again', 'Test settings', 'Score', 'Save'], drivers: ['Choose folder'], leaderboard: ['Baseline'] };
+      const has = { test: ['Detected driver', 'Start test', 'Test length', 'Quick', 'Stability test', 'Settings'], settings: ['Tools', 'Check again', 'Test settings', 'Score', 'Save'], drivers: ['Choose folder'], leaderboard: ['Baseline', 'Compare with'] };
       for (const [p, names] of Object.entries(has)) {
-        const there = await ev(`return document.querySelector('#page-${p}').textContent${p === 'test' ? " + document.querySelector('#actionbar').textContent" : ''}`);
+        const there = await ev(`return document.querySelector('#page-${p}').textContent`);
         for (const n of names) {
           assert.ok(text.includes(n), `the Introduction says ${n}`);
           assert.ok(there.includes(n), `${n} is on the ${p} page`);
@@ -117,7 +117,7 @@ export async function v110() {
     // --- Watch a game ---
     const wdrill = "document.querySelector('#watch-drill')";
     await c.check('Watch a game: the card explains it; the watched game is listed apart, with its numbers', async () => {
-      const card = await ev("return document.querySelector('#watch-card').innerText");
+      const card = await ev("document.querySelector('#watch-card details').open = true; return document.querySelector('#watch-card').innerText");
       assert.match(card, /Watch a game/);
       assert.match(card, /nothing is added to the game and its memory is never read/);
       assert.match(card, /Choose a game/); // the Introduction names it

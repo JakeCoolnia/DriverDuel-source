@@ -32,6 +32,9 @@ export async function budgets() {
   // Loaded when a frame-time graph first opens (renderer/graph.js), not at start.
   const graphKB = kb(['renderer/graph.js']);
   await c.check(`frame-time graph code ${graphKB.toFixed(1)} KB (limit ${BUDGET.graphCodeKB} KB)`, () => assert.ok(graphKB <= BUDGET.graphCodeKB));
+  // Loaded when a driver on the Leaderboard first opens (renderer/details.js).
+  const detailsKB = kb(['renderer/details.js']);
+  await c.check(`driver details code ${detailsKB.toFixed(1)} KB (limit ${BUDGET.detailsKB} KB)`, () => assert.ok(detailsKB <= BUDGET.detailsKB));
   // Loaded when Stutter Detection first opens (renderer/stutterpage.js).
   const pageKB = kb(['renderer/stutterpage.js']);
   await c.check(`Stutter Detection page code ${pageKB.toFixed(1)} KB (limit ${BUDGET.stutterPageKB} KB)`, () => assert.ok(pageKB <= BUDGET.stutterPageKB));

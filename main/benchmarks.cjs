@@ -39,7 +39,7 @@ const FURMARK_OPTIONS = (demo) => [
   {
     key: 'msaa', label: 'Anti-aliasing (MSAA)',
     choices: [
-      { value: 'default', label: 'FurMark default', short: '' },
+      { value: 'default', label: 'Not set', short: '' },
       { value: '1', label: 'Off', short: 'no AA' },
       { value: '2', label: '2×', short: '2× MSAA' },
       { value: '4', label: '4×', short: '4× MSAA' },
@@ -244,7 +244,7 @@ const FURMARK = [
   name: d.name,
   tool: 'furmark',
   kind: 'automatic',
-  description: 'Fur donut stress scene. Fixed workload, very repeatable.',
+  description: 'A steady, repeatable stress scene.',
   options: FURMARK_OPTIONS(d.demo),
   // FurMark 2 exits with code 1 after a normal timed benchmark.
   okExitCodes: [0, 1],
@@ -300,7 +300,7 @@ const HEAVEN = {
   name: 'Unigine Heaven 4.0',
   tool: 'heaven',
   kind: 'self-timed',
-  description: 'Tessellated village fly-through. About 4½ minutes per run.',
+  description: 'A village fly-through. About 4½ minutes a run.',
   options: HEAVEN_OPTIONS,
   buildArgs: (o) => heavenArgs(o),
   startMarker: /^Phoronix running/m,
@@ -349,7 +349,7 @@ const SUPERPOSITION = {
   name: 'Unigine Superposition',
   tool: 'superposition',
   kind: 'self-timed',
-  description: 'Heavy shader lab scene. About 3 minutes per run.',
+  description: 'A heavy lighting scene. About 3 minutes a run.',
   options: SUPERPOSITION_OPTIONS,
   buildArgs: ({ width, height, opts = {} }) => [
     '-preset', '0',

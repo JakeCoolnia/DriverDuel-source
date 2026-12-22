@@ -1,6 +1,7 @@
 {
   "rendererKB": 130,
   "graphCodeKB": 20,
+  "detailsKB": 15,
   "stutterPageKB": 30,
   "startupMs": 2000,
   "leaderboardMs": 150,

@@ -45,6 +45,9 @@ const saveSettings = async (patch) => (state.app.settings = await api.updateSett
 // Without Electron's "Error invoking remote method …" prefix.
 const errText = (err) => String(err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 const say = (el, text, ok = false) => { el.textContent = text; el.className = `small ${ok ? 'up' : 'down'}`; };
+// A notice: a short title, one plain sentence, maybe a button.
+const notice = (kind, title, text, btn = '', attr = '') => `<div class="banner ${kind}" ${attr}><div><b>${title}</b>${text ? `<div>${text}</div>` : ''}</div>${btn}</div>`;
+const details = (html) => `<details class="more"><summary>Details</summary>${html}</details>`;
 // Line icons, 16 × 16, drawn in the text colour (.ic in styles.css).
 const ICONS = {
   info: 'M8 1.75a6.25 6.25 0 1 0 0 12.5a6.25 6.25 0 1 0 0-12.5ZM8 7.25V11M8 4.9V5',
@@ -83,7 +86,7 @@ const fmtTime = (s) => {
 
 function deltaCell(d) {
   if (!d || !Number.isFinite(d.pct)) return '<span class="faint">—</span>';
-  if (d.tie) return `<span class="tie" title="Within run-to-run noise (±${d.noise.toFixed(1)}%)">tie</span>`;
+  if (d.tie) return `<span class="tie" title="The difference is within the normal variation between runs (±${d.noise.toFixed(1)}%)">Same</span>`;
   const cls = d.pct > 0 ? 'up' : 'down';
   return `<span class="${cls}">${d.pct > 0 ? '+' : '−'}${Math.abs(d.pct).toFixed(1)}%</span>`;
 }
@@ -98,7 +101,7 @@ const FILE_SIG = {
 };
 const DRIVER_SIG = {
   nvidia: ['good', '✓ NVIDIA'],
-  whql: ['good', '✓ WHQL (Microsoft)'],
+  whql: ['good', '✓ Microsoft'],
   other: ['warn', '⚠ Other signer'],
   unsigned: ['bad', '✕ Unsigned'],
   broken: ['bad', '✕ Broken'],
@@ -114,47 +117,17 @@ function sigBadge(map, label, signer) {
 }
 
 function stabilityBadge(s) {
-  if (s === 'pass') return '<span class="badge good">Pass</span>';
+  if (s === 'pass') return '<span class="badge good">Passed</span>';
   if (s === 'warn') return '<span class="badge warn">Warning</span>';
-  if (s === 'fail') return '<span class="badge bad">Fail</span>';
+  if (s === 'fail') return '<span class="badge bad">Failed</span>';
   return '<span class="badge" title="No finished stability test yet">Not tested</span>';
 }
 
-const LEG_RESULT = {
-  pass: ['good', 'Pass'], warn: ['warn', 'Warning'], fail: ['bad', 'Fail'], cancelled: ['', 'Stopped'],
-  interrupted: ['', 'Interrupted'], error: ['warn', 'Couldn’t finish'], running: ['info', 'Running'],
-};
-const KIND_LABELS = {
-  tdr: 'Driver stopped responding and recovered', nvlddmkm: 'NVIDIA driver error', 'nvlddmkm-warn': 'NVIDIA driver warning',
-  'gpu-hang': 'GPU hang (Windows wrote a hang dump)', bugcheck: 'Blue screen', 'unexpected-restart': 'PC restarted or shut down unexpectedly',
-  'whea-fatal': 'Hardware error on the graphics card’s PCIe link (uncorrected)', 'whea-corrected': 'Hardware error on the graphics card’s PCIe link (corrected)',
-  'whea-other': 'Hardware error on another device (not counted)', 'app-crash': 'Test program crashed',
-  'exit-early': 'Test program closed early', hang: 'Hang: no new frames', hitch: 'Long frame (over 500 ms)',
-};
 const fmtClock = (s) => {
   if (!Number.isFinite(s)) return '—';
   const m = Math.floor(s / 60);
   return `${m}:${String(Math.round(s % 60)).padStart(2, '0')}`;
 };
-
-// Seconds the recording missed (null) leave a gap in the line.
-function sparkline(series, label = 'FPS over time') {
-  if (!series || series.length < 2) return '';
-  const w = 160;
-  const h = 28;
-  const max = Math.max(...series.filter(Number.isFinite), 1);
-  const lines = [];
-  let pts = [];
-  series.forEach((v, i) => {
-    if (!Number.isFinite(v)) { if (pts.length) lines.push(pts); pts = []; return; }
-    pts.push([(i / (series.length - 1)) * w, h - (v / max) * (h - 2) - 1].map((n) => n.toFixed(1)));
-  });
-  if (pts.length) lines.push(pts);
-  const marks = lines.map((p) => (p.length === 1
-    ? `<circle cx="${p[0][0]}" cy="${p[0][1]}" r="0.8" fill="var(--accent)"/>`
-    : `<polyline points="${p.map((x) => x.join(',')).join(' ')}" fill="none" stroke="var(--accent)" stroke-width="1.2"/>`)).join('');
-  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(label)}"><title>${esc(label)}</title>${marks}</svg>`;
-}
 
 function folderEntry(version) {
   return state.folder ? state.folder.drivers.find((d) => d.version === version) : null;
@@ -166,7 +139,7 @@ async function refreshState() {
   state.running = state.app.running;
   const { driver, elevated } = state.app;
   applyLook(state.app.settings);
-  $('#gpu-name').textContent = driver ? driver.gpuName : 'No NVIDIA GPU found';
+  $('#driver-pill').title = driver ? driver.gpuName : 'No NVIDIA GPU found';
   $('#driver-pill').innerHTML = `${icon('chip')}<span>${driver ? `Installed driver: ${esc(driver.version)}` : 'No NVIDIA driver found'}</span>`;
   const admin = $('#admin-pill');
   admin.innerHTML = `${icon('shield')}<span>${elevated ? 'Running as admin' : 'Not running as admin'}</span>`;
@@ -202,11 +175,11 @@ function render() {
 }
 
 function renderLeaderboard() {
+  hideTip(); // its chart is about to be redrawn
   const el = $('#page-leaderboard');
   const lb = state.lb;
   if (!lb) { el.innerHTML = ''; return; }
   const testedCount = lb.tested.length;
-  const folderCount = state.folder ? state.folder.drivers.length : 0;
 
   const options = testedCount === 0 ? '' : lb.rows.map((r) => {
     const ok = r.status !== 'needs-test';
@@ -214,10 +187,10 @@ function renderLeaderboard() {
     return `<option value="${esc(r.version)}" ${r.version === lb.baseline ? 'selected' : ''} ${ok ? '' : 'disabled'}>${esc(label)}</option>`;
   }).join('');
 
+  const w = lb.weights;
   let html = whatsNewCard() + `<div class="row-between"><div><h1>Leaderboard</h1>
-    <p class="sub">${testedCount} driver${testedCount === 1 ? '' : 's'} tested · ${folderCount} in your folder · score = ${weightsText(lb.weights)}</p></div>
-    <div class="small muted">Baseline&nbsp; <select id="baseline" ${testedCount ? '' : 'disabled'}>${options || '<option>Test a driver first</option>'}</select>
-    ${lb.suggested && lb.baseline ? '<span class="faint">&nbsp;suggested</span>' : ''}</div></div>`;
+    <p class="sub">${testedCount} driver${testedCount === 1 ? '' : 's'} tested. Scores combine the 1% low (${pct(w.p1Low)}), average (${pct(w.avgFps)}) and 0.1% low (${pct(w.p01Low)}).</p></div>
+    <label class="small muted">Compare with&nbsp; <select id="baseline" ${testedCount ? '' : 'disabled'}>${options || '<option>Test a driver first</option>'}</select></label></div>`;
 
   const hasStabilityOnly = lb.rows.some((r) => r.stability !== 'untested');
   if (testedCount === 0 && !hasStabilityOnly) {
@@ -227,51 +200,35 @@ function renderLeaderboard() {
     bindLeaderboard();
     return;
   }
-  if (testedCount === 0) {
-    html += `<div class="banner info"><span>No benchmark results yet, only stability tests. Run benchmarks to start ranking drivers.</span><button class="btn" data-goto="test">Run a test</button></div>`;
-  }
-
+  // The side panel: the best driver, then anything to know about the results.
+  let side = '';
+  const run = '<button class="btn" data-goto="test">Run a test</button>';
   const crashed = (state.app.recovered || []).filter((x) => x.crashed);
-  if (crashed.length) {
-    html += `<div class="banner bad"><span>Your PC crashed or restarted during a stress test on driver ${[...new Set(crashed.map((x) => x.driverVersion))].map(esc).join(', ')}. That driver is marked as failing stability.</span></div>`;
-  }
+  if (crashed.length) side += notice('bad', 'Your PC crashed during a stability test', `It crashed or restarted while testing driver ${[...new Set(crashed.map((x) => x.driverVersion))].map(esc).join(', ')}, which is now marked as failed.`);
+  if (lb.best) side += bestCard(lb);
+  else if (testedCount === 1) side += notice('info', 'One driver tested', 'Test another driver to start comparing.', run);
+  else if (testedCount === 0) side += notice('info', 'Only stability tests so far', 'Run the benchmarks to start ranking drivers.', run);
+  side += driftBanners(lb) + rankingBanner(lb);
   const capped = lb.rows.filter((r) => r.capped).map((r) => r.version);
-  if (capped.length) {
-    html += `<div class="banner warn"><span>${capped.map(esc).join(', ')} ${capped.length === 1 ? 'has' : 'have'} benchmarks with only frame-capped runs (low GPU load or FPS stuck at your refresh rate). Capped runs can’t show driver differences, so they’re kept apart and not scored. Turn off V-Sync and frame limiters, then test again.</span></div>`;
-  }
-  html += driftBanners(lb);
-  html += rankingBanner(lb);
-  if (lb.methodNote) html += `<div class="banner info" data-methods><span>${esc(lb.methodNote)}</span></div>`;
-
-  if (lb.best) {
-    const b = lb.best;
-    const p1 = b.deltas.p1Low;
-    let line;
-    if (b.isBaseline) line = 'Your baseline is ahead of every other driver tested.';
-    else if (p1 && Number.isFinite(p1.pct)) line = `${p1.tie ? 'Same 1% lows (within noise)' : `${p1.pct > 0 ? '+' : '−'}${Math.abs(p1.pct).toFixed(1)}% 1% lows`} vs baseline ${esc(lb.baseline)}`;
-    else line = '';
-    const close = b.tooCloseWith ? ` · within noise of ${esc(b.tooCloseWith)}, too close to call` : '';
-    html += `<div class="card best"><div>
-      <span class="badge info">Best driver</span>
-      <div class="version">${esc(b.version)}</div>
-      <div class="small muted">${line}${close} · stability ${({ untested: 'not tested yet', pass: 'passed', warn: 'passed with warnings' })[b.stability] || esc(b.stability)}</div></div>
-      <div><div class="small muted" style="text-align:right">Score</div><div class="score">${fmt(b.score)}</div></div></div>`;
-  } else if (testedCount === 1) {
-    html += `<div class="banner info"><span>One driver tested. Test another driver to start comparing.</span><button class="btn" data-goto="test">Run a test</button></div>`;
+  if (capped.length) side += notice('warn', 'Some runs had an FPS limit', `${capped.map(esc).join(', ')} ${capped.length === 1 ? 'has' : 'have'} benchmarks where every run was capped. Capped runs can’t show a difference between drivers, so they aren’t scored. Turn off V-Sync and any FPS limit, then test again.`);
+  if (lb.methodNote) {
+    const [title, ...rest] = lb.methodNote.split(': ');
+    side += notice('info', esc(title), details(esc(rest.join(': '))), '', 'data-methods');
   }
 
-  html += `<div class="table-card"><table><thead><tr>
-    <th style="width:40px">#</th><th>Driver</th><th class="num">Score</th><th class="num">1% low</th><th class="num">Avg FPS</th><th class="num">0.1% low</th><th>Stability</th><th class="num">Runs</th>
+  // An open driver needs the room: the side panel goes under the table.
+  html += `<div class="cols ${state.expanded.size ? 'wide' : ''}"><div class="main"><div class="table-card"><table><thead><tr>
+    <th style="width:36px">#</th><th>Driver</th><th class="num">Score</th><th class="num">1% low</th><th class="num">Average</th><th class="num">0.1% low</th><th>Stability</th><th class="num">Runs</th>
     </tr></thead><tbody>`;
   for (const r of lb.rows) {
     const f = folderEntry(r.version);
     const tags = [];
     if (r.status === 'baseline') tags.push('<span class="badge info">Baseline</span>');
     if (state.app.driver && state.app.driver.version === r.version) tags.push('<span class="badge">Installed</span>');
-    if (f) tags.push(sigBadge(FILE_SIG, f.fileSig, f.fileSigner));
-    if (r.capped) tags.push('<span class="badge warn" title="At least one benchmark has only frame-capped runs, which aren’t scored">capped?</span>');
+    if (f && !['nvidia', 'whql'].includes(f.fileSig)) tags.push(sigBadge(FILE_SIG, f.fileSig, f.fileSigner));
+    if (r.capped) tags.push('<span class="badge warn" title="At least one benchmark has only frame-capped runs, which aren’t scored">Capped</span>');
     const drifted = driftsFor(lb, r.version);
-    if (drifted.length) tags.push(`<span class="badge warn" title="${esc(drifted.map(driftLine).join('\n'))}">drifted</span>`);
+    if (drifted.length) tags.push(`<span class="badge warn" title="${esc(drifted.map(driftLine).join('\n'))}">Changed</span>`);
     if (r.status === 'needs-test') {
       const hasStab = r.stability !== 'untested' || state.expanded.has(r.version);
       html += `<tr class="dim ${hasStab ? 'clickable' : ''}" ${hasStab ? `data-expand="${esc(r.version)}"` : ''}><td>–</td><td>${esc(r.version)} &nbsp;${tags.join(' ')}</td>
@@ -280,9 +237,10 @@ function renderLeaderboard() {
       continue;
     }
     const open = state.expanded.has(r.version);
-    const scoreText = r.status === 'incomplete' ? `<span class="faint" title="${esc(incompleteTip(lb, r.version))}">not ranked</span>`
-      : r.status === 'no-shared' ? '<span class="faint" title="No benchmark in common with the baseline">no shared tests</span>'
-      : r.status === 'capped-only' ? '<span class="faint" title="Every run was frame-capped, so there is nothing to score. Test again with V-Sync and frame limiters off.">capped only</span>' : (r.tie ? `${fmt(r.score)} <span class="tie small">tie</span>` : fmt(r.score));
+    const scoreText = r.status === 'incomplete' ? `<span class="faint" title="${esc(incompleteTip(lb, r.version))}">Not ranked</span>`
+      : r.status === 'no-shared' ? '<span class="faint" title="No benchmark in common with the baseline">No shared tests</span>'
+      : r.status === 'capped-only' ? '<span class="faint" title="Every run was frame-capped, so there is nothing to score. Test again with V-Sync and frame limiters off.">Capped only</span>'
+      : r.tie ? `<span class="tie" title="Too close to the baseline to call: within the normal variation between runs">${fmt(r.score)}</span>` : fmt(r.score);
     html += `<tr class="clickable" data-expand="${esc(r.version)}">
       <td>${r.rank ?? '–'}</td>
       <td><span class="chev">${open ? '▾' : '▸'}</span> ${esc(r.version)} &nbsp;${tags.join(' ')}</td>
@@ -294,10 +252,20 @@ function renderLeaderboard() {
       <td class="num">${r.totalRuns}${r.cappedRuns ? ` <span class="faint small" title="Frame-capped runs, kept apart and not scored">+${r.cappedRuns} capped</span>` : ''}</td></tr>`;
     if (open) html += `<tr class="detail"><td colspan="8">${driverDetail(r)}</td></tr>`;
   }
-  html += '</tbody></table></div><p class="small faint">Click a driver to see every benchmark and its frame times. Min and max FPS are shown but not scored. Numbers in brackets are the average-of-worst version of the 1% and 0.1% lows.</p>';
-  html += byBenchmark(lb);
+  html += `</tbody></table></div><p class="small muted">Percentages are against the baseline. Select a driver to see every benchmark.</p></div>
+    <aside class="side">${side}</aside><div class="rest">${byBenchmark(lb)}</div></div>`;
   el.innerHTML = html;
   bindLeaderboard();
+}
+
+function bestCard(lb) {
+  const b = lb.best;
+  const p1 = b.deltas.p1Low;
+  const tile = (label, value, sub, cls = '') => `<div><span>${label}</span><b class="${cls}">${value}</b><span>${sub}</span></div>`;
+  const stab = { pass: ['Passed', 'No crashes or errors', 'up'], warn: ['Warning', 'Select it for details'], fail: ['Failed', 'Select it for details', 'down'] }[b.stability] || ['Not tested', 'No stability test yet'];
+  return `<div class="card best"><div class="label-sm">Best driver</div><div class="version">${esc(b.version)}</div>
+    <div class="small muted">${b.tooCloseWith ? `Too close to call with ${esc(b.tooCloseWith)}` : b.isBaseline ? 'Your baseline, ahead of every other driver' : `Of ${lb.tested.length} tested`}</div>
+    <div class="kpis">${tile('Score', fmt(b.score), 'Baseline is 100')}${!b.isBaseline && p1 && Number.isFinite(p1.pct) ? tile('1% low', p1.tie ? 'Same' : signed(p1.pct), `Against ${esc(lb.baseline)}`, p1.tie ? '' : p1.pct > 0 ? 'up' : 'down') : ''}${tile('Stability', ...stab)}</div></div>`;
 }
 
 // What changed since the notes you last saw (resources/changelog.md).
@@ -322,7 +290,7 @@ function rankingBanner(lb) {
       : ` <b>${esc(b.name)}</b> isn’t in the ranking.`;
   }
   for (const d of rk.incomplete) text += ` <b>${esc(d.version)}</b> isn’t ranked: it has no benchmark in common with every other driver (it has ${esc(list(d.has))}).`;
-  return `<div class="banner info" data-ranking><span>${text} Run the missing benchmarks with the same settings to compare on all of them.</span></div>`;
+  return notice('info', 'Some drivers are missing benchmarks', details(`${text} Run the missing benchmarks with the same settings to compare on all of them.`), '', 'data-ranking');
 }
 
 function incompleteTip(lb, version) {
@@ -362,9 +330,9 @@ function driverDetail(r) {
       : Number.isFinite(b.score) ? `${fmt(b.score)} · ${deltaCell(b.deltas.p1Low)}${b.ranked ? '' : ' <span class="faint small" title="Not every driver has run this benchmark, so it isn’t in the ranking. It’s shown here only.">not ranked</span>'}`
         : `<span class="faint" title="${esc(ns ? ns[1] : '')}">${esc(ns ? ns[0] : '—')}</span>`;
     html += `<tr><td>${esc(b.name)}
-      ${b.noisy ? '<span class="badge warn" title="Runs differed by more than 3%">noisy</span>' : ''}
+      ${b.noisy ? '<span class="badge warn" title="Runs differed by more than 3%">Results vary</span>' : ''}
       ${b.method ? `<span class="badge" title="${esc(b.method[1])}">${esc(b.method[0])}</span>` : ''}
-      ${!b.capped && b.warnings && b.warnings.length ? `<span class="badge warn" title="${esc(b.warnings.join('\n'))}">check</span>` : ''}
+      ${!b.capped && b.warnings && b.warnings.length ? `<span class="badge warn" title="${esc(b.warnings.join('\n'))}">Check</span>` : ''}
       </td>`;
     html += b.capped
       ? '<td class="num">0</td><td class="small faint" colspan="8">No uncapped runs yet</td>'
@@ -382,145 +350,13 @@ function driverDetail(r) {
 ${statCells(c)}<td class="num"><span class="faint">—</span></td><td></td></tr>`;
     }
   }
-  html += '</tbody></table>';
+  html += '</tbody></table><p class="small faint">Min and max FPS are never scored. Numbers in brackets are the average of the slowest frames, another way to measure the lows.</p>';
   html += `<div data-graph="${esc(r.version)}">${state.graphs.has(r.version) ? '<div class="small faint" style="margin-top:10px">Loading frame times…</div>' : ''}</div>`;
   for (const d of driftsFor(state.lb, r.version)) html += `<div class="small" style="margin-top:8px;color:var(--warn)">⚠ ${esc(driftLine(d))}</div>`;
   html += `<div class="small faint" style="margin-top:10px" data-stability="${esc(r.version)}">Loading stability…</div>`;
   html += `<div class="small faint" style="margin-top:10px" data-tests="${esc(r.version)}">Loading tests…</div>`;
   html += `<div class="small faint" style="margin-top:10px" data-runs="${esc(r.version)}">Loading runs…</div>`;
   return html;
-}
-
-async function loadStabilityInto(version) {
-  const el = document.querySelector(`[data-stability="${CSS.escape(version)}"]`);
-  if (!el) return;
-  const st = await api.stabilityForDriver(version);
-  el.className = '';
-  const legs = [...st.legs].reverse().slice(0, 10);
-  let html = `<h2 style="margin-top:16px">Stability ${stabilityBadge(st.status)}</h2>`;
-  if (legs.length === 0) {
-    html += '<div class="small muted">No stress test yet. Pick a stability test on the Run test page.</div>';
-  } else {
-    html += `<table><thead><tr><th>When</th><th>Stress test</th><th class="num">Ran</th><th class="num">Avg FPS</th><th class="num">Worst second</th>
-      <th class="num">Max temp</th><th class="num">Long frames</th><th>FPS over time</th><th>Result</th></tr></thead><tbody>${legs.map((l) => {
-      const [cls, label] = LEG_RESULT[l.result] || ['', l.result];
-      return `<tr><td>${esc(new Date(l.startedAt).toLocaleString())}</td><td>${esc(l.benchName)}${l.preset ? ` <span class="faint">${esc(l.preset)}</span>` : ''}</td>
-        <td class="num">${fmtClock(l.ranS)} / ${fmtClock(l.plannedS)}</td><td class="num">${fmt(l.avgFps)}</td><td class="num"${l.seriesExact ? '' : ' title="Not known: this test was recorded before per-second counts were exact"'}>${fmt(l.minSecondFps, 0)}${l.seriesExact ? '' : '<span class="faint">*</span>'}</td>
-        <td class="num">${l.tempMax ? `${Math.round(l.tempMax)}°C` : '—'}</td><td class="num">${l.hitches ?? '—'}</td><td>${sparkline(l.fpsSeries, l.seriesExact ? 'FPS each second' : 'FPS, 15-second averages (older test)')}</td>
-        <td><span class="badge ${cls}" title="${esc(l.note || '')}">${esc(label)}</span></td></tr>`;
-    }).join('')}</tbody></table>`;
-    if (legs.some((l) => !l.seriesExact)) html += '<div class="small faint" style="margin-top:6px">* Tested before per-second counts were exact (8 December 2026), so FPS over time shows 15-second averages and the worst second isn’t known. Tests from now on show both exactly.</div>';
-  }
-  const events = [...st.events].reverse().slice(0, 30);
-  const SEV = { fail: ['bad', 'Fail'], warn: ['warn', 'Warning'], info: ['', 'Info'] };
-  if (events.length) {
-    html += `<h2>Events logged</h2><table><thead><tr><th>When</th><th>What</th><th>During</th><th>Details</th></tr></thead><tbody>${events.map((e) => `<tr>
-      <td>${esc(new Date(e.at).toLocaleString())}</td>
-      <td><span class="badge ${(SEV[e.severity] || SEV.info)[0]}">${(SEV[e.severity] || SEV.info)[1]}</span> ${esc(KIND_LABELS[e.kind] || e.kind)}</td>
-      <td class="small">${e.legId ? 'Stress test' : e.perfRunId ? 'Benchmark run' : '—'}</td>
-      <td class="small muted">${esc(e.message || '')}${e.eventId ? ` <span class="faint">(${esc(e.source)} ${e.eventId})</span>` : ''}</td></tr>`).join('')}</tbody></table>`;
-  }
-  el.innerHTML = html;
-}
-
-// The driver's benchmark tests: Log, Leave out / Count again, Delete.
-async function loadTestsInto(version) {
-  const el = document.querySelector(`[data-tests="${CSS.escape(version)}"]`);
-  if (!el) return;
-  const tests = await api.testsForDriver(version);
-  if (!el.isConnected) return;
-  if (!tests.length) { el.textContent = ''; return; }
-  el.className = '';
-  const STATUS = { done: '', cancelled: 'stopped by you', stopped: 'stopped', failed: 'failed', error: 'error', invalid: 'driver changed, not counted', running: 'running' };
-  el.innerHTML = `<h2 style="margin-top:16px">Tests</h2><div class="small faint" style="margin:-4px 0 8px">Leave out a test that ran with something else using the PC. Its runs stay saved and listed, but don’t count toward the scores or charts; you can count it again any time. Delete removes its runs for good.</div>
-    <table><thead><tr><th>When</th><th>Benchmarks</th><th class="num">Counted runs</th><th></th></tr></thead><tbody>${tests.map((t) => `<tr class="${t.excluded ? 'dim' : ''}" data-test-row="${t.id}">
-      <td>${esc(new Date(t.startedAt).toLocaleString())}${STATUS[t.status] ? ` <span class="faint small">${esc(STATUS[t.status])}</span>` : ''}</td>
-      <td class="small">${t.benches.map(esc).join(', ')}</td>
-      <td class="num">${t.counted}${t.capped ? ` <span class="faint small">+${t.capped} capped</span>` : ''}</td>
-      <td style="text-align:right">${t.excluded ? '<span class="badge warn">Left out</span> ' : ''}${t.logLines ? `<button class="btn small quiet ${state.openLog === t.id ? 'on' : ''}" data-log-open="${t.id}">Log</button>` : '<span class="faint small" title="Saved from 1.0.7 on">no log</span>'} <button class="btn small" data-exclude-test="${t.id}" data-excluded="${t.excluded ? 1 : 0}" ${state.running ? 'disabled' : ''}>${t.excluded ? 'Count again' : 'Leave out'}</button> ${delBtn('test', t.id)}</td></tr>`).join('')}</tbody></table><div data-log-panel></div>`;
-  el.querySelectorAll('[data-log-open]').forEach((b) => {
-    b.onclick = (e) => { e.stopPropagation(); const id = Number(b.dataset.logOpen); state.openLog = state.openLog === id ? null : id; loadTestsInto(version); };
-  });
-  if (tests.some((t) => t.id === state.openLog)) showLog(el.querySelector('[data-log-panel]'), state.openLog, version);
-  el.querySelectorAll('[data-exclude-test]').forEach((b) => {
-    b.onclick = (e) => { e.stopPropagation(); changed(api.setTestExcluded(Number(b.dataset.excludeTest), b.dataset.excluded !== '1')); };
-  });
-  bindDelete(el);
-}
-
-// A test's saved log: Copy, Save as text.
-async function showLog(panel, id, version) {
-  const t = await api.testLog(id);
-  if (!t || !panel.isConnected) return;
-  panel.innerHTML = `<div class="row-between" style="margin-top:12px"><h2>Log · ${esc(new Date(t.startedAt).toLocaleString())}</h2>
-    <span><button class="btn small" data-log-copy>Copy</button> <button class="btn small" data-log-save>Save as text…</button> <button class="btn small quiet" data-log-close>${icon('close')}Close</button></span></div>
-    <div class="log saved-log">${t.lines.map((l) => `<div>${esc(new Date(l.at).toLocaleTimeString())}  ${esc(l.message)}</div>`).join('')}</div><div class="small" data-log-msg></div>`;
-  const msg = panel.querySelector('[data-log-msg]');
-  panel.querySelector('[data-log-copy]').onclick = async () => { if (await api.copyLog(id)) say(msg, 'Copied.', true); };
-  panel.querySelector('[data-log-save]').onclick = async () => { if (await api.saveLog(id)) say(msg, 'Saved.', true); };
-  panel.querySelector('[data-log-close]').onclick = () => { state.openLog = null; loadTestsInto(version); };
-}
-
-// After leaving out, counting again or deleting: scores and charts change.
-async function changed(p) {
-  await p;
-  state.lb = await api.leaderboard();
-  renderLeaderboard();
-  refreshState().then(renderTest);
-}
-
-// Delete asks once more on the button itself ("Delete for good?").
-const delBtn = (kind, id, cls = 'small') => `<button class="btn ${cls} danger" data-del="${kind}" data-id="${id}" ${state.running ? 'disabled' : ''}>Delete</button>`;
-function bindDelete(root) {
-  root.querySelectorAll('[data-del]').forEach((b) => {
-    b.onclick = (e) => {
-      e.stopPropagation();
-      if (!b.dataset.armed) {
-        b.dataset.armed = 1;
-        b.textContent = 'Delete for good?';
-        setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = 'Delete'; } }, 4000);
-        return;
-      }
-      changed(b.dataset.del === 'test' ? api.deleteTest(Number(b.dataset.id)) : api.deleteRun(Number(b.dataset.id)));
-    };
-  });
-}
-
-async function loadRunsInto(version) {
-  const el = document.querySelector(`[data-runs="${CSS.escape(version)}"]`);
-  if (!el) return;
-  const all = (await api.runsForDriver(version)).filter((x) => !x.isWarmup);
-  // Capped runs are listed apart from the rest: they aren't scored.
-  const n = state.allRuns.has(version) ? Infinity : 12;
-  const uncapped = all.filter((x) => !x.capped);
-  const runs = uncapped.slice(-n).reverse();
-  const capped = all.filter((x) => x.capped).slice(-n).reverse();
-  if (runs.length === 0 && capped.length === 0) { el.textContent = ''; return; }
-  el.className = '';
-  el.innerHTML = (runs.length ? runsTable(n === Infinity ? 'All runs' : 'Latest runs', runs, version, 'Leave out a run to drop it from the scores and charts; it stays listed here with its numbers and graph.') : '')
-    + (uncapped.length > 12 ? `<button class="btn small" data-all-runs style="margin-top:8px">${n === Infinity ? 'Show the latest 12' : `Show all ${uncapped.length} runs`}</button>` : '')
-    + (capped.length ? runsTable('Capped runs', capped, version, 'Frame-capped (low GPU load or FPS stuck at your refresh rate), so kept apart and not scored.') : '');
-  bindGraphButtons(el);
-  bindDelete(el);
-  const more = el.querySelector('[data-all-runs]');
-  if (more) more.onclick = (e) => { e.stopPropagation(); if (!state.allRuns.delete(version)) state.allRuns.add(version); loadRunsInto(version); };
-  el.querySelectorAll('[data-leave-run]').forEach((b) => {
-    b.onclick = (e) => { e.stopPropagation(); changed(api.setRunLeftOut(Number(b.dataset.leaveRun), b.dataset.on !== '1')); };
-  });
-}
-
-function runsTable(title, runs, version, note = '') {
-  return `<h2 style="margin-top:16px">${esc(title)}</h2>${note ? `<div class="small faint" style="margin:-4px 0 8px">${esc(note)}</div>` : ''}<table><thead><tr><th>When</th><th>Benchmark</th><th class="num">Avg</th><th class="num">1% low</th>
-    <th class="num">GPU clock</th><th class="num">Max temp</th><th class="num">Power</th><th>Limits hit</th><th>Result</th><th></th></tr></thead><tbody>${runs.map((x) => `<tr class="${x.leftOut ? 'dim' : ''}" data-run-row="${x.id}">
-    <td>${esc(new Date(x.startedAt).toLocaleString())}</td><td>${esc(x.benchName)}${x.toolResult ? `<div class="small faint">${esc(x.toolResult)}</div>` : ''}${x.warning ? `<div class="small" style="color:var(--warn)">⚠ ${esc(x.warning)}</div>` : ''}</td>
-    <td class="num">${fmt(x.avgFps)}</td><td class="num">${fmt(x.p1Low)}</td>
-    <td class="num">${x.gpuClockAvg ? `${Math.round(x.gpuClockAvg)} MHz` : '—'}</td>
-    <td class="num">${x.tempMax ? `${Math.round(x.tempMax)}°C` : '—'}</td>
-    <td class="num">${x.powerAvg ? `${Math.round(x.powerAvg)} W` : '—'}</td>
-    <td class="small">${esc(x.throttle || '—')}</td>
-    <td>${x.excluded || x.leftOut ? `<span class="badge warn" title="${x.leftOut ? 'Not in the scores or charts' : 'Its test is left out of the results'}">Left out</span>` : ''}${x.valid ? (x.capped ? '<span class="badge warn">Capped</span>' : '<span class="badge good">OK</span>') : `<span class="badge bad" title="${esc(x.error || '')}">Not counted</span>`}
-    ${x.valid && x.frames ? `<button class="btn small link" data-graph-run="${x.id}" data-version="${esc(version)}" data-bench="${esc(x.benchKey)}">Graph</button>` : ''}</td>
-    <td class="acts">${x.valid ? `<button class="btn link" data-leave-run="${x.id}" data-on="${x.leftOut ? 1 : 0}" ${state.running ? 'disabled' : ''}>${x.leftOut ? 'Count again' : 'Leave out'}</button>` : ''}${delBtn('run', x.id, 'link')}</td></tr>`).join('')}</tbody></table>`;
 }
 
 function bindLeaderboard() {
@@ -540,7 +376,9 @@ function bindLeaderboard() {
       renderLeaderboard();
     };
   });
-  for (const v of state.expanded) { loadTestsInto(v); loadRunsInto(v); loadStabilityInto(v); loadGraphInto(v); }
+  // An open driver's stability tests, tests and runs (details.js), loaded the first time one opens.
+  if (state.expanded.size) import('./details.js').then((m) => { for (const v of state.expanded) { m.loadTestsInto(v); m.loadRunsInto(v); m.loadStabilityInto(v); } });
+  for (const v of state.expanded) loadGraphInto(v);
   bindGraphButtons(document.querySelector('#page-leaderboard'));
   document.querySelectorAll('[data-snooze]').forEach((b) => {
     b.onclick = async () => {
@@ -573,8 +411,8 @@ function driftBanners(lb) {
     const why = [];
     if (rem.reasons.includes('age')) why.push(`its results are ${rem.days} days old`);
     if (rem.reasons.includes('windows')) why.push(`Windows was updated since (build ${esc(rem.osBuildThen)} → ${esc(rem.osBuildNow)})`);
-    html += `<div class="banner info"><span><b>Drift check:</b> re-test your baseline ${esc(rem.version)}: ${why.join(', and ')}. ${rem.newerDrivers} newer driver${rem.newerDrivers === 1 ? ' is' : 's are'} being compared with those results. Install ${esc(rem.version)} again yourself and run the same benchmarks; if its numbers moved, something other than the driver changed.</span>
-      <button class="btn" data-snooze>Remind me in a week</button></div>`;
+    const s = `${why.join(' and ')}.`;
+    html += notice('info', `Test your baseline ${esc(rem.version)} again`, `${s[0].toUpperCase()}${s.slice(1)} ${rem.newerDrivers} newer driver${rem.newerDrivers === 1 ? ' is' : 's are'} compared with ${rem.newerDrivers === 1 ? 'it' : 'them'}. Install ${esc(rem.version)} yourself and run the same benchmarks: if its results have moved, something other than the driver has changed.`, '<button class="btn" data-snooze>Remind me in a week</button>');
   }
   const base = driftsFor(lb, lb.baseline);
   if (base.length) {
@@ -583,7 +421,7 @@ function driftBanners(lb) {
     const hi = Math.max(...worst.map(Math.abs));
     const dir = worst.filter((w) => w < 0).length >= worst.length / 2 ? 'lower' : 'higher';
     const range = lo.toFixed(0) === hi.toFixed(0) ? `${hi.toFixed(0)}%` : `${lo.toFixed(0)}–${hi.toFixed(0)}%`;
-    html += `<div class="banner warn"><span><b>Your baseline ${esc(lb.baseline)} drifted:</b> in its latest test (${esc(new Date(Math.max(...base.map((d) => d.latestAt))).toLocaleDateString())}) it scored ${range} ${dir} than before on ${base.length} benchmark${base.length === 1 ? '' : 's'}, with the same driver. Something else on the PC changed, so drivers tested before then may not compare fairly. Re-test them, or open ${esc(lb.baseline)} below for details.</span></div>`;
+    html += notice('warn', 'Your baseline driver’s results have changed', `${esc(lb.baseline)} scored ${range} ${dir} on ${base.length} benchmark${base.length === 1 ? '' : 's'} in its latest test (${esc(new Date(Math.max(...base.map((d) => d.latestAt))).toLocaleDateString())}), so something else on this PC has changed. Test your drivers again to compare them fairly.`);
   }
   return html;
 }
@@ -600,8 +438,8 @@ function byBenchmark(lb) {
   const sorted = [...keys].sort((a, b) => a[1].localeCompare(b[1]));
   const charts = sorted.map(([key, name]) => benchChart(rows, key, name));
   const anyBase = charts.some((c) => c.hasBase);
-  return `<h2 style="margin-top:26px">By benchmark</h2>
-    <p class="small faint">Median of each driver’s counted runs, best score first. Longer is better. Bars start at zero, so drivers that look the same are within a few percent; the right-hand column gives the exact 1% low difference${anyBase ? ', and the dashed line marks the baseline’s 1% low' : ''}. Hover a driver for every number.</p>
+  return `<h2>By benchmark</h2>
+    <p class="small muted">Each driver’s typical run. Longer bars are better${anyBase ? ', and the dashed line is the baseline’s 1% low' : ''}. Point at a driver for every number.</p>
     <div class="legend">${BAR_METRICS.map(([m, label]) => `<span><i class="sw" style="background:${METRIC_COLORS[m]}"></i>${label}</span>`).join('')}</div>
     <div class="bench-charts">${charts.map((c) => c.html).join('')}</div>`;
 }
@@ -617,14 +455,14 @@ function benchChart(rows, key, name) {
     let noteClass = 'faint';
     if (isBase) note = 'baseline';
     else if (d && Number.isFinite(d.pct)) {
-      note = d.tie ? 'tie on 1% low' : `${signed(d.pct)} 1% low`;
+      note = d.tie ? 'Same 1% low' : `${signed(d.pct)} 1% low`;
       if (!d.tie) noteClass = d.pct > 0 ? 'up' : 'down';
     }
     const tip = [`${r.version}${isBase ? ' (baseline)' : ''} · ${b.runs} counted run${b.runs === 1 ? '' : 's'}`];
     for (const [m, label] of BAR_METRICS) {
       const rg = b.range && b.range[m];
       const spread = rg && Number.isFinite(rg.min) && rg.max > rg.min ? ` (runs ${fmt(rg.min)}–${fmt(rg.max)})` : '';
-      const dm = !isBase && b.deltas && b.deltas[m] && Number.isFinite(b.deltas[m].pct) ? (b.deltas[m].tie ? ' · tie' : ` · ${signed(b.deltas[m].pct)}`) : '';
+      const dm = !isBase && b.deltas && b.deltas[m] && Number.isFinite(b.deltas[m].pct) ? (b.deltas[m].tie ? ' · same' : ` · ${signed(b.deltas[m].pct)}`) : '';
       tip.push(`${label}: ${fmt(b.median[m])} FPS${spread}${dm}`);
     }
     return {
@@ -639,7 +477,7 @@ function benchChart(rows, key, name) {
     hasBase: Number.isFinite(baseP1),
     html: `<div class="card chart-card" data-bench-chart="${esc(key)}"><div class="row-between"><h3>${esc(name)}</h3>${only}</div>${barChart({
       groups,
-      width: 450, // half the page: drawn at the size it's shown, so text stays full size
+      width: 380, // half the main column: drawn at the size it's shown, so text stays full size
       ref: Number.isFinite(baseP1) ? { value: baseP1, label: `baseline 1% low ${fmt(baseP1, 0)}` } : null,
       ariaLabel: `${name}: average, 1% low and 0.1% low FPS per driver`,
     })}</div>`,
@@ -739,13 +577,14 @@ function benchRow(b, s) {
   const checked = s.selectedBenchmarks.includes(b.id) && b.available;
   const open = state.benchOpen === b.id;
   const what = b.sets.length === 1
-    ? `${b.resultsName.split(' · ').slice(1, 2).join('')} · ${b.summary}`
+    ? `${b.resultsName.split(' · ').slice(1, 2).join('')} · ${b.changed ? b.summary : 'Default settings'}`
     : `Once per set: ${b.sets.filter((x) => !x.sameAs).map((x) => setName(b, x)).join(' | ')}`;
-  let html = `<div class="bench-item ${b.available ? '' : 'off'} ${checked ? 'checked' : ''}"><div class="bench-head">
+  let html = `<div class="bench-item ${b.available ? '' : 'off'} ${open ? 'open' : ''}">
     <label><input type="checkbox" data-bench="${esc(b.id)}" ${checked ? 'checked' : ''} ${b.available && !state.running ? '' : 'disabled'}>
     <div style="min-width:0"><div class="name">${esc(b.name)}${b.sets.length > 1 ? ` <span class="badge info" title="Runs once per set of settings, each kept apart">${b.sets.filter((x) => !x.sameAs).length} sets of settings</span>` : b.changed ? ' <span class="badge info" title="Its settings differ from the defaults, so its results are kept apart">Custom settings</span>' : ''}</div>
-    <div class="small bench-summary" title="${esc(`${b.description}\n${what}`)}"><span class="muted">${esc(b.description)}</span> <span class="faint">· ${esc(what)}</span></div>
+    <div class="small muted">${esc(b.description)}</div>
     ${b.available ? '' : `<div class="small tool-missing"><span class="down">${esc(toolName(b.tool))} isn’t installed.</span> ${toolButtons(b.tool)}</div>`}</div></label>
+    <div class="bench-foot"><span class="small muted bench-summary" title="${esc(b.summary)}">${esc(what)}</span>
     <button class="btn small quiet ${open ? 'on' : ''}" data-bench-settings="${esc(b.id)}" aria-expanded="${open}">${icon('sliders')}${open ? 'Done' : 'Settings'}</button></div>`;
   if (open) {
     const dis = state.running ? 'disabled' : '';
@@ -803,31 +642,12 @@ function renderTest() {
   const f = d ? folderEntry(d.version) : null;
   const testedRuns = d && state.lb ? (state.lb.rows.find((r) => r.version === d.version) || {}).totalRuns || 0 : 0;
 
-  let html = '<h1>Run test</h1><p class="sub">Install a driver yourself, then test it here. The app never installs or removes drivers.</p>';
-  if (!a.elevated) {
-    html += `<div class="banner warn"><span>Frame capture (PresentMon) needs admin rights. Restart the app as admin to run tests.</span><button class="btn" id="restart-admin">Restart as admin</button></div>`;
-  }
-  if (state.sessionWarning) {
-    html += `<div class="banner warn"><span>${esc(state.sessionWarning)}</span></div>`;
-  }
-  if (!a.tools.presentmon) {
-    html += `<div class="banner bad"><span>PresentMon wasn’t found. It records the frames for every test. ${esc(a.toolDownloads.presentmon.how)}</span><span class="nowrap">${toolButtons('presentmon')}</span></div>`;
-  }
+  let html = '<h1>Run test</h1><p class="sub">Install a driver, then test it here. DriverDuel never installs or removes drivers.</p>';
+  if (!a.elevated) html += notice('warn', 'DriverDuel isn’t running as admin', 'Recording frames needs admin rights. Restart as admin to run tests.', '<button class="btn" id="restart-admin">Restart as admin</button>');
+  if (state.sessionWarning) html += notice('warn', 'Check this test', esc(state.sessionWarning));
+  if (!a.tools.presentmon) html += notice('bad', 'PresentMon wasn’t found', `Every test needs it to record frames. ${esc(a.toolDownloads.presentmon.how)}`, `<span class="nowrap">${toolButtons('presentmon')}</span>`);
 
-  html += `<div class="card summary"><div><div class="label-sm">Detected driver</div>
-    <div class="big-version">${d ? esc(d.version) : 'None'}</div>
-    <div class="small muted">${d ? esc(d.gpuName) : 'No NVIDIA GPU found'}</div>
-    <div class="tags">${f ? `<span class="badge">In your folder</span>${sigBadge(FILE_SIG, f.fileSig, f.fileSigner)}` : '<span class="badge">Not in your folder</span>'}
-    ${testedRuns ? `<span class="badge info">${testedRuns} run${testedRuns === 1 ? '' : 's'} already · new runs add to them</span>` : '<span class="badge">Not tested yet</span>'}</div></div>
-    <div><div class="row-between" style="margin-bottom:8px"><div class="label-sm" style="margin:0">Test settings</div><button class="btn small quiet" data-goto="settings">${icon('sliders')}Change</button></div>
-    <div class="kv">
-    <span class="muted">Resolution</span><span>${s.width} × ${s.height}</span>
-    <span class="muted">Test length</span><span><select id="test-length" ${state.running ? 'disabled' : ''}><option value="standard" ${s.testLength === 'quick' ? '' : 'selected'}>Standard</option><option value="quick" ${s.testLength === 'quick' ? 'selected' : ''}>Quick (shorter FurMark runs)</option></select></span>
-    <span class="muted">Runs</span><span>${s.minRuns} counted per benchmark, up to ${s.maxRuns} if noisy</span>
-    <span class="muted">Run length</span><span>FurMark ${a.lengths.runDurationS} s · Heaven and Superposition their own fixed run</span>
-    <span class="muted">Warm-up</span><span>${a.lengths.warmupDurationS ? `once, at the start (${a.lengths.warmupDurationS} s FurMark)` : 'none'} · first 5 s of each run skipped</span></div></div></div>`;
-
-  html += '<h2>Benchmarks</h2><div class="bench-list">';
+  html += '<div class="cols"><div class="main"><h2>Benchmarks</h2><div class="bench-list">';
   for (const b of a.benchmarks) html += benchRow(b, s);
   html += '</div>';
 
@@ -836,7 +656,7 @@ function renderTest() {
     .map(([k, label]) => `<option value="${k}" ${s.stabilityPreset === k ? 'selected' : ''}>${esc(label)}</option>`).join('');
   html += `<h2>Stability test</h2><div class="card row-between" style="align-items:flex-start"><div style="max-width:680px">
     <div>Runs after the benchmarks: FurMark OpenGL, then Vulkan${s.stressHeaven ? ', then Unigine Heaven looped' : ''}, back to back.</div>
-    ${a.tools.heaven ? `<label class="small" style="display:block;margin-top:6px"><input type="checkbox" id="stress-heaven" ${s.stressHeaven ? 'checked' : ''} ${state.running ? 'disabled' : ''}> Also stress with Unigine Heaven (looped, DirectX 11): a game-like load that FurMark doesn’t cover</label>` : ''}
+    ${a.tools.heaven ? `<label class="small" style="display:block;margin-top:6px"><input type="checkbox" id="stress-heaven" ${s.stressHeaven ? 'checked' : ''} ${state.running ? 'disabled' : ''}> Also run Unigine Heaven in a loop (DirectX 11), which is closer to a game than FurMark</label>` : ''}
     <details class="more"><summary>What counts as a failure</summary><div class="small muted"><b>Fails</b> on driver resets, NVIDIA driver errors, GPU hangs, blue screens, crashes, or no new frames for 10+ seconds.
     <b>Warns</b> on corrected hardware errors and single frames over 500 ms. Hardware errors only count when they come from the graphics card’s own PCIe link${a.gpuPath && a.gpuPath.length === 0 ? ' (link not found, so every hardware error counts)' : ''}; errors from other devices are listed but don’t count. Heat or power throttling is recorded but isn’t a failure.</div></details></div>
     <select id="stab-preset" ${state.running ? 'disabled' : ''}>${presetOpts}</select></div>`;
@@ -849,22 +669,35 @@ function renderTest() {
   const canStart = a.elevated && a.tools.presentmon && d && (count > 0 || stressS > 0);
   const checking = state.ready === 'checking';
   const busy = !state.running && state.ready && state.ready.gpuUsers && state.ready.gpuUsers.length ? state.ready.gpuUsers : null;
-  if (busy) {
-    const one = (u) => `<b>${esc(u.label)}</b> (${u.kind ? `${esc(u.kind)}, ` : ''}${u.pct}% of the GPU)`;
-    html += `<div class="banner warn" id="ready-busy" style="margin:14px 0 0"><div>${busy.length === 1 ? `${one(busy[0])} is` : `${busy.map(one).join(', ')} are`} using the GPU right now.
-      That takes GPU time from the benchmarks and lowers their results. Close ${busy.length === 1 ? 'it' : 'them'}, then check again.</div>
-      <div style="display:flex;gap:8px;flex-shrink:0"><button class="btn" id="ready-again">Check again</button><button class="btn" id="ready-anyway">Start anyway</button><button class="btn" id="ready-cancel">Cancel</button></div></div>`;
-  }
   html += retestHtml(a, canStart && !checking && !busy);
   const eta = etaNow();
   html += `<div class="card" style="margin-top:16px"><div id="total" ${eta ? '' : 'hidden'}><div class="row-between small"><b>Whole test</b><span id="total-left" class="muted">${eta ? esc(eta.text) : ''}</span></div>
     <div class="progress total"><div id="total-bar"></div></div></div><div id="run-status" class="small">${esc(progressText())}</div>
-    <div class="progress"><div id="run-bar"></div></div><div id="live">${liveHtml()}</div></div>
-    <h2>Log${state.logFrom ? ` <span class="faint small">· the last test, ${esc(new Date(state.logFrom.startedAt).toLocaleString())}</span>` : ""}</h2><div class="log" id="log">${state.log.map((l) => `<div>${esc(new Date(l.at).toLocaleTimeString())}  ${esc(l.message)}</div>`).join('')}</div>`;
-  // The bar sits outside the page, at the bottom of the window (styles.css).
-  $('#actionbar').innerHTML = `<div class="est"><b id="bar-left">${state.running ? esc(eta ? eta.text : 'Running…') : `About ${fmtTime(benchS + stressS)}`}</b>
-    <span class="small muted">${state.running ? 'Don’t use the PC until it ends: no typing or clicking anywhere, Claude included.' : 'Don’t use the PC while it runs: no typing or clicking anywhere.'}</span></div>
-    ${state.running ? `<button class="btn danger big" id="stop-test">${icon('stop')}Stop</button>` : `<button class="btn primary big" id="start-test" ${canStart && !checking && !busy ? '' : 'disabled'}>${icon('play')}${checking ? 'Checking the PC…' : 'Start test'}</button>`}`;
+    <div class="progress" ${state.running ? '' : 'hidden'}><div id="run-bar"></div></div><div id="live">${liveHtml()}</div></div>
+    <h2>Log${state.logFrom ? ` <span class="faint small">· the last test, ${esc(new Date(state.logFrom.startedAt).toLocaleString())}</span>` : ''}</h2><div class="log" id="log">${state.log.map((l) => `<div>${esc(new Date(l.at).toLocaleTimeString())}  ${esc(l.message)}</div>`).join('')}</div></div>`;
+
+  // The side panel: the driver, the settings, and Start (always in view).
+  const seconds = (n) => `${n} seconds`;
+  html += `<aside class="side"><div class="card"><div class="label-sm">Detected driver</div>
+    <div class="big-version">${d ? esc(d.version) : 'None'}</div>
+    <div class="small muted">${d ? esc(d.gpuName) : 'No NVIDIA GPU found'}</div>
+    <div class="tags">${f ? `<span class="badge">In your folder</span>${sigBadge(FILE_SIG, f.fileSig, f.fileSigner)}` : '<span class="badge">Not in your folder</span>'}
+    ${testedRuns ? `<span class="badge info" title="New runs add to them">${testedRuns} run${testedRuns === 1 ? '' : 's'} already</span>` : '<span class="badge">Not tested yet</span>'}</div></div>
+    <div class="card"><div class="row-between" style="margin-bottom:8px"><span class="small muted">Test settings</span><button class="btn small quiet" data-goto="settings">${icon('sliders')}Change</button></div>
+    <dl class="kv"><dt>Resolution</dt><dd>${s.width} × ${s.height}</dd>
+    <dt>Test length</dt><dd><select id="test-length" ${state.running ? 'disabled' : ''}><option value="standard" ${s.testLength === 'quick' ? '' : 'selected'}>Standard</option><option value="quick" ${s.testLength === 'quick' ? 'selected' : ''}>Quick (shorter FurMark runs)</option></select></dd>
+    <dt>Runs</dt><dd>${s.minRuns} per benchmark${s.maxRuns > s.minRuns ? `, up to ${s.maxRuns} if results vary` : ''}</dd>
+    <dt>Run length</dt><dd>FurMark ${seconds(a.lengths.runDurationS)}, the others run in full</dd>
+    <dt>Warm-up</dt><dd>${a.lengths.warmupDurationS ? `${seconds(a.lengths.warmupDurationS)}, once at the start` : 'None'}</dd></dl></div>
+    <div class="card go late" id="actionbar">`;
+  if (busy) {
+    const one = (u) => `<b>${esc(u.label)}</b> (${u.kind ? `${esc(u.kind)}, ` : ''}${u.pct}% of the GPU)`;
+    html += `<div id="ready-busy" class="small" style="margin-bottom:14px">${busy.length === 1 ? `${one(busy[0])} is` : `${busy.map(one).join(', ')} are`} using the GPU right now, which lowers the results. Close ${busy.length === 1 ? 'it' : 'them'}, then check again.
+      <div class="row-gap" style="margin-top:10px"><button class="btn small" id="ready-again">Check again</button><button class="btn small" id="ready-anyway">Start anyway</button><button class="btn small" id="ready-cancel">Cancel</button></div></div>`;
+  }
+  html += `<div class="est">${state.running ? '' : '<span>Time needed</span>'}<b id="bar-left">${state.running ? esc(eta ? eta.text : 'Running…') : `About ${fmtTime(benchS + stressS)}`}</b></div>
+    ${state.running ? `<button class="btn danger big" id="stop-test">${icon('stop')}Stop</button>` : `<button class="btn primary big" id="start-test" ${canStart && !checking && !busy ? '' : 'disabled'}>${icon('play')}${checking ? 'Checking the PC…' : 'Start test'}</button>`}
+    <p class="small muted">Leave the mouse and keyboard alone until it ends${state.running ? ', and don’t let Claude or other apps use them' : ''}.</p></div></aside></div>`;
 
   el.innerHTML = html;
   const logEl = $('#log');
@@ -1067,28 +900,36 @@ function renderDrivers() {
   if (!a) return;
   const f = state.folder;
   const folder = a.settings.driverFolder;
-  let html = `<h1>Driver folder</h1><p class="sub">A checklist of the driver installers you’ve downloaded. The app only reads them for their version and signature. It never runs them.</p>
-    <div class="card row-between" style="margin-bottom:18px"><div><div class="small muted">Folder</div><div class="mono small">${folder ? esc(folder) : 'None chosen'}</div></div>
-    <div><button class="btn" id="choose-folder">${folder ? 'Change folder' : 'Choose folder'}</button> ${folder ? '<button class="btn" id="rescan">Rescan</button>' : ''}</div></div>`;
-  if (f && f.error) html += `<div class="banner bad">${esc(f.error)}</div>`;
+  let html = `<h1>Driver folder</h1><p class="sub">The driver installers you’ve downloaded, and which ones still need a test. DriverDuel only reads them and never runs them.</p>`;
+  if (f && f.error) html += notice('bad', 'Couldn’t read the folder', esc(f.error));
+  html += '<div class="cols"><div class="main">';
+  let progress = '';
 
   if (!folder) {
-    html += '<div class="card empty"><p>Choose the folder where you keep downloaded NVIDIA driver installers.</p></div>';
+    html += '<div class="card empty"><h2>No folder chosen</h2><p>Choose the folder where you keep your NVIDIA driver installers.</p></div>';
   } else if (!f || f.drivers.length === 0) {
-    html += '<div class="card empty"><p>No driver installers found in this folder. Files need a version like 626.10 in their name or properties.</p></div>';
+    html += '<div class="card empty"><h2>No driver installers found</h2><p>Files need a version like 626.10 in their name or properties.</p></div>';
   } else {
     const tested = new Map((state.lb ? state.lb.rows : []).map((r) => [r.version, r]));
-    html += `<div class="table-card"><table><thead><tr><th>Version</th><th>File</th><th>Installer</th><th>Driver files</th><th>Status</th><th></th></tr></thead><tbody>`;
+    html += `<div class="table-card"><table><thead><tr><th>Version</th><th>File</th><th>Signed by</th><th>Driver signed by</th><th>Status</th><th></th></tr></thead><tbody>`;
+    const done = (v) => tested.has(v) && tested.get(v).totalRuns > 0;
+    const all = [...new Set(f.drivers.map((d) => d.version))];
+    const todo = all.filter((v) => !done(v));
+    const now = a.driver && todo.includes(a.driver.version) ? a.driver.version : null;
+    const next = todo.find((v) => v !== now);
+    progress = `<div class="card"><div class="row-between"><span class="small muted">Drivers tested</span><b>${all.length - todo.length} of ${all.length}</b></div>
+      <div class="progress"><div style="transform:scaleX(${(1 - todo.length / all.length).toFixed(3)})"></div></div>
+      <div class="small muted">${[now ? `${esc(now)} is installed and ready to test.` : '', next ? `${now ? 'After that, install' : 'Install'} ${esc(next)}${now ? '' : ' next, then test it'}.` : ''].join(' ').trim() || 'Every driver in this folder is tested.'}</div></div>`;
     for (const d of f.drivers) {
       const t = tested.get(d.version);
       const installed = a.driver && a.driver.version === d.version;
       let status;
-      if (t && t.totalRuns > 0) status = `<span class="badge good">✓ Tested (${t.totalRuns} runs)</span>`;
-      else if (installed) status = '<span class="badge info">▶ Installed now · not tested</span>';
-      else status = '<span class="badge">To do</span>';
+      if (t && t.totalRuns > 0) status = `<span class="badge good">Tested · ${t.totalRuns} runs</span>`;
+      else if (installed) status = '<span class="badge info">Installed · ready to test</span>';
+      else status = '<span class="badge">Not tested</span>';
       if (t && t.status === 'baseline') status += ' <span class="badge info">Baseline</span>';
       html += `<tr><td><b>${esc(d.version)}</b></td><td class="small mono" title="${esc(d.path)}">${esc(d.path.split(/[\\/]/).pop())}</td>
-        <td>${sigBadge(FILE_SIG, d.fileSig, d.fileSigner)}</td><td>${sigBadge(DRIVER_SIG, d.driverSig, d.driverSigner)}</td><td>${status}</td>
+        <td>${sigBadge({ ...FILE_SIG, nvidia: DRIVER_SIG.nvidia }, d.fileSig, d.fileSigner)}</td><td>${sigBadge(DRIVER_SIG, d.driverSig, d.driverSigner)}</td><td>${status}</td>
         <td>${installed ? '<button class="btn small" data-goto="test">Test this driver</button>' : ''}</td></tr>`;
     }
     html += '</tbody></table></div>';
@@ -1096,6 +937,8 @@ function renderDrivers() {
     const notInFolder = (state.lb ? state.lb.tested : []).filter((v) => !f.drivers.some((d) => d.version === v));
     if (notInFolder.length) html += `<p class="small faint">Tested but not in this folder: ${notInFolder.map(esc).join(', ')}</p>`;
   }
+  html += `</div><aside class="side">${progress}<div class="card"><div class="label-sm">Folder</div><div class="mono small" style="word-break:break-word">${folder ? esc(folder) : 'None chosen'}</div>
+    <div class="row-gap" style="margin-top:12px"><button class="btn" id="choose-folder">${folder ? 'Change folder' : 'Choose folder'}</button>${folder ? '<button class="btn" id="rescan">Rescan</button>' : ''}</div></div></aside></div>`;
   el.innerHTML = html;
   $('#choose-folder').onclick = async () => {
     const res = await api.chooseDriverFolder();
@@ -1188,7 +1031,7 @@ async function loadShortcut() {
 
 // Settings → Appearance. The previews are fixed colours.
 const THEME_PICKS = [
-  ['dark', 'Dark', '#0f1113', '#171a1d', '#2a2f35'],
+  ['dark', 'Dark', '#0c0e11', '#14171b', '#262b32'],
   ['midnight', 'Midnight', '#000', '#0a0b0d', '#1f2328'],
   ['graphite', 'Graphite', '#1b1d20', '#232629', '#3a3f45'],
   ['light', 'Light', '#f3f4f6', '#fff', '#dde1e6'],
@@ -1196,11 +1039,10 @@ const THEME_PICKS = [
 const ACCENT_PICKS = [['blue', 'Blue', '#4fb3ff'], ['teal', 'Teal', '#2dd4bf'], ['violet', 'Violet', '#a78bfa'], ['amber', 'Amber', '#f5b84a']];
 
 function appearanceHtml(s) {
-  return `<h2>Appearance</h2><div class="card"><div class="label-sm">Theme</div><div class="themes">${THEME_PICKS.map(([k, label, bg, side, line]) => `<button class="theme-pick ${s.theme === k ? 'on' : ''}" data-theme-pick="${k}" aria-pressed="${s.theme === k}">
+  return `<div class="card"><div class="label-sm">Theme</div><div class="themes">${THEME_PICKS.map(([k, label, bg, side, line]) => `<button class="theme-pick ${s.theme === k ? 'on' : ''}" data-theme-pick="${k}" aria-pressed="${s.theme === k}">
       <span class="swatch" style="background:${bg}"><i style="background:${side}"></i><span><b style="background:${line};width:70%"></b><b style="background:var(--accent);width:45%"></b><b style="background:${line};width:85%"></b></span></span>
       <span class="small">${label}</span></button>`).join('')}</div>
-    <div class="label-sm" style="margin-top:16px">Highlight colour</div><div class="accents">${ACCENT_PICKS.map(([k, label, c]) => `<button class="accent-pick ${s.accent === k ? 'on' : ''}" data-accent-pick="${k}" style="background:${c}" title="${label}" aria-label="${label}" aria-pressed="${s.accent === k}"></button>`).join('')}</div>
-    <div class="small faint" style="margin-top:10px">Chart colours follow the theme and were checked for colour blindness and contrast on each.</div></div>`;
+    <div class="label-sm" style="margin-top:16px">Highlight colour</div><div class="accents">${ACCENT_PICKS.map(([k, label, c]) => `<button class="accent-pick ${s.accent === k ? 'on' : ''}" data-accent-pick="${k}" style="background:${c}" title="${label}" aria-label="${label}" aria-pressed="${s.accent === k}"></button>`).join('')}</div></div>`;
 }
 
 function renderSettings() {
@@ -1215,37 +1057,55 @@ function renderSettings() {
       <div class="small muted">${why}</div>${t ? `<div class="path">${esc(t.path)}</div>` : how}</div>
       <span class="nowrap">${t ? `<button class="btn" data-tool="${key}">Choose…</button>` : toolButtons(key, '')}</span></div>`;
   };
-  el.innerHTML = `<h1>Settings</h1><p class="sub">Changes apply to the next test.</p>
-    ${appearanceHtml(s)}
-    <div class="section-head"><h2>Tools</h2><button class="btn" data-rescan>${icon('refresh')}Check again</button></div>
-    <p class="small faint" style="margin-top:-4px">Download opens the tool’s official page in your browser; the app never downloads or installs anything itself. After installing, press Check again (the app also looks again whenever you come back to this window).${state.toolMsg ? ` <span id="tool-msg" class="muted">${esc(state.toolMsg)}</span>` : ''}</p>
+  const sections = [
+    ['Appearance', appearanceHtml(s)],
+    ['Tools', `<p class="small muted">Download opens the tool’s official page in your browser. DriverDuel never downloads or installs anything itself. After installing a tool, press Check again.${state.toolMsg ? ` <b id="tool-msg">${esc(state.toolMsg)}</b>` : ''}</p>
     <div class="card">
-      ${tool('presentmon', 'PresentMon', 'Records every frame for FPS and 1% lows. Needs admin rights.')}
-      ${tool('furmark', 'FurMark 2', 'Automatic benchmark and stress test.')}
-      ${tool('heaven', 'Unigine Heaven 4.0', 'Automatic benchmark (its own fixed run). Optional looped stress test.')}
-      ${tool('superposition', 'Unigine Superposition', 'Automatic benchmark (its own fixed run). The free edition works.')}
-      ${tool('sevenZip', '7-Zip', 'Reads driver files inside installers for the signature check. Optional.')}
-    </div>
-    <h2>Test settings</h2><div class="card"><div class="fields">
+      ${tool('presentmon', 'PresentMon', 'Records every frame. Every test needs it, and it needs admin rights.')}
+      ${tool('furmark', 'FurMark 2', 'Benchmark and stability test.')}
+      ${tool('heaven', 'Unigine Heaven 4.0', 'Benchmark, and an optional part of the stability test.')}
+      ${tool('superposition', 'Unigine Superposition', 'Benchmark. The free edition works.')}
+      ${tool('sevenZip', '7-Zip', 'Optional. Checks who signed the driver inside each installer.')}
+    </div>`, `<button class="btn" data-rescan>${icon('refresh')}Check again</button>`],
+    ['Test settings', `<div class="card"><div class="fields">
       <div class="field"><label>Width</label><input type="number" min="640" step="1" id="s-width" value="${s.width}"></div>
       <div class="field"><label>Height</label><input type="number" min="480" step="1" id="s-height" value="${s.height}"></div>
       <div class="field"><label>Run length (seconds)</label><input type="number" min="15" max="600" step="5" id="s-run" value="${s.runDurationS}"></div>
-      <div class="field"><label>Warm-up length (seconds)</label><input type="number" min="10" max="300" step="5" id="s-warm" value="${s.warmupDurationS}"></div>
+      <div class="field"><label>Warm-up (seconds)</label><input type="number" min="10" max="300" step="5" id="s-warm" value="${s.warmupDurationS}"></div>
       <div class="field"><label>Counted runs</label><input type="number" min="1" max="10" step="1" id="s-min" value="${s.minRuns}"></div>
-      <div class="field"><label>Max runs if noisy</label><input type="number" min="1" max="10" step="1" id="s-max" value="${s.maxRuns}"></div>
-    </div><div class="row-between" style="margin-top:14px"><span class="small faint">Resolution and run lengths apply to FurMark; Heaven and Superposition use the resolution with their own fixed run. Results at different resolutions are kept apart and never compared.</span>
-    <button class="btn primary" id="save-settings">Save</button></div><div id="settings-msg" class="small" style="margin-top:8px"></div></div>
-    <h2>Score</h2><div class="card"><div class="fields">
+      <div class="field"><label>Most runs if results vary</label><input type="number" min="1" max="10" step="1" id="s-max" value="${s.maxRuns}"></div>
+    </div><p class="small muted">Run length is for FurMark. Heaven and Superposition use this resolution but always run in full. Results at different resolutions are never compared.</p>
+    <button class="btn primary" id="save-settings">Save</button><div id="settings-msg" class="small" style="margin-top:8px"></div></div>`],
+    ['Score', `<div class="card"><div class="fields">
       ${METRICS.map(([m, label]) => `<div class="field"><label for="w-${m}">${label} (%)</label><input type="number" min="0" max="100" step="5" id="w-${m}" data-weight="${m}" value="${Math.round(s.weights[m] * 100)}"></div>`).join('')}
       <div class="field"><label>Total</label><div id="w-total" class="weight-total"></div></div>
-    </div><div class="row-between" style="margin-top:14px"><span class="small faint">How much each number counts toward a driver’s score. Changing this re-ranks every driver straight away; nothing needs testing again. Min and max FPS are never scored.</span>
-    <span><button class="btn" id="reset-weights">Reset to ${weightsText(a.defaultWeights)}</button> <button class="btn primary" id="save-weights">Save</button></span></div><div id="weights-msg" class="small" style="margin-top:8px"></div></div>
-    <h2>Drift check</h2><div class="card row-between"><div style="max-width:700px" class="small muted">Results from different days are only fair to compare if nothing else on the PC changed. The leaderboard reminds you to re-test your baseline driver when its results get old or Windows has been updated since, and flags any driver whose numbers moved between its tests by more than run-to-run noise. Windows build now: ${esc(a.osBuild || 'unknown')}.</div>
-    <label class="small">Remind after&nbsp; <select id="drift-days">${a.remindChoices.map((d) => `<option value="${d}" ${s.driftRemindDays === d ? 'selected' : ''}>${d === 0 ? 'Off' : `${d} days`}</option>`).join('')}</select></label></div>
-    <h2>Notifications</h2><div class="card"><label class="small"><input type="checkbox" id="notify-finish" ${s.notifyOnFinish ? 'checked' : ''}> Notify me when a test finishes</label>
-    <div class="small faint" style="margin-top:6px">With the result, or why it stopped. Click it to see the log.</div></div>
-    <h2>Updates</h2><div class="card row-between" id="updater-card">${updaterHtml()}</div>
-    ${a.packaged ? '' : `<h2>Desktop shortcut</h2><div class="card row-between" id="shortcut-card">${shortcutHtml()}</div>`}`;
+    </div><p class="small muted">How much each number counts toward a driver’s score. Saving ranks every driver again without a new test. Min and max FPS never count.</p>
+    <div class="row-gap"><button class="btn primary" id="save-weights">Save</button><button class="btn" id="reset-weights">Reset to ${weightsText(a.defaultWeights)}</button></div><div id="weights-msg" class="small" style="margin-top:8px"></div></div>`],
+    ['Results check', `<div class="card"><p class="small muted" style="margin-top:0">Results from different days only compare fairly if nothing else on the PC has changed. DriverDuel reminds you to test your baseline again when its results get old or Windows is updated, and marks any driver whose results have changed between tests. Windows build now: ${esc(a.osBuild || 'unknown')}.</p>
+    <label class="small">Remind me after&nbsp; <select id="drift-days">${a.remindChoices.map((d) => `<option value="${d}" ${s.driftRemindDays === d ? 'selected' : ''}>${d === 0 ? 'Off' : `${d} days`}</option>`).join('')}</select></label></div>`],
+    ['Notifications', `<div class="card"><label class="small"><input type="checkbox" id="notify-finish" ${s.notifyOnFinish ? 'checked' : ''}> Tell me when a test finishes</label>
+    <div class="small muted" style="margin-top:6px">Shows the result, or why the test stopped. Click it to see the log.</div></div>`],
+    ['Updates', `<div class="card row-between" id="updater-card">${updaterHtml()}</div>`],
+  ];
+  if (!a.packaged) sections.push(['Desktop shortcut', `<div class="card row-between" id="shortcut-card">${shortcutHtml()}</div>`]);
+  el.innerHTML = `<h1>Settings</h1><p class="sub">Changes apply to your next test.</p>
+    <div class="set-cols"><nav class="set-nav">${sections.map(([name]) => `<button>${name}</button>`).join('')}</nav>
+    <div>${sections.map(([name, body, btn = '']) => `<section class="set"><div class="section-head"><h2>${name}</h2>${btn}</div>${body}</section>`).join('')}</div></div>`;
+
+  // The list on the left: jumps to a section, and marks the one you're at.
+  const main = $('main');
+  const names = [...el.querySelectorAll('.set-nav button')];
+  const parts = [...el.querySelectorAll('.set')];
+  const mark = (i) => names.forEach((b, n) => b.classList.toggle('on', n === i));
+  let jumped = false;
+  names.forEach((b, i) => { b.onclick = () => { const y = main.scrollTop; parts[i].scrollIntoView(); jumped = main.scrollTop !== y; mark(i); }; });
+  main.onscroll = () => {
+    if (!el.classList.contains('active')) return;
+    if (jumped) { jumped = false; return; }
+    mark(Math.max(0, parts.findLastIndex((p) => p.getBoundingClientRect().top < 120)));
+  };
+  mark(0);
+  main.onscroll();
 
   bindToolButtons(el);
   bindShortcut();
@@ -1327,6 +1187,8 @@ function openStutters(version, benchKey) {
 }
 
 // --- events ---
+// Scrolling moves the chart away from the pointer. (Tabbing to a bar scrolls to it: its numbers stay.)
+$('main').addEventListener('scroll', () => { if (!$('.chart:focus-visible, .chart :focus-visible')) hideTip(); }, { passive: true });
 document.querySelectorAll('.nav').forEach((n) => { n.onclick = () => { hideTip(); showPage(n.dataset.page); }; });
 bindChartHover($('#page-leaderboard'));
 bindChartHover($('#page-stutters'));
@@ -1411,5 +1273,5 @@ refreshAll().then(async () => {
   document.querySelector('main').innerHTML = `<div class="banner bad">Couldn’t start: ${esc(err.message)}</div>`;
 });
 
-// For graph.js, stutterpage.js and intro.js (loaded later; the same module, so the same state).
-export { state, api, esc, fmt, icon, BAR_METRICS, signed, smoothCells, fmtRate, STUTTER_TIP, STEADY_TIP, renderLeaderboard, openStutters, showPage, weightsText };
+// For graph.js, details.js, stutterpage.js and intro.js (loaded later; the same module, so the same state).
+export { state, api, esc, fmt, icon, notice, BAR_METRICS, signed, smoothCells, fmtRate, STUTTER_TIP, STEADY_TIP, renderLeaderboard, renderTest, refreshState, bindGraphButtons, stabilityBadge, fmtClock, say, openStutters, showPage, weightsText };

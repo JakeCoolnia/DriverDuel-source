@@ -12,8 +12,9 @@ export function renderIntro() {
   if (!a) return;
   const presets = Object.values(a.presets).map((p) => `${esc(p.label)} (${p.legMinutes} min a part)`).join(', ');
   el.innerHTML = `<h1>Introduction</h1>
-    <p class="sub">How to test NVIDIA drivers, compare them and find stutters in your games. DriverDuel never installs or removes drivers and never changes a Windows or game setting: you do that part yourself.</p>
+    <p class="sub">Four short guides to testing drivers and finding stutters. DriverDuel never installs or removes drivers and never changes a Windows or game setting.</p>
 
+    <div class="guides">
     <div class="card" data-intro="test"><h2>1. Run a driver test</h2>
     ${steps([
     'Get the benchmarks. Open <b>Settings</b> and look under <b>Tools</b>. For each one that says <b>Not found</b>, press <b>Download</b> to open its official page, install it, then press <b>Check again</b>. One of FurMark 2, Unigine Heaven or Unigine Superposition is enough to start.',
@@ -21,7 +22,7 @@ export function renderIntro() {
     'Open <b>Run test</b>. Check that <b>Detected driver</b> shows the version you just installed. If the page asks, press <b>Restart as admin</b>: recording frames needs it.',
     'Tick the benchmarks you want to run.',
     'Close your games, browser and anything else using the graphics card. Turn off V-Sync and any FPS limit, or every driver will score the same.',
-    'Press <b>Start test</b>. The time it will take is next to the button. Leave the mouse and keyboard alone until it ends.',
+    'Press <b>Start test</b>. The time it needs is above the button. Leave the mouse and keyboard alone until it ends.',
     'Open <b>Leaderboard</b> to see the result. To compare another driver, install it and run the same test again.',
   ])}
     ${goTo('test', 'Open Run test')}</div>
@@ -43,9 +44,9 @@ export function renderIntro() {
     ${steps([
     'Put the NVIDIA driver installers you want to compare in one folder. Keep the file names NVIDIA gave them, so DriverDuel can read each one’s version.',
     'Open <b>Driver folder</b>, press <b>Choose folder</b> and pick it. DriverDuel only reads the files and never runs them.',
-    'Every driver is listed with a status: <b>To do</b>, <b>Installed now</b> or <b>Tested</b>. The ones left to do are on the leaderboard too, marked <b>Needs 1 benchmark test</b>.',
+    'Every driver is listed with a status: <b>Not tested</b>, <b>Installed · ready to test</b> or <b>Tested</b>. The ones left to do are on the leaderboard too, marked <b>Needs 1 benchmark test</b>.',
     'Install one of them yourself and test it (part 1). Do the same for the next. The leaderboard starts comparing once two drivers are tested with the same benchmarks.',
-    'Every driver is compared with the <b>Baseline</b>: the first one you tested, unless you pick another at the top right of <b>Leaderboard</b>.',
+    'Every driver is compared with the <b>Baseline</b>: the first one you tested, unless you pick another under <b>Compare with</b> on <b>Leaderboard</b>.',
     'Downloaded another driver later? Press <b>Rescan</b> on <b>Driver folder</b>.',
   ])}
     ${goTo('drivers', 'Open Driver folder')} ${goTo('leaderboard', 'Open Leaderboard')}</div>
@@ -60,7 +61,7 @@ export function renderIntro() {
     'Each stutter shows its likely cause and, when there’s something you can try, a tip. <b>Unknown</b> is common: many stutters come from the game itself.',
   ])}
     <p class="small faint">Watched games are never on the leaderboard: a game isn’t the same test twice. Stutters in your benchmark tests are on the same page, under <b>Benchmarks</b>.</p>
-    ${goTo('stutters', 'Open Stutter Detection')}</div>`;
+    ${goTo('stutters', 'Open Stutter Detection')}</div></div>`;
   el.querySelectorAll('[data-intro-goto]').forEach((b) => {
     b.onclick = () => { showPage(b.dataset.introGoto); document.querySelector('main').scrollTop = 0; };
   });

@@ -17,9 +17,8 @@
 //             driver or hardware report)
 //   then smoothness.cjs's own: first-run, clock, game, gpu, unknown.
 
-const { LABEL_TEXT, SLOW_FACTOR, SIZE_RANK } = require('./smoothness.cjs');
+const { LABEL_TEXT, SLOW_FACTOR, SIZE_RANK, groupSlow, splitBig } = require('./smoothness.cjs');
 
-const SAME_STUTTER_S = 0.5; // slow frames this close are one stutter (as countStutters)
 const SAME_SPOT_S = 0.5; // the same spot in another run (as smoothness.cjs)
 const WINDOW_NEAR_S = 1;
 const EVENT_NEAR_S = 2;
@@ -102,21 +101,12 @@ function runClues({ start, end, exeName, selfNames = [], timeline = [], busy = [
 // --- The list ------------------------------------------------------------------
 
 // Slow frames in a row (each starting within 0.5 s of the last one ending) as one.
-function groupFrames(frames) {
-  const s = [...frames].sort((a, b) => a.atS - b.atS);
-  const out = [];
-  let cur = null;
-  for (const f of s) {
-    if (cur && f.atS - cur.endS <= SAME_STUTTER_S) {
-      cur.frames.push(f);
-      cur.endS = Math.max(cur.endS, f.atS + f.ms / 1000);
-    } else {
-      cur = { frames: [f], atS: f.atS, endS: f.atS + f.ms / 1000 };
-      out.push(cur);
-    }
-  }
-  for (const g of out) g.worst = g.frames.reduce((w, f) => (f.ms > w.ms ? f : w));
-  return out;
+const groupFrames = (frames) => groupSlow(frames).map((g) => asGroup(g.map((i) => frames[i])));
+function asGroup(frames) {
+  return {
+    frames, atS: frames[0].atS, endS: frames.reduce((m, f) => Math.max(m, f.atS + f.ms / 1000), -Infinity),
+    worst: frames.reduce((w, f) => (f.ms > w.ms ? f : w)),
+  };
 }
 
 // Clues within pad seconds of a stutter (from t0 to t1); a clue with endS lasts that long.
@@ -306,7 +296,7 @@ function stutterList(runs, other = null, max = MAX_ROWS) {
   }
   // Everything else: one row per big stutter, and per stretch of uneven pacing, in each run.
   for (const r of runs) {
-    for (const g of groupFrames(r.slow.filter((f) => f.label !== 'scene'))) {
+    for (const g of groupFrames(r.slow.filter((f) => f.label !== 'scene')).flatMap((x) => splitBig(x.frames).map(asGroup))) {
       if (!g.frames.some((f) => f.size === 'big')) continue;
       const e = withDeep(explain(g, r.clues, { frameGen: r.frameGen }), g, r.deep);
       rows.push({ runId: r.id, runIndex: r.runIndex, run: r.name, atS: g.atS, endS: g.endS, ms: g.worst.ms, typicalMs: g.worst.typicalMs, frames: g.frames.length, size: 'big', ...e });

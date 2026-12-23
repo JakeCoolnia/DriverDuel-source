@@ -98,6 +98,7 @@ function csvParser(onFrame) {
   let displayCol = -1;
   let howCols = null;
   let lastHow = '';
+  const chains = new Map(); // one string per swap chain, not one per frame
   return {
     get hasHeader() { return col >= 0; },
     get hasGpu() { return busyCol >= 0 && waitCol >= 0; },
@@ -132,7 +133,9 @@ function csvParser(onFrame) {
         const busy = busyCol >= 0 ? Number(cells[busyCol]) : NaN;
         const wait = waitCol >= 0 ? Number(cells[waitCol]) : NaN;
         const display = displayCol >= 0 ? Number(cells[displayCol]) : NaN;
-        batch.push([v, scCol >= 0 ? cells[scCol] : '', how === '|||' ? '' : how, Number.isFinite(shown) ? shown * timeScale : null, busy, wait, display]);
+        const sc = scCol >= 0 ? cells[scCol] : '';
+        if (!chains.has(sc)) chains.set(sc, sc);
+        batch.push([v, chains.get(sc), how === '|||' ? '' : how, Number.isFinite(shown) ? shown * timeScale : null, busy, wait, display]);
       }
       let newest = null;
       for (const f of batch) if (f[3] !== null && !(f[3] <= newest)) newest = f[3];

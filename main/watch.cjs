@@ -239,6 +239,7 @@ class Watcher extends EventEmitter {
 
   async begin(c, pid) {
     const tools = this.tools();
+    steady.resync(); // no test runs during a watch
     c.phase = 'watching';
     c.pid = pid;
     // A trace session left by a crash or an older version makes recordings lose frames.
@@ -331,7 +332,7 @@ class Watcher extends EventEmitter {
     }
     const monitor = this.monitor;
     const lastAt = c.frames.lastAt || end;
-    const firstAt = c.frames.t[0];
+    const firstAt = traceZero(w, c.clock, c.frames.t[0]); // slow frames' atS counts from here
     const a = analyzeRun(w.frameTimes, { gpuBusy: w.gpuBusy, gpuWait: w.gpuWait, clockSamples: c.sampler.clockSeries(firstAt, lastAt), pauseMs: PAUSE_MS });
     const sampler = c.sampler;
     c.vram = (at) => sampler.vramAt(at);

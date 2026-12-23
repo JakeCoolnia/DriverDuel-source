@@ -261,6 +261,31 @@ function groupSlow(slow) {
 }
 
 /**
+ * One hitch's frames (in time order, each with its size) as its stutters: big
+ * frames more than 0.5 s apart are separate stutters even when smaller slow
+ * frames in between chain them together (decided with the user on 2026-12-23).
+ * The smaller frames go with the closest one. Returns lists of frames.
+ */
+function splitBig(frames) {
+  const parts = [];
+  for (const f of frames) {
+    if (f.size !== 'big') continue;
+    const last = parts[parts.length - 1];
+    const endS = f.atS + f.ms / 1000;
+    if (last && f.atS - last.endS <= SAME_STUTTER_S) last.endS = Math.max(last.endS, endS);
+    else parts.push({ atS: f.atS, endS, frames: [] });
+  }
+  if (parts.length < 2) return [frames];
+  const away = (p, f) => Math.max(p.atS - f.atS, f.atS - p.endS, 0);
+  let k = 0;
+  for (const f of frames) {
+    while (k + 1 < parts.length && away(parts[k + 1], f) < away(parts[k], f)) k++;
+    parts[k].frames.push(f);
+  }
+  return parts.map((p) => p.frames);
+}
+
+/**
  * Labels every slow frame of one benchmark's runs on one driver (needs them
  * all: the benchmark-scene and first-run labels compare runs). runs: [{ index,
  * test?, analysis, refreshMs? }] with analysis from analyzeRun; index is the
@@ -302,8 +327,9 @@ function labelRuns(runs) {
     // Uneven pacing next to a noticeable or big hitch (or a scene cut) is part
     // of it; a stretch with only small slow frames in it is uneven pacing, and
     // those frames aren't counted again as small hitches.
-    const near = (p, g) => p.atS <= Math.max(...g.map((i) => slow[i].atS + slow[i].ms / 1000)) + SAME_SPOT_S && p.endS >= slow[g[0]].atS - SAME_SPOT_S;
-    const pacing = (r.analysis.pacing || []).filter((p) => !groups[ri].some((g, gi) => near(p, g) && (sceneGroup[ri][gi] || g.some((i) => slow[i].size !== 'small'))));
+    const ends = groups[ri].map((g) => g.reduce((m, i) => Math.max(m, slow[i].atS + slow[i].ms / 1000), -Infinity));
+    const near = (p, g, gi) => p.atS <= ends[gi] + SAME_SPOT_S && p.endS >= slow[g[0]].atS - SAME_SPOT_S;
+    const pacing = (r.analysis.pacing || []).filter((p) => !groups[ri].some((g, gi) => near(p, g, gi) && (sceneGroup[ri][gi] || g.some((i) => slow[i].size !== 'small'))));
     groups[ri].forEach((g, gi) => {
       const scene = sceneGroup[ri][gi];
       for (const i of g) {
@@ -315,8 +341,8 @@ function labelRuns(runs) {
         if (!scene) lostMs += Math.max(0, s.ms - s.typicalMs);
       }
       if (scene) return;
-      if (g.some((i) => slow[i].size === 'big')) stutters++;
-      else if (!pacing.some((p) => near(p, g))) small++;
+      if (g.some((i) => slow[i].size === 'big')) stutters += splitBig(g.map((i) => slow[i])).length;
+      else if (!pacing.some((p) => near(p, g, gi))) small++;
     });
     const counts = Object.fromEntries(LABELS.map((l) => [l, slow.filter((s) => s.size === 'big' && s.label === l).length]));
     const min = r.analysis.minutes;
@@ -362,4 +388,4 @@ function describeSlow(s, others = 0, frameGen = false) {
   return [LABEL_TEXT[s.label], detail];
 }
 
-module.exports = { analyzeRun, labelRuns, countStutters, describeSlow, median, typicalFrames, gpuSide, slowRule, isSlow, sizeOf, findPacing, groupSlow, LABELS, LABEL_TEXT, SLOW_FACTOR, STEADY_WITHIN, SIZE_RANK, DETECT_VERSION };
+module.exports = { analyzeRun, labelRuns, countStutters, describeSlow, median, typicalFrames, gpuSide, slowRule, isSlow, sizeOf, findPacing, groupSlow, splitBig, LABELS, LABEL_TEXT, SLOW_FACTOR, STEADY_WITHIN, SIZE_RANK, DETECT_VERSION };

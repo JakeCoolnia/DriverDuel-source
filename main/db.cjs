@@ -479,8 +479,9 @@ class ResultsDb {
     return this.listStabilityLegs().filter((l) => l.result === 'running');
   }
 
-  markUnfinishedSessions() {
-    this.db.prepare("UPDATE sessions SET status = 'interrupted', ended_at = COALESCE(ended_at, started_at) WHERE status = 'running'").run();
+  // One test, or all of them.
+  markUnfinishedSessions(id = null) {
+    this.db.prepare("UPDATE sessions SET status = 'interrupted', ended_at = COALESCE(ended_at, started_at) WHERE status = 'running' AND (? IS NULL OR id = ?)").run(id, id);
   }
 }
 

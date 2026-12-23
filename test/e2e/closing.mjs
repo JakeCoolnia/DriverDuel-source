@@ -19,7 +19,7 @@ export async function closing() {
   const bin = buildBin();
   const c = checker('closing');
   const dirs = [bin];
-  const open = async (name, scenario, env = {}) => {
+  const open = async (name, scenario, env = {}, settings = {}) => {
     const data = fakeDataDir(bin, name);
     dirs.push(data);
     const db = new ResultsDb(path.join(data, 'results.db'));
@@ -28,9 +28,11 @@ export async function closing() {
     db.setSetting('warmupDurationS', 0);
     db.setSetting('minRuns', 1);
     db.setSetting('stabilityPreset', 'off');
+    for (const [k, v] of Object.entries(settings)) db.setSetting(k, v);
     db.close();
     writeFileSync(path.join(data, 'foreground.json'), '[]');
     const app = await launch(data, { port: 9383, args: ['--fake-foreground', path.join(data, 'foreground.json'), '--pretend-admin'], env: { ...fakeEnv(bin, data, scenario), ...env } });
+    app.env = { ...process.env, ...fakeEnv(bin, data, scenario), ...env };
     app.click = (sel) => app.page.eval(`const e = document.querySelector(${JSON.stringify(sel)}); if (e) e.click(); return !!e;`);
     await until(app.page, "return document.querySelector('[data-page=\"test\"]')", 20000, 'the window');
     await app.click('[data-page="test"]');
@@ -84,6 +86,29 @@ export async function closing() {
       assert.equal(saved?.name, 'Fake Game');
       assert.ok(saved.durationS > 3, `${saved.durationS} s saved`);
       assert.deepEqual(tools().filter((t) => !/fakegame/.test(t)), []);
+    });
+
+    await c.check('opened again while a test is still being saved: it opens again after closing', async () => {
+      const again = await open('closing-again', 'normal', {}, { selectedBenchmarks: [], stabilityPreset: 'quick' });
+      await again.app.click('#start-test');
+      await until(again.app.page, "return /Stress 1.*FPS/.test(document.querySelector('#run-status')?.textContent || '')", 40000, 'the stress test');
+      const gone = new Promise((r) => { again.app.proc.once('exit', () => r(true)); setTimeout(() => r(false), 25000); });
+      again.app.page.send('Page.close').catch(() => {});
+      await wait(300);
+      const second = spawn(electronPath, again.app.proc.spawnargs.slice(1), { cwd: root, stdio: 'ignore', env: again.app.env });
+      const handed = await new Promise((r) => { second.once('exit', () => r(true)); setTimeout(() => r(false), 15000); });
+      if (!handed) second.kill();
+      assert.ok(handed, 'the second one never handed over');
+      assert.equal(again.app.proc.exitCode, null, 'the first one was still closing');
+      assert.ok(await gone, 'the first one never closed');
+      let page = null;
+      for (let i = 0; i < 60 && !page; i++) {
+        await wait(250);
+        try { page = (await (await fetch('http://127.0.0.1:9383/json')).json()).find((t) => t.type === 'page'); } catch { /* starting */ }
+      }
+      assert.ok(page, 'no window opened');
+      await fetch(`http://127.0.0.1:9383/json/close/${page.id}`);
+      await wait(1500);
     });
 
     await c.check('a damaged results file: the app says which file and closes, instead of running with no window', async () => {

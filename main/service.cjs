@@ -210,8 +210,16 @@ class Service {
     const folder = this.settings().driverFolder;
     if (!folder) return { folder: null, drivers: [], skipped: 0 };
     // The slow checks inside each installer wait while a test or watch runs.
-    this.folder = await scanFolder(folder, this.db, this.tools.sevenZip && this.tools.sevenZip.path, onUpdate, () => this.busy());
-    return this.folder;
+    let found = null;
+    let failed = null;
+    try {
+      found = await scanFolder(folder, this.db, this.tools.sevenZip && this.tools.sevenZip.path, onUpdate, () => this.busy());
+    } catch (err) { failed = err; }
+    // Another folder was chosen meanwhile: this answer isn't about it.
+    if (this.settings().driverFolder !== folder) return this.scanDrivers(onUpdate);
+    if (failed) throw failed;
+    this.folder = found;
+    return found;
   }
 
   folderVersions() {
@@ -719,12 +727,15 @@ class Service {
   /**
    * Close out tests left running when the app closed or the PC crashed.
    * A blue screen or unexpected restart after the test started fails it, in a
-   * stress leg or during (or between) the benchmarks.
+   * stress leg or during (or between) the benchmarks. Each stays unfinished
+   * until the Event Log has been read, so closing the app before that (or a
+   * failed read) leaves it for the next start.
    */
   async recoverUnfinished() {
     const legs = this.db.unfinishedLegs();
-    const others = this.db.listSessions().filter((s) => s.status === 'running' && !legs.some((l) => l.sessionId === s.id));
-    this.db.markUnfinishedSessions();
+    const unfinished = this.db.listSessions().filter((s) => s.status === 'running');
+    const others = unfinished.filter((s) => !legs.some((l) => l.sessionId === s.id));
+    for (const s of unfinished) if (!others.includes(s)) this.db.markUnfinishedSessions(s.id);
     const recovered = [];
     for (const s of others) {
       const lines = this.db.sessionLog(s.id);
@@ -733,7 +744,8 @@ class Service {
       try {
         events = (await this.readEvents(s.startedAt, Math.min(Date.now(), lastAt + CRASH_LOOKAHEAD_MS), [], await this.gpuPath))
           .filter((e) => e.kind === 'bugcheck' || e.kind === 'unexpected-restart');
-      } catch { /* Event Log unreadable */ }
+      } catch { continue; /* Event Log unreadable: tried again at the next start */ }
+      this.db.markUnfinishedSessions(s.id);
       if (!events.length) continue;
       this.db.insertStabilityEvents(events.map((e) => ({ ...e, sessionId: s.id, driverVersion: s.driverVersion })));
       recovered.push({ legId: null, driverVersion: s.driverVersion, crashed: true });

@@ -194,7 +194,7 @@ function renderLeaderboard() {
     <p class="sub">${testedCount} driver${testedCount === 1 ? '' : 's'} tested. Scores combine the 1% low (${pct(w.p1Low)}), average (${pct(w.avgFps)}) and 0.1% low (${pct(w.p01Low)}).</p></div>
     <label class="small muted">Compare with&nbsp; <select id="baseline" ${testedCount ? '' : 'disabled'}>${options || '<option>Test a driver first</option>'}</select></label></div>`;
 
-  const hasStabilityOnly = lb.rows.some((r) => r.stability !== 'untested');
+  const hasStabilityOnly = lb.rows.some((r) => r.stability !== 'untested' || r.logged);
   if (testedCount === 0 && !hasStabilityOnly) {
     html += `<div class="card empty"><h2>No results yet</h2><p>Install a driver, then run a test. Its results show up here.</p>
       <button class="btn primary" data-goto="test">Run a test</button></div>`;
@@ -209,7 +209,7 @@ function renderLeaderboard() {
   if (crashed.length) side += notice('bad', 'Your PC crashed during a test', `It crashed or restarted while testing driver ${[...new Set(crashed.map((x) => x.driverVersion))].map(esc).join(', ')}, which is now marked as failed.`);
   if (lb.best) side += bestCard(lb);
   else if (testedCount === 1) side += notice('info', 'One driver tested', 'Test another driver to start comparing.', run);
-  else if (testedCount === 0) side += notice('info', 'Only stability tests so far', 'Run the benchmarks to start ranking drivers.', run);
+  else if (testedCount === 0) side += notice('info', 'No benchmark results yet', 'Run the benchmarks to start ranking drivers.', run);
   side += driftBanners(lb) + rankingBanner(lb);
   const capped = lb.rows.filter((r) => r.capped).map((r) => r.version);
   if (capped.length) side += notice('warn', 'Some runs had an FPS limit', `${capped.map(esc).join(', ')} ${capped.length === 1 ? 'has' : 'have'} benchmarks where every run was capped. Capped runs can’t show a difference between drivers, so they aren’t scored. Turn off V-Sync and any FPS limit, then test again.`);
@@ -571,7 +571,7 @@ function bindToolButtons(root) {
 }
 
 // Coming back to the window: look for missing tools again, and for a driver
-// installed since (not while a game is watched).
+// or screen change since (not while a game is watched).
 let rescanBusy = false;
 window.addEventListener('focus', async () => {
   if (rescanBusy || !state.app || state.running) return;
@@ -579,12 +579,13 @@ window.addEventListener('focus', async () => {
   try {
     if (missingTools().length) await rescanTools(false);
     if ((await api.watchState()).phase !== 'idle') return;
-    const { driver } = await api.state();
-    if (state.running || driver?.version === state.app.driver?.version) return;
+    const seen = (a) => [a.driver?.version, a.settings.width, a.settings.height].join();
+    if (state.running || seen(await api.state()) === seen(state.app)) return;
     await refreshState();
     renderLeaderboard();
     renderTest();
     renderDrivers();
+    renderSettings();
   } finally { rescanBusy = false; }
 });
 
@@ -698,7 +699,7 @@ function renderTest() {
   html += `<aside class="side"><div class="card"><div class="label-sm">Detected driver</div>
     <div class="big-version">${d ? esc(d.version) : 'None'}</div>
     <div class="small muted">${d ? esc(d.gpuName) : 'No NVIDIA GPU found'}</div>
-    <div class="tags">${f ? `<span class="badge">In your folder</span>${sigBadge(FILE_SIG, f.fileSig, f.fileSigner)}` : '<span class="badge">Not in your folder</span>'}
+    <div class="tags">${f ? `<span class="badge">In your folder</span>${sigBadge(FILE_SIG, f.fileSig, f.fileSigner)}` : `<span class="badge">${s.driverFolder && !state.folder ? 'Checking your folder…' : 'Not in your folder'}</span>`}
     ${testedRuns ? `<span class="badge info" title="New runs add to them">${testedRuns} run${testedRuns === 1 ? '' : 's'} already</span>` : '<span class="badge">Not tested yet</span>'}</div></div>
     <div class="card"><div class="row-between" style="margin-bottom:8px"><span class="small muted">Test settings</span><button class="btn small quiet" data-goto="settings">${icon('sliders')}Change</button></div>
     <dl class="kv"><dt>Resolution</dt><dd>${s.width} × ${s.height}</dd>
@@ -770,10 +771,11 @@ function renderTest() {
   const begin = async (check, retest = state.readyRetest) => {
     state.readyRetest = retest;
     const ids = [...el.querySelectorAll('[data-bench]:checked')].map((x) => x.dataset.bench);
+    state.ready = 'checking';
+    renderTest();
+    await refreshState().catch(() => {}); // the screen may have changed since
     if (check) {
       // Programs using the GPU lower the results: list them before starting.
-      state.ready = 'checking';
-      renderTest();
       let r = null;
       try { r = await api.readyCheck(); } catch { /* start without it */ }
       if (r && r.gpuUsers.length) {
@@ -1015,7 +1017,7 @@ function bindUpdater() {
   const t = $('#update-on-close');
   if (t) t.onchange = run(() => saveSettings({ installUpdatesOnClose: t.checked }));
   const w = $('#whatsnew-show');
-  if (w) w.onclick = async () => { state.whatsNew = await api.whatsNew({ all: true }); renderLeaderboard(); showPage('leaderboard'); };
+  if (w) w.onclick = async () => { state.whatsNew = await api.whatsNew({ all: true }); renderLeaderboard(); showPage('leaderboard'); $('main').scrollTop = 0; };
 }
 
 function showUpdater() {
@@ -1299,10 +1301,10 @@ setInterval(() => { if (!document.hidden) updateProgressBar(); }, 1000);
 
 refreshAll().then(async () => {
   // Nothing tested or watched yet: the guides first (unless another page was opened already).
-  const none = !state.lb.tested.length && state.lb.rows.every((r) => r.stability === 'untested') && !(await api.watchList()).length;
+  const last = await api.lastLog();
+  const none = !last && !state.lb.tested.length && state.lb.rows.every((r) => r.stability === 'untested') && !(await api.watchList()).length;
   if (none && $('#page-leaderboard').classList.contains('active')) showPage('intro');
   // After a restart: the last test's saved log, and what's new.
-  const last = await api.lastLog();
   if (last && !state.log.length && !state.running) {
     state.log = last.lines.slice(-LOG_LINES);
     state.logFrom = { startedAt: last.lines[0] && last.lines[0].at };

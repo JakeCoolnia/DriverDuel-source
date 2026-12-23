@@ -53,6 +53,11 @@ export async function pages() {
       await until(page, "return document.querySelector('#page-test .big-version').textContent === '621.24'", 5000, 'Run test');
     });
 
+    await c.check('a screen changed while the app is open shows on coming back to it', async () => {
+      await ev("await window.gdt.updateSettings({ width: 1600, height: 900 }); return true;");
+      await until(page, "window.dispatchEvent(new Event('focus')); return /1600 × 900/.test(document.querySelector('#page-test').textContent) && document.querySelector('#s-width').value === '1600'", 10000, 'the new size');
+    });
+
     await c.check('Settings: unsaved numbers stay when a theme is picked; Reset weights still resets', async () => {
       await go('settings');
       await ev("document.querySelector('#s-width').value = 1920; document.querySelector('#w-p1Low').value = 70; document.querySelector('[data-theme-pick=\"midnight\"], [data-theme-pick]:not(.on)').click(); return true;");
@@ -68,6 +73,16 @@ export async function pages() {
       await until(page, "return /FurMark 45 seconds/.test(document.querySelector('#page-test').textContent)", 5000, 'the new run length');
       assert.match(await text('#page-test'), /1920 × 1080/);
       assert.equal(await ev("return document.querySelector('#s-max').value"), '6');
+    });
+
+    await c.check('What’s new, from Settings, is in view on a leaderboard left scrolled down', async () => {
+      await go('leaderboard');
+      await ev("document.querySelector('main').scrollTop = 200; return true;");
+      assert.ok(await ev("return document.querySelector('main').scrollTop") > 100);
+      await go('settings');
+      await ev("document.querySelector('#whatsnew-show').click(); return true;");
+      await until(page, "return document.querySelector('#page-leaderboard').classList.contains('active')", 5000, 'the leaderboard');
+      assert.equal(await ev("return document.querySelector('main').scrollTop"), 0);
     });
 
     await c.check('each page keeps its own scroll position', async () => {
@@ -125,6 +140,26 @@ export async function pages() {
     });
 
     await c.check('no errors in the window', () => assert.deepEqual(app.errors, []));
+
+    await c.check('a first test that failed: the app opens on the leaderboard, with that test’s log', async () => {
+      const fresh = tempDir('pages-first');
+      const first = new ResultsDb(path.join(fresh, 'results.db'));
+      const id = first.startSession('621.35', 'GPU');
+      first.addLog(id, Date.now(), 'The benchmark never drew anything');
+      first.endSession(id, 'failed');
+      first.setSetting('driverFolder', folder);
+      first.close();
+      const a = await launch(fresh, { port: 9388, env: fakeEnv(bin, fresh, 'normal') });
+      try {
+        await until(a.page, "return document.querySelector('tr[data-expand=\"621.35\"]')", 30000, 'its row');
+        assert.equal(await a.page.eval("return document.querySelector('#page-leaderboard').classList.contains('active')"), true);
+        assert.deepEqual(a.errors, []);
+      } finally {
+        await a.close();
+        await wait(800);
+        removeDir(fresh);
+      }
+    });
   } finally {
     await app.close();
     await wait(800);

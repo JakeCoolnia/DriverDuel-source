@@ -74,7 +74,7 @@ export async function loadTestsInto(version) {
   if (!el.isConnected) return;
   if (!tests.length) { el.textContent = ''; return; }
   el.className = '';
-  const STATUS = { done: '', cancelled: 'stopped by you', stopped: 'stopped', failed: 'failed', error: 'error', invalid: 'driver changed, not counted', running: 'running', interrupted: 'interrupted: the app or PC closed' };
+  const STATUS = { done: '', cancelled: 'stopped by you', stopped: 'stopped', failed: 'failed', error: 'error', invalid: 'driver changed, not counted', running: state.running ? 'running' : 'interrupted: the app or PC closed', interrupted: 'interrupted: the app or PC closed' };
   el.innerHTML = `<h2 style="margin-top:16px">Tests</h2><div class="small faint" style="margin:-4px 0 8px">Leave out a test that ran with something else using the PC. Its runs stay saved and listed, but don’t count toward the scores or charts; you can count it again any time. Delete removes its runs for good.</div>
     <table><thead><tr><th>When</th><th>Benchmarks</th><th class="num">Counted runs</th><th></th></tr></thead><tbody>${tests.map((t) => `<tr class="${t.excluded ? 'dim' : ''}" data-test-row="${t.id}">
       <td>${esc(new Date(t.startedAt).toLocaleString())}${STATUS[t.status] ? ` <span class="faint small">${esc(STATUS[t.status])}</span>` : ''}</td>

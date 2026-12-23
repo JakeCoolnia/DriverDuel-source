@@ -493,7 +493,10 @@ if (isCli) {
 } else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  let quitting = false;
+  let reopen = false; // opened again while a test or watch was still being saved
   app.on('second-instance', (_e, argv) => {
+    if (quitting) { reopen = true; return; }
     const page = argv.map(linkPage).find(Boolean);
     if (page) return showLinkPage(page);
     if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.focus(); }
@@ -521,7 +524,6 @@ if (isCli) {
   });
   // Closing mid-test or mid-watch: it's stopped and saved first (up to 20 s),
   // and its trace sessions are ended, so nothing is left running.
-  let quitting = false;
   app.on('before-quit', (e) => {
     if (!svc) return;
     if (quitting || !svc.busy()) { svc.watcher.shutdown(); return; }
@@ -537,7 +539,12 @@ if (isCli) {
       cleaned = svc.runner.cancel();
     } else svc.watcher.stop('stopped');
     Promise.race([Promise.all([ended, cleaned]), new Promise((r) => { setTimeout(r, 20000); })])
-      .then(() => svc.watcher.shutdown()).finally(() => app.quit());
+      .then(() => svc.watcher.shutdown()).finally(() => {
+        // Not while an update is about to replace the app.
+        const { status, installOnClose } = updater.state();
+        if (reopen && !(status === 'ready' && installOnClose)) app.relaunch();
+        app.quit();
+      });
   });
   app.on('window-all-closed', () => app.quit());
 }

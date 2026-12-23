@@ -450,12 +450,11 @@ test('the busy-program check skips DriverDuel’s own processes (the deep tracer
     m.watchCpu(['nothing-to-skip']);
     m.skipPid(mine.pid);
     // The helper compiles first (a few seconds), then checks once a second.
-    // Only the busiest program is named: any busier one on this PC is skipped by name.
-    const skip = new Set(['nothing-to-skip']);
+    // Only the busiest program is named: any busier one on this PC is skipped too.
+    const skipped = new Set([mine.pid, other.pid]);
     for (let i = 0; i < 40 && !m.busy.some((b) => b.pid === other.pid); i++) {
       await new Promise((r) => setTimeout(r, 500));
-      const busier = m.busy.filter((b) => b.pid !== mine.pid && b.pid !== other.pid && !skip.has(b.proc));
-      if (busier.length) { for (const b of busier) skip.add(b.proc); m.watchCpu([...skip]); }
+      for (const { pid } of m.busy) if (!skipped.has(pid)) { skipped.add(pid); m.skipPid(pid); }
     }
     await new Promise((r) => setTimeout(r, 3000));
     const pids = new Set(m.busy.map((b) => b.pid));

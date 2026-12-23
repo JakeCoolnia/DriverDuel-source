@@ -19,9 +19,13 @@ cp.spawn = () => {
 };
 const proc = require('../main/proc.cjs');
 const asked = []; // the paths in each signature check
+let hold = null; // when set, the next check waits for it
 proc.powershell = async (script) => {
   const paths = [...script.split('foreach')[1].split('{')[0].matchAll(/'([^']+)'/g)].map((m) => m[1]);
   asked.push(paths);
+  const h = hold;
+  hold = null;
+  await h;
   return { code: 0, stderr: '', stdout: JSON.stringify(paths.map((p) => ({ Path: p, Status: 'Valid', Signer: 'CN=NVIDIA Corporation, O=NVIDIA', ProductVersion: null }))) };
 };
 proc.run = async () => ({ code: 0, stdout: '', stderr: '' });
@@ -123,6 +127,43 @@ test('a PC crash during a benchmark counts against its driver; an app that just 
   assert.deepEqual(await svc.recoverUnfinished(), []);
   assert.equal(svc.db.listSessions().at(-1).status, 'interrupted');
   assert.deepEqual(await svc.recoverUnfinished(), [], 'nothing left for the next start');
+  svc.db.close();
+});
+
+test('a PC crash isn’t forgotten when the app closes, or the Event Log can’t be read, before it’s found', async () => {
+  const svc = service();
+  svc.db.startSession('617.14', 'RTX');
+  let asked = null;
+  const reading = new Promise((r) => { asked = r; });
+  svc.readEvents = () => { asked(); return new Promise(() => {}); }; // closed while reading
+  svc.recoverUnfinished();
+  await reading;
+  svc.readEvents = async () => { throw new Error('unreadable'); };
+  assert.deepEqual(await svc.recoverUnfinished(), []);
+  svc.readEvents = async () => [crashAt(Date.now())];
+  assert.deepEqual((await svc.recoverUnfinished()).map((x) => x.driverVersion), ['617.14']);
+  assert.equal(svc.stabilityMap().get('617.14'), 'fail');
+  assert.equal(svc.db.listSessions()[0].status, 'interrupted');
+  svc.db.close();
+});
+
+test('choosing another driver folder while the first is being checked: the new one’s drivers are listed', async () => {
+  const svc = service();
+  const [a, b] = ['617.14', '621.24'].map((v) => {
+    const dir = tempDir('runstop-two');
+    fs.writeFileSync(path.join(dir, `${v}-desktop.exe`), 'x');
+    return dir;
+  });
+  let release = null;
+  hold = new Promise((r) => { release = r; });
+  svc.updateSettings({ driverFolder: a });
+  const first = svc.scanDrivers();
+  while (hold) await new Promise((r) => setImmediate(r)); // until its check has begun
+  svc.updateSettings({ driverFolder: b });
+  assert.equal((await svc.scanDrivers()).folder, b);
+  release();
+  assert.equal((await first).folder, b);
+  assert.deepEqual(svc.folderVersions(), ['621.24']);
   svc.db.close();
 });
 

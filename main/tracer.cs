@@ -6,11 +6,9 @@
 //
 // Commands on stdin, one per line, fields split by tabs:
 //   start <flags> [flush ms] [buffer KB]   starts the trace session (a stale one of the same name is stopped first)
-//   info <tag>              -> the session as Windows set it up (mode, flags, buffers, losses)
 //   target <pid>            the game: its threads, hard faults and shader cache files are followed
 //   sync <tag>              -> "sync <tag> <now ms>" (the trace's clock, to line up with the app's)
 //   dump <tag>              -> what was saved, one record per line, then "dumpend <tag>"
-//   probe <tag>             -> event counts and sample payloads by kind, then "probeend <tag>"
 //   inject <provider> <opcode> <version> <cpu> <tid> <pid> <ticks> <hex>   test hook: one made-up event
 //   stop                    stops the session (also when the app goes away)
 // Output: "ready <ticks per second>", "started", "error <code> <message>", and the replies.
@@ -101,8 +99,7 @@ public static unsafe class DdTrace {
   static readonly List<string> records = new List<string>();
   static readonly Dictionary<uint, string> names = new Dictionary<uint, string>();
   static readonly Dictionary<string, long> stats = new Dictionary<string, long>();
-  static readonly Dictionary<string, string> samples = new Dictionary<string, string>();
-  static readonly Dictionary<string, long> counts = new Dictionary<string, long>();
+  static long events; // how many arrived, of any kind
   // Which quarter-milliseconds had any event at all, on any CPU: a whole-PC
   // silence while a game runs is the mark of a firmware pause (SMI).
   static readonly List<ulong[]> bins = new List<ulong[]>();
@@ -172,27 +169,6 @@ public static unsafe class DdTrace {
     if (s == 0) return;
     IntPtr p = Props(0);
     try { ControlTraceW(s, null, p, 3); } finally { Marshal.FreeHGlobal(p); }
-  }
-
-  public static void Info(string tag) {
-    var sb = new StringBuilder("info\t").Append(tag);
-    IntPtr q = Props(0);
-    try {
-      int rc = session != 0 ? ControlTraceW(session, null, q, 0) : ControlTraceW(0, SESSION, q, 0);
-      sb.Append("\trc=").Append(rc);
-      if (rc == 0) {
-        sb.Append("\tmode=").Append(((uint)Marshal.ReadInt32(q, 64)).ToString("x"))
-          .Append("\tflags=").Append(((uint)Marshal.ReadInt32(q, 72)).ToString("x"))
-          .Append("\tbufferKB=").Append(Marshal.ReadInt32(q, 48))
-          .Append("\tflushS=").Append(Marshal.ReadInt32(q, 68))
-          .Append("\tbuffers=").Append(Marshal.ReadInt32(q, 80))
-          .Append("\tfree=").Append(Marshal.ReadInt32(q, 84))
-          .Append("\tlost=").Append(Marshal.ReadInt32(q, 88))
-          .Append("\twritten=").Append(Marshal.ReadInt32(q, 92))
-          .Append("\trtLost=").Append(Marshal.ReadInt32(q, 100));
-      }
-    } finally { Marshal.FreeHGlobal(q); }
-    Say(sb.ToString());
   }
 
   public static void Stop() {
@@ -350,13 +326,7 @@ public static unsafe class DdTrace {
       uint htid = *(uint*)(e + 8);
       lock (gate) {
         Mark(ts);
-        string key = prov.ToString("x8") + "/" + op + "/v" + ver;
-        long c; counts.TryGetValue(key, out c); counts[key] = c + 1;
-        if (c == 0 && d != null) {
-          var hex = new StringBuilder();
-          for (int i = 0; i < Math.Min((int)len, 96); i++) hex.Append(d[i].ToString("x2"));
-          samples[key] = len + ":" + hex;
-        }
+        events++;
         if (d == null) return;
         if (prov == PERFINFO && len >= 16 && (op == 66 || op == 68 || op == 69 || op == 67 || op == 50)) {
           long start = *(long*)d;
@@ -408,8 +378,8 @@ public static unsafe class DdTrace {
             // Create: IrpPtr, FileObject, TTID, CreateOptions, FileAttributes, ShareAccess, OpenPath (version 3; 2 has a wider TTID).
             int at = ver >= 3 ? 32 : 36;
             string path = Str(d, len, at);
-            if (!IsShaderCache(path)) return;
             ulong fo = *(ulong*)(d + (ver >= 3 ? 8 : 16));
+            if (!IsShaderCache(path)) { cacheFiles.Remove(fo); return; } // Windows reuses a closed file's number
             cacheFiles.Add(fo);
             if (PidOf(htid) == target) Keep(Ms(ts - t0), SC_MS, "sc\t" + F(Ms(ts - t0)) + "\topen\t" + path.Substring(Math.Max(0, path.Length - 80)));
           } else if ((op == 0 || op == 32 || op == 36) && len > 8) {
@@ -459,9 +429,7 @@ public static unsafe class DdTrace {
       } finally { Marshal.FreeHGlobal(q); }
     }
     lock (gate) {
-      long all = 0;
-      foreach (var v in counts.Values) all += v;
-      outp.Add("stat\tevents\t" + all);
+      outp.Add("stat\tevents\t" + events);
       outp.AddRange(records);
       var held = new HashSet<Rec>();
       var picked = new HashSet<Rec>();
@@ -491,19 +459,6 @@ public static unsafe class DdTrace {
     var sb = new StringBuilder();
     foreach (var l in outp) sb.Append(l).Append('\n');
     sb.Append("dumpend\t").Append(tag);
-    Say(sb.ToString());
-  }
-
-  public static void Probe(string tag) {
-    var sb = new StringBuilder();
-    lock (gate) {
-      foreach (var kv in counts) {
-        string s; samples.TryGetValue(kv.Key, out s);
-        sb.Append("count\t").Append(kv.Key).Append('\t').Append(kv.Value).Append('\t').Append(s ?? "").Append('\n');
-      }
-      sb.Append("count\trecords\t").Append(records.Count).Append('\n');
-    }
-    sb.Append("probeend\t").Append(tag);
     Say(sb.ToString());
   }
 
@@ -558,7 +513,6 @@ public static unsafe class DdTrace {
           Start(a.Length > 1 ? Convert.ToUInt32(a[1], 16) : 0, a.Length > 2 ? int.Parse(a[2]) : 1000);
         }
         else if (a[0] == "beat") StartBeat();
-        else if (a[0] == "info" && a.Length > 1) Info(a[1]);
         else if (a[0] == "target" && a.Length > 1) { lock (gate) { target = uint.Parse(a[1]); } }
         else if (a[0] == "hold" && a.Length > 1) { lock (gate) { holdMs = double.Parse(a[1], System.Globalization.CultureInfo.InvariantCulture); } }
         else if (a[0] == "keep" && a.Length > 2) {
@@ -568,9 +522,7 @@ public static unsafe class DdTrace {
         }
         else if (a[0] == "sync" && a.Length > 1) Say("sync\t" + a[1] + "\t" + F(Ms(Now() - t0)));
         else if (a[0] == "dump" && a.Length > 1) Dump(a[1]);
-        else if (a[0] == "probe" && a.Length > 1) Probe(a[1]);
         else if (a[0] == "inject" && a.Length > 8) Inject(a);
-        else if (a[0] == "stale") Say("stale\t" + StopStale());
         else if (a[0] == "stop") { Stop(); Say("stopped"); }
       } catch (Exception ex) { Say("error\t0\t" + ex.Message.Replace('\t', ' ').Replace('\n', ' ')); }
     }

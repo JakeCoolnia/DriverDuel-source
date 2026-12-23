@@ -153,6 +153,17 @@ export async function v110() {
       await until(app.page, `return ${wdrill}.querySelector('tr.stutter-row.active[data-stutter="3"]')`, 10000, 'row 3 picked');
     });
 
+    await c.check('a watch whose frames weren’t all counted says so; a few are nothing to mention', async () => {
+      const note = `return (${wdrill}.firstElementChild || { textContent: '' }).textContent.includes('of the frames aren’t included')`;
+      for (const [pct, said] of [[30, true], [2, false]]) {
+        const db = new DatabaseSync(path.join(data, 'results.db'));
+        db.prepare('UPDATE watches SET left_out_pct = ?').run(pct);
+        db.close();
+        await ev("document.querySelector('.nav[data-page=\"leaderboard\"]').click(); document.querySelector('.nav[data-page=\"stutters\"]').click(); return true;");
+        await until(app.page, said ? note : `return ${wdrill}.childElementCount && !(() => { ${note} })()`, 15000, `${pct}%`);
+      }
+    });
+
     await c.check('frame generation: on, not detected or not known, said in the list and on the opened watch', async () => {
       const shown = `return [${page}.querySelector('tr.watch-row').cells[3].textContent, (${wdrill}.querySelector('[data-frame-gen] .badge') || {}).textContent]`;
       assert.deepEqual(await ev(shown), ['Not detected', 'Frame generation: Not detected']);

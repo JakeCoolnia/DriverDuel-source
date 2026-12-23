@@ -7,7 +7,7 @@
 // Scenarios: normal, dropout, hang, crash, sp-unfinished, driver-change,
 //            no-admin, garbage-smi, capped, slow-start, no-draw,
 //            no-draw-quiet, busy-once,
-//            becomes-capped
+//            becomes-capped, watch-game, watch-framegen, watch-noframes, watch-restart
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -69,13 +69,8 @@ async function presentMon() {
   const instance = counter('pm-instances');
   log(`start #${instance} following ${pid} session ${session}`);
   if (scenario === 'slow-start') await sleep(3000);
-  // Real PresentMon 2.4.0's columns: its 2.x metrics by default (as captured on
-  // 2026-12-18), or 1.x with --v1_metrics, trimmed to the ones the app reads.
-  // old-pm: a PresentMon whose output has no GPU busy/wait columns.
-  const v1 = args.includes('--v1_metrics') || scenario === 'old-pm';
-  process.stdout.write(v1
-    ? 'Application,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,Dropped,TimeInSeconds,msBetweenPresents,AllowsTearing,PresentMode\n'
-    : 'Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,TimeInMs,MsBetweenSimulationStart,MsBetweenPresents,MsBetweenDisplayChange,MsInPresentAPI,MsRenderPresentLatency,MsUntilDisplayed,CPUStartTimeInMs,MsBetweenAppStart,MsCPUBusy,MsCPUWait,MsGPULatency,MsGPUTime,MsGPUBusy,MsGPUWait,MsAnimationError,AnimationTime,MsFlipDelay,MsAllInputToPhotonLatency,MsClickToPhotonLatency\n');
+  // Real PresentMon 2.4.0's columns: its 2.x metrics (as captured on 2026-12-18).
+  process.stdout.write('Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,TimeInMs,MsBetweenSimulationStart,MsBetweenPresents,MsBetweenDisplayChange,MsInPresentAPI,MsRenderPresentLatency,MsUntilDisplayed,CPUStartTimeInMs,MsBetweenAppStart,MsCPUBusy,MsCPUWait,MsGPULatency,MsGPUTime,MsGPUBusy,MsGPUWait,MsAnimationError,AnimationTime,MsFlipDelay,MsAllInputToPhotonLatency,MsClickToPhotonLatency\n');
   const started = Date.now();
   // Like real PresentMon, frames are handed over in batches (on 2026-12-12 they
   // came more than half a second apart), each frame with the time it was shown.
@@ -166,16 +161,14 @@ async function presentMon() {
       shownS += next.ft / 1000;
       const mode = next.composed ? 'Composed: Flip' : 'Hardware: Independent Flip';
       const tearing = next.composed ? 0 : 1;
-      if (v1) {
-        out += `bench.exe,${pid},0x1F2A0000,DXGI,0,512,0,${shownS.toFixed(6)},${next.ft.toFixed(4)},${tearing},${mode}\n`;
-      } else {
-        // GPU-bound, as the benchmarks are: busy for nearly the whole frame.
-        const busy = next.gpuBusy ?? next.ft * 0.97;
-        const ft = next.ft.toFixed(4);
-        const disp = (next.display ?? next.ft).toFixed(4); // MsBetweenDisplayChange
-        out += `bench.exe,${pid},0x1F2A0000,DXGI,0,512,${tearing},${mode},${(shownS * 1000).toFixed(4)},NA,${ft},${disp},0.0500,${(busy + 0.2).toFixed(4)},${(busy + 0.4).toFixed(4)},`
-          + `${(startS * 1000).toFixed(4)},${ft},${ft},0.0000,0.1000,${busy.toFixed(4)},${busy.toFixed(4)},${(next.ft - busy).toFixed(4)},0.0000,${(startS * 1000).toFixed(4)},NA,NA,NA\n`;
-      }
+      // GPU-bound, as the benchmarks are: busy for nearly the whole frame.
+      const busy = next.gpuBusy ?? next.ft * 0.97;
+      const ft = next.ft.toFixed(4);
+      const disp = (next.display ?? next.ft).toFixed(4); // MsBetweenDisplayChange
+      // watch-restart: the game starts a new swap chain at 4 s (its graphics settings changed).
+      const chain = scenario === 'watch-restart' && shownS < 4 ? '0x1F2A0000' : scenario === 'watch-restart' ? '0x2B3C0000' : '0x1F2A0000';
+      out += `bench.exe,${pid},${chain},DXGI,0,512,${tearing},${mode},${(shownS * 1000).toFixed(4)},NA,${ft},${disp},0.0500,${(busy + 0.2).toFixed(4)},${(busy + 0.4).toFixed(4)},`
+        + `${(startS * 1000).toFixed(4)},${ft},${ft},0.0000,0.1000,${busy.toFixed(4)},${busy.toFixed(4)},${(next.ft - busy).toFixed(4)},0.0000,${(startS * 1000).toFixed(4)},NA,NA,NA\n`;
       next = null;
     }
     pending += out;

@@ -61,6 +61,9 @@ test('what the tracer keeps from kernel events', { skip: process.platform !== 'w
   const write = (fo) => hex(u64(0), u64(1), u64(fo), u64(0), u32(GT), u32(8192), u32(0));
   t.inject(P.FILEIO, 68, 3, { ticks: tick(5100), hex: write(0xabc) });
   t.inject(P.FILEIO, 68, 3, { ticks: tick(5101), hex: write(0xdef) });
+  // The cache file closed, its number goes to another file: writing that isn't building shaders.
+  t.inject(P.FILEIO, 64, 3, { ticks: tick(5110), tid: GT, hex: create(0xabc, 'C:\\Users\\x\\Saved Games\\save2.dat') });
+  t.inject(P.FILEIO, 68, 3, { ticks: tick(5111), hex: write(0xabc) });
   // Events through to 7 s, then a 6 ms silence on the whole PC, then more (a 2 ms one at 7.1 s is left out).
   for (let ms = 5200; ms < 7000; ms += 0.1) t.inject(P.THREAD, 99, 2, { ticks: tick(ms), hex: '00' });
   for (let ms = 7006; ms < 7100; ms += 0.1) t.inject(P.THREAD, 99, 2, { ticks: tick(ms), hex: '00' });
@@ -78,6 +81,7 @@ test('what the tracer keeps from kernel events', { skip: process.platform !== 'w
   assert.deepEqual(d.sc.map((x) => [rel(x), x.kind]), [[5000, 'open'], [5100, 'write']]);
   assert.ok(d.gap.some((g) => Math.abs(rel(g) - 7000) < 0.5 && g.ms >= 5.5 && g.ms <= 6.25) && !d.gap.some((g) => rel(g) > 7050), JSON.stringify(d.gap.map((g) => [rel(g), g.ms])));
   assert.equal(d.stats.drivers, 2);
+  assert.ok(d.stats.events > 19400, `every event counted: ${d.stats.events}`);
   assert.equal(d.stats.dropped, 0);
   assert.ok(Math.abs(off - Date.now()) < 120000, 'lined up with the app’s clock');
 });

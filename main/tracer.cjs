@@ -17,7 +17,7 @@ const F = {
   HARD_FAULTS: 0x2000, FILE_IO_INIT: 0x04000000,
 };
 // Everything (Watch a game), and the lighter set (no context switches or file
-// events, the busiest ones) for benchmarks, if its cost is invisible there.
+// events, the busiest ones) for benchmarks: its cost is invisible there (see service.cjs).
 const FLAGS = {
   full: F.THREAD | F.IMAGE_LOAD | F.CSWITCH | F.DPC | F.INTERRUPT | F.DISK_IO | F.DISK_FILE_IO | F.HARD_FAULTS | F.FILE_IO_INIT,
   light: F.THREAD | F.IMAGE_LOAD | F.DPC | F.INTERRUPT | F.DISK_IO | F.HARD_FAULTS,
@@ -51,7 +51,7 @@ function parseDump(lines, offset) {
 
 /**
  * Starts the tracer's PowerShell. Returns { started (Promise: { ok, error,
- * code }), target(pid), dump(), probe(), inject(...), stop() }. flags: a
+ * code }), target(pid), dump(), inject(...), stop() }. flags: a
  * FLAGS value, or 0 to only start the helper (tests: inject events by hand).
  * holdMs: 0 keeps every record (up to the tracer's limit, enough for a
  * benchmark run); otherwise only the last holdMs of them, plus those around
@@ -68,12 +68,13 @@ function startTracer({ flags = FLAGS.full, flushMs = 1000, bufferKb = 256, holdM
     Add-Type -TypeDefinition ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b))) -CompilerParameters $cp;
     [DdTrace]::Run(${process.pid})`;
   const child = spawnFn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { env, windowsHide: true });
+  child.stdin.on('error', () => {}); // it just closed: 'exit' says so
   child.stdin.write(`${Buffer.from(csSource(), 'utf8').toString('base64')}\n`);
   let buf = '';
   let gone = false;
   let errText = '';
   const waiters = new Map(); // reply kind -> [resolve]
-  const pending = []; // lines of a dump or probe
+  const pending = []; // lines of a dump
   let ready;
   const readyP = new Promise((r) => { ready = r; });
   let startedR;
@@ -103,9 +104,7 @@ function startTracer({ flags = FLAGS.full, flushMs = 1000, bufferKb = 256, holdM
         startedR(e);
         reply('error', e);
       } else if (f[0] === 'sync') reply('sync', Number(f[2]));
-      else if (f[0] === 'info') reply('info', Object.fromEntries(f.slice(2).map((x) => x.split('='))));
       else if (f[0] === 'dumpend') reply('dump', pending.splice(0));
-      else if (f[0] === 'probeend') reply('probe', pending.splice(0));
       else if (f[0] === 'stopped') reply('stopped', true);
       else pending.push(line);
     }
@@ -166,17 +165,11 @@ function startTracer({ flags = FLAGS.full, flushMs = 1000, bufferKb = 256, holdM
       const lines = await waitFor('dump', 30000);
       return lines && off != null ? parseDump(lines, off) : null;
     },
-    async probe() {
-      send('probe\tp');
-      return waitFor('probe', 10000);
-    },
     // Test hook: a made-up kernel event (see tracer.cs inject).
     inject(provider, opcode, version, { cpu = 0, tid = 0, pid = 0, ticks = 0, hex = '' } = {}) {
       send(['inject', provider, opcode, version, cpu, tid, pid, ticks, hex || '00'].join('\t'));
     },
     async sync() { return offset(); },
-    // The session as Windows set it up: { mode, flags, bufferKB, flushS, buffers, lost, rtLost, ... }.
-    async info() { send('info\ti'); return waitFor('info', 5000); },
     async stop() {
       if (gone) return;
       send('stop');

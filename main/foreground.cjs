@@ -299,6 +299,8 @@ public static class GdtMonitor {
   static void CpuTick() {
     long now = Stopwatch.GetTimestamp();
     var times = CpuTimes(cpuNames);
+    // Windows gives a closed program's number to another one: forget its name.
+    foreach (uint p in new List<uint>(cpuNames.Keys)) if (!times.ContainsKey(p)) { cpuNames.Remove(p); cpuLabels.Remove(p); }
     if (cpuLast != null) {
       double wall = (now - cpuLastAt) * 1e7 / Stopwatch.Frequency; // 100 ns units
       uint best = 0;
@@ -335,9 +337,11 @@ public static class GdtMonitor {
   public static void Run(int parent) {
     Process app = null;
     try { app = Process.GetProcessById(parent); } catch { return; }
+    // UTF-8, not the PC's old code page: a game's path can have any letter in it.
+    var input = new System.IO.StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
     var reader = new Thread(() => {
       string line;
-      while ((line = Console.In.ReadLine()) != null) lock (Commands) Commands.Enqueue(line);
+      while ((line = input.ReadLine()) != null) lock (Commands) Commands.Enqueue(line);
       lock (Commands) Commands.Enqueue("quit");
     });
     reader.IsBackground = true;
@@ -368,6 +372,8 @@ public static class GdtMonitor {
             cpuSkip = new HashSet<string>(a[1].ToLowerInvariant().Split(','));
             cpuSkip.Add("idle");
             cpuLast = null;
+            cpuNames.Clear();
+            cpuLabels.Clear();
           } else cpuSkip = null;
         }
         uint fpid;

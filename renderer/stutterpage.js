@@ -251,11 +251,16 @@ async function watchDrill(el, scroll = false) {
   try { g = await api.watchGraph(id); } catch (err) { box.innerHTML = `<div class="small down">Couldn’t load frame times: ${esc(err.message)}</div>`; return; }
   if (state.watchSel !== id || !box.isConnected) return;
   if (!g) { box.innerHTML = ''; return; }
-  const draw = () => drawGraph(box, g, { runId: g.run.id, focus: state.watchFocus || null }, {
-    list: true,
-    close: () => { state.watchSel = null; hideTip(); el.querySelectorAll('tr.watch-row.active').forEach((tr) => tr.classList.remove('active')); box.innerHTML = ''; },
-    pick: (next) => { state.watchFocus = next.focus; hideTip(); draw(); }, // the same watch: nothing to load again
-  });
+  const leftOut = g.watch.leftOutPct > 5
+    ? notice('info', `${fmt(g.watch.leftOutPct, 0)}% of the frames aren’t included`, 'The game drew them in another window, or started a new one part-way (changing its graphics settings can do that). Only the one with the most frames is checked.') : '';
+  const draw = () => {
+    drawGraph(box, g, { runId: g.run.id, focus: state.watchFocus || null }, {
+      list: true,
+      close: () => { state.watchSel = null; hideTip(); el.querySelectorAll('tr.watch-row.active').forEach((tr) => tr.classList.remove('active')); box.innerHTML = ''; },
+      pick: (next) => { state.watchFocus = next.focus; hideTip(); draw(); }, // the same watch: nothing to load again
+    });
+    box.insertAdjacentHTML('afterbegin', leftOut);
+  };
   draw();
   if (scroll) box.scrollIntoView({ block: 'start', behavior: 'smooth' });
 }

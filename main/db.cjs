@@ -127,6 +127,7 @@ const WATCH_COLUMNS = {
   frameTimes: 'frame_times', slowFrames: 'slow_frames', pacing: 'pacing', pauses: 'pauses', clues: 'clues', deep: 'deep',
   // Frame generation was on: frameTimes are the times between frames reaching the screen. null: not known.
   frameGen: 'frame_gen',
+  leftOutPct: 'left_out_pct',
 };
 const WATCH_BIG = ['frameTimes', 'slowFrames', 'pacing', 'clues', 'deep'];
 const WATCH_JSON = ['pacing', 'pauses', 'clues', 'deep'];
@@ -151,7 +152,7 @@ const MIGRATIONS = [
   ['runs', 'steady_pct', 'REAL'], ['runs', 'slow_frames', 'TEXT'], ['runs', 'smooth_gpu', 'INTEGER'],
   ['runs', 'clues', 'TEXT'],
   ['runs', 'pacing', 'TEXT'], ['runs', 'detect_v', 'INTEGER'], ['runs', 'refresh_hz', 'REAL'], ['runs', 'deep', 'TEXT'],
-  ['watches', 'frame_gen', 'INTEGER'],
+  ['watches', 'frame_gen', 'INTEGER'], ['watches', 'left_out_pct', 'REAL'],
 ];
 
 function toBlob(frameTimes) {

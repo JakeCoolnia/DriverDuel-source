@@ -169,6 +169,30 @@ await check('a game that draws nothing: an error, nothing saved', async () => {
   removeDir(dir);
 });
 
+await check('a new swap chain part-way: the watch says how much was left out', async () => {
+  const { dir, db, w, ended } = setup('watch-restart', 16);
+  const g = game();
+  await w.start({ pid: g.pid, path: path.join(bin, 'fakegame.exe'), name: 'Restarted' });
+  const e = await ended;
+  assert.equal(e.error, null, e.error);
+  const [row] = db.listWatches();
+  assert.ok(row.leftOutPct > 15 && row.leftOutPct < 45, `left out ${row.leftOutPct}%`);
+  await w.shutdown();
+  db.close();
+  removeDir(dir);
+});
+
+await check('PresentMon can’t start: its own error, not a hint about the game', async () => {
+  const { dir, db, w, ended } = setup('no-admin', 5);
+  const g = game();
+  await w.start({ pid: g.pid, path: path.join(bin, 'fakegame.exe'), name: 'Quiet' });
+  const e = await ended;
+  assert.match(e.error || '', /PresentMon needs admin rights/);
+  await w.shutdown();
+  db.close();
+  removeDir(dir);
+});
+
 await check('a test can’t start while a game is watched, and the other way round', async () => {
   const { dir, db, ended } = setup('normal', 60);
   db.close();

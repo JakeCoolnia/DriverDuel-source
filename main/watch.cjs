@@ -139,7 +139,6 @@ class Watcher extends EventEmitter {
     this.readEvents = opts.readEvents || stabilityEvents;
     this.detect = opts.detect || detectDriver;
     this.startTracer = opts.startTracer === undefined ? startTracer : opts.startTracer; // null: no deep tracing
-    this.deepOn = opts.deepOn || (() => true);
     this.saveTrace = null; // test hook: a file to save a watch's trace to
     this.monitor = null;
     this.idleTimer = null;
@@ -154,10 +153,9 @@ class Watcher extends EventEmitter {
     if (!c) return { phase: 'idle' };
     const now = steady.now();
     return {
-      phase: c.phase, name: c.name, exe: c.exe,
+      phase: c.phase, name: c.name,
       elapsedS: c.start ? Math.round((now - c.start) / 1000) : 0,
       fps: c.frames ? c.frames.fpsAt(now) : null,
-      frames: c.frames ? c.frames.count : 0,
       stutters: c.live ? c.live.count : 0,
     };
   }
@@ -219,11 +217,15 @@ class Watcher extends EventEmitter {
       }
       return this.state();
     }
-    // Waits for the .exe to start, then watches it.
+    // Waits for the .exe to start, then watches it. Windows names a program by
+    // its real path, so one picked through a linked folder is looked for there too.
+    let real = null;
+    try { real = fs.realpathSync.native(exePath); } catch { /* gone, or no access */ }
     (async () => {
       let found = null;
       while (!c.stopped && !found) {
-        const pids = await this.helper().find(exePath);
+        let pids = await this.helper().find(exePath);
+        if (!pids.length && real && real !== exePath) pids = await this.helper().find(real);
         if (pids.length) found = Math.min(...pids);
         else await new Promise((r) => { c.wake = r; setTimeout(r, FIND_EVERY_MS); });
       }
@@ -248,7 +250,7 @@ class Watcher extends EventEmitter {
     c.driver = this.detect().catch(() => null);
     c.sampler = startSampler();
     // Deep tracing: Windows' kernel events while the game runs (needs admin).
-    if (this.startTracer && this.deepOn()) {
+    if (this.startTracer) {
       c.tracer = this.startTracer({ flags: FLAGS.full, holdMs: TRACE_HOLD_MS });
       c.tracer.target(pid);
       c.deepStart = c.tracer.started;
@@ -258,6 +260,11 @@ class Watcher extends EventEmitter {
     if (monitor.watchCpu) monitor.watchCpu(c.own);
     if (c.tracer && monitor.skipPid) monitor.skipPid(c.tracer.pid);
     c.gpuBefore = await Promise.race([monitor.gpuSnapshot(true), sleep(15000).then(() => null)]);
+    if (c.stopped) { // Stop pressed while this was starting: nothing to save
+      if (monitor.watchCpu) monitor.watchCpu(null);
+      await this.finish(c, null);
+      return;
+    }
     c.frames = new FrameLog();
     c.clock = frameClock();
     const tracer = c.tracer;
@@ -278,10 +285,8 @@ class Watcher extends EventEmitter {
     if (c.limit.unref) c.limit.unref();
     this.emit('state', this.state());
     // The game closing ends PresentMon by itself; Stop ends it in finish()
-    // (which runs once, whichever comes first). Stop pressed while this was
-    // starting: end it now.
+    // (which runs once, whichever comes first).
     c.pm.done.then(() => this.finish(c, 'closed'));
-    if (c.stopped) this.finish(c, c.endedHow);
   }
 
   // Stop: ends the watch (saved, if there were frames).
@@ -306,8 +311,9 @@ class Watcher extends EventEmitter {
         c.phase = 'saving';
         this.emit('state', this.state());
         const end = steady.now();
-        await presentmon.endStream(c.pm);
+        const pm = await presentmon.endStream(c.pm);
         if (this.monitor && this.monitor.watchCpu) this.monitor.watchCpu(null);
+        if (!c.frames.count && pm && pm.error && pm.code) throw new Error(pm.error); // PresentMon's fault, not the game's
         result = await this.save(c, end, endedHow || c.endedHow || 'stopped');
       }
     } catch (err) {
@@ -353,6 +359,9 @@ class Watcher extends EventEmitter {
       timeline: monitor ? monitor.timeline : [], busy: monitor && monitor.busy ? monitor.busy.slice(c.busyFrom) : [],
       events, activity, gpuUsers, words: KIND_LABELS,
     });
+    // Frames from the game's other windows or displays (it can start a new one
+    // part-way, as when its graphics settings change): not in the numbers.
+    const leftOutPct = (all.others / (all.others + all.frameTimes.length)) * 100;
     const driver = await c.driver;
     const present = presentmon.describePresent(presentmon.summarizePresent(all.hows));
     const watch = {
@@ -361,7 +370,7 @@ class Watcher extends EventEmitter {
       durationS: a ? a.minutes * 60 : null, frames: counted.length, avgFps: m.avgFps, p1Low: m.p1Low, p01Low: m.p01Low,
       steadyPct: a ? a.steadyPct : null, smoothGpu: a ? a.hasGpu : false, refreshHz: this.refreshHz() || null, presentMode: present,
       detectV: DETECT_VERSION, frameTimes: w.frameTimes, slowFrames: a ? a.slow : [], pacing: a ? a.pacing : [], pauses: a ? a.pauses : [],
-      clues, frameGen: paired && !screen ? null : paired, // null: spotted, but with no screen times to judge it by
+      clues, leftOutPct, frameGen: paired && !screen ? null : paired, // null: spotted, but with no screen times to judge it by
     };
     if (telemetry && Number.isFinite(telemetry.tempMax)) watch.tempMax = telemetry.tempMax;
     watch.deep = await this.deepResult(c, a, w);

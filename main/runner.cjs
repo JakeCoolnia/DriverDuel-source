@@ -304,13 +304,14 @@ class Runner extends EventEmitter {
     this.progress({ phase: 'eta' });
   }
 
+  // Returns a promise: every trace session is gone (closing the app waits for it).
   cancel() {
-    if (!this.active) return;
+    if (!this.active) return Promise.resolve();
     this.cancelled = true;
     this.log('Stopping…');
     for (const wake of this.wakers) wake(); // each removes itself, which a Set allows mid-loop
     for (const c of this.children) killTree(c.pid);
-    if (this.tools.presentmon) presentmon.cleanupSessions(this.tools.presentmon.path);
+    return this.tools.presentmon ? presentmon.cleanupSessions(this.tools.presentmon.path).catch(() => {}) : Promise.resolve();
   }
 
   checkCancelled() {
@@ -357,16 +358,19 @@ class Runner extends EventEmitter {
     this.uncappedHow = new Map();
     this.loggedHow = new Map();
     const lasso = processLassoRunning();
-    // Trace sessions left by a crash or an older version make recordings lose frames.
+    let sessionId;
+    this.monitor = null;
     try {
+      // Trace sessions left by a crash or an older version make recordings lose frames.
       await presentmon.cleanupSessions(this.tools.presentmon.path);
+      // Active window and other programs' GPU use, for the whole test.
+      this.monitor = this.startMonitor();
+      sessionId = this.db.startSession(driver.version, driver.gpuName, this.osBuild || null);
     } catch (err) {
+      if (this.monitor) this.monitor.stop();
       this.active = false;
       throw err;
     }
-    // Active window and other programs' GPU use, for the whole test.
-    this.monitor = this.startMonitor();
-    const sessionId = this.db.startSession(driver.version, driver.gpuName, this.osBuild || null);
     this.logSession = sessionId;
     this.log(`Testing driver ${driver.version} on ${driver.gpuName}`);
     if (await lasso) this.log('ℹ Process Lasso is running. Its ProBalance can lower a benchmark’s priority when it uses a lot of CPU, which would lower its results. Add FurMark, Heaven and Superposition to its exclusions (the app doesn’t change its settings).');
@@ -411,7 +415,12 @@ class Runner extends EventEmitter {
       }
       this.log(note);
     } finally {
-      if (status !== 'invalid') this.db.endSession(sessionId, status, note);
+      // A results file that can't be written (disk full) mustn't leave the app "running".
+      try {
+        if (status !== 'invalid') this.db.endSession(sessionId, status, note);
+      } catch (err) {
+        this.log(`Couldn’t save how the test ended: ${err.message}`);
+      }
       const summary = endLine({ status, ranS: (steady.now() - testStartedAt) / 1000, counted: benches.length ? this.countedOk : null, stress: stressResult });
       this.log(summary);
       this.logSession = null;
@@ -585,6 +594,7 @@ class Runner extends EventEmitter {
     if (!now || now.version !== base.driverVersion) {
       throw new DriverChangedError(`The driver changed from ${base.driverVersion} to ${now ? now.version : 'none'} during the test. This session's results won't count.`);
     }
+    this.checkCancelled(); // Stop pressed during that check: nothing is opened
 
     const label = base.isWarmup ? 'warm-up' : `run ${base.runIndex}`;
     const startedAt = steady.now();
@@ -610,6 +620,7 @@ class Runner extends EventEmitter {
       if (this.monitor && this.monitor.watchCpu) this.monitor.watchCpu(null);
     }
     const telemetry = sampler.stop({ from: ctx.start || 0, to: ctx.end || Infinity });
+    if (this.cancelled && ctx.tracer) await ctx.tracer.stop(); // no trace left running after Stop
     this.checkCancelled();
 
     const run = { ...base, startedAt, source: 'presentmon', exitCode: out.exitCode, ...telemetry, toolResult: out.ownResult ? out.ownResult.text : null };
@@ -913,6 +924,11 @@ class Runner extends EventEmitter {
     const start = ctx.detect && Number.isFinite(ctx.detect.startAt) && signalAt
       ? { signalS: (signalAt - spawnedAt) / 1000, waitS: ctx.detect.waitS, how: ctx.detect.how, text: describeStart(ctx.detect) }
       : null;
+    // Heaven's and Superposition's scenes change, so a run with a piece missing
+    // is a different run (and its start is worked out back from its end).
+    if (!error && stall.droppedS && bench.kind === 'self-timed') {
+      error = `Frame recording dropped out for about ${Math.round(stall.droppedS)} s, so part of this run is missing. It doesn’t count.`;
+    }
     const warnings = [];
     if (stall.droppedS) warnings.push(`Frame recording dropped out for about ${Math.round(stall.droppedS)} s while the benchmark kept running, so this run measured a little less.`);
     const ownResult = bench.ownResult ? bench.ownResult(stdout) : null;
@@ -1087,6 +1103,7 @@ class Runner extends EventEmitter {
     if (!now || now.version !== driver.version) {
       throw new DriverChangedError(`The driver changed from ${driver.version} to ${now ? now.version : 'none'} during the test. This session's results won't count.`);
     }
+    this.checkCancelled();
     const name = plan.label;
     const toolPath = this.tools[bench.tool].path;
     const startedAt = steady.now();
@@ -1250,13 +1267,17 @@ class Runner extends EventEmitter {
       }
     }
 
-    let logged = [];
+    let logged = null;
     const eventsFrom = steady.now();
-    try {
-      logged = await this.events(startedAt, endedAt + 3000, [path.basename(toolPath)]);
-    } catch (err) {
-      this.log(`Couldn't read the Event Log: ${err.message}`);
+    for (let tries = 0; !logged && tries < 2; tries++) {
+      try {
+        logged = await this.events(startedAt, endedAt + 3000, [path.basename(toolPath)]);
+      } catch (err) {
+        this.log(`Couldn't read the Event Log: ${err.message}`);
+      }
     }
+    const unread = !logged;
+    logged ||= [];
     Object.assign(legTiming, { eventLogS: (steady.now() - eventsFrom) / 1000, eventWaitS: 3 });
     let events = [...local, ...logged].sort((a, b) => a.at - b.at);
     // Asleep, frames stop and the leg ends early: not the driver's doing.
@@ -1264,11 +1285,13 @@ class Runner extends EventEmitter {
       setupError = 'The PC went to sleep during this leg, so it doesn’t count.';
       events = events.filter((e) => e.source !== 'app');
     }
-    const result = legResult(events, { cancelled, error: setupError });
+    let result = legResult(events, { cancelled, error: setupError });
+    // Driver resets and errors show in the Event Log: unread, it can't be a clean pass.
+    if (unread && result === 'pass') result = 'warn';
     // Empty slots are seconds without a recording (before the first frame, or a dropout): null.
     const series = Array.from(perSecond.slice(0, Math.ceil(ranS)), (v) => (v === undefined ? null : v));
     this.db.endStabilityLeg(legId, {
-      endedAt, ranS, result, note: setupError || (cancelled ? 'Stopped by you' : null), frames, hitches, hangs: hang ? 1 : 0,
+      endedAt, ranS, result, note: setupError || (cancelled ? 'Stopped by you' : unread ? 'Windows’ Event Log couldn’t be read, so driver errors may have been missed' : null), frames, hitches, hangs: hang ? 1 : 0,
       avgFps: frames && ranS ? frames / ranS : null, minSecondFps: worstSecond(series, bench.loadS || 0, s.settleS),
       tempMax: telemetry && telemetry.tempMax, clockAvg: telemetry && telemetry.gpuClockAvg, powerAvg: telemetry && telemetry.powerAvg,
       throttle: telemetry && telemetry.throttle, fpsSeries: series, seriesExact: true,

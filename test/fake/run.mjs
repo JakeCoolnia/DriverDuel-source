@@ -125,6 +125,30 @@ const SCENARIOS = {
       assert.match(db.runs[0].warning || '', /dropped out for about/);
     },
   },
+  'heaven-dropout': {
+    // Heaven's scenes change, so a run with a piece missing is another run: it
+    // doesn't count, and it's run again.
+    args: ['--bench', 'heaven', '--warmup', '0', '--runs', '1'],
+    scenario: 'dropout',
+    env: { FAKE_HEAVEN_S: '28', FAKE_DROP_S: '10' }, // once it's measuring, with time to notice (10 s)
+    check({ db }) {
+      assert.equal(db.runs.length, 2, db.runs.map((r) => r.error).join(' / '));
+      assert.match(db.runs[0].error || '', /^Frame recording dropped out for about \d+ s, so part of this run is missing/);
+      assert.deepEqual(db.runs.map((r) => r.valid), [0, 1], db.runs[1].error);
+      assert.equal(db.sessions[0].status, 'done', db.sessions[0].note);
+    },
+  },
+  'events-unreadable': {
+    // A stress test can't be called passed when driver errors couldn't be looked for.
+    args: ['--stability', '10'],
+    scenario: 'normal',
+    events: [{ unreadable: true }],
+    check({ db }) {
+      assert.equal(db.legs.length, 2);
+      assert.ok(db.legs.every((l) => l.result === 'warn' && /Event Log couldn’t be read/.test(l.note)), JSON.stringify(db.legs.map((l) => [l.result, l.note])));
+      assert.equal(db.sessions[0].status, 'done', db.sessions[0].note);
+    },
+  },
   hang: {
     args: ['--stability', '30'],
     check({ db }) {
@@ -584,7 +608,7 @@ async function runScenario(name, bin) {
   writeFileSync(path.join(dir, 'foreground.json'), JSON.stringify(sc.foreground || []));
   args.push('--fake-foreground', path.join(dir, 'foreground.json'));
   args.push('--notify-log', path.join(dir, 'notify.jsonl'));
-  const env = fakeEnv(bin, dir, sc.scenario || name);
+  const env = { ...fakeEnv(bin, dir, sc.scenario || name), ...sc.env };
   const t0 = Date.now();
   const run = cli(dir, args, env);
   let out2 = [];

@@ -53,6 +53,9 @@ function signerName(subject) {
   return m ? m[1] : subject;
 }
 
+const SIG_BATCH = 50; // files per check
+const NO_7ZIP = '7-Zip not found';
+
 async function signatures(files) {
   if (files.length === 0) return [];
   const list = files.map(psQuote).join(',');
@@ -74,7 +77,7 @@ async function signatures(files) {
 // Read (never run) the driver catalogs inside an NVIDIA package with 7-Zip
 // and check their signatures. Catalogs vouch for every driver file.
 async function driverFileSignature(installer, sevenZip) {
-  if (!sevenZip) return { label: 'not-checked', signer: '7-Zip not found' };
+  if (!sevenZip) return { label: 'not-checked', signer: NO_7ZIP };
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gdt-cat-'));
   try {
     const x = await run(sevenZip, ['e', installer, `-o${tmp}`, 'Display.Driver\\*.cat', '-y', '-bso0', '-bsp0'], { timeoutMs: 180000 });
@@ -110,8 +113,9 @@ function listExes(dir, depth = 2) {
  * Scan a folder of driver installers. Only reads files; never runs them.
  * Cached per path + size + modified time.
  * @param {(entry) => void} [onDriverSig] called when a slow driver-file check finishes
+ * @param {() => boolean} [isBusy] while true (a test or watch), no new driver-file check starts
  */
-async function scanFolder(folder, db, sevenZip, onDriverSig) {
+async function scanFolder(folder, db, sevenZip, onDriverSig, isBusy = () => false) {
   const files = listExes(folder).map((p) => {
     const st = fs.statSync(p);
     return { path: p, size: st.size, mtime: Math.round(st.mtimeMs) };
@@ -123,7 +127,9 @@ async function scanFolder(folder, db, sevenZip, onDriverSig) {
     if (cached && cached.size === f.size && cached.mtime === f.mtime) entries.push(fromRow(cached));
     else fresh.push(f);
   }
-  const sigs = await signatures(fresh.map((f) => f.path));
+  // In batches: all of a big folder's paths don't fit on one command line.
+  const sigs = [];
+  for (let i = 0; i < fresh.length; i += SIG_BATCH) sigs.push(...await signatures(fresh.slice(i, i + SIG_BATCH).map((f) => f.path)));
   for (const f of fresh) {
     const s = sigs.find((x) => x.path === f.path) || {};
     const version = parseVersionFromFilename(f.path) || normalizeVersion(s.productVersion);
@@ -140,9 +146,11 @@ async function scanFolder(folder, db, sevenZip, onDriverSig) {
   const drivers = entries.filter((e) => e.version).sort((a, b) => compareVersions(b.version, a.version));
   const skipped = entries.length - drivers.length;
 
-  const pending = drivers.filter((e) => e.driverSig === 'checking' || !e.driverSig);
+  // Files saved as not checked because 7-Zip wasn't there are checked once it is.
+  const pending = drivers.filter((e) => e.driverSig === 'checking' || !e.driverSig || (sevenZip && e.driverSig === 'not-checked' && e.driverSigner === NO_7ZIP));
   (async () => {
     for (const e of pending) {
+      while (isBusy()) await new Promise((r) => { setTimeout(r, 5000).unref(); });
       try {
         const d = await driverFileSignature(e.path, sevenZip);
         e.driverSig = d.label;

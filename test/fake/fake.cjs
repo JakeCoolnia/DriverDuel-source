@@ -110,8 +110,8 @@ async function presentMon() {
     const el = (now - started) / 1000;
     // Frames missed or not drawn leave a gap in the shown times.
     const skip = () => { shownS = el; next = null; };
-    // dropout: the first recording goes quiet after 4 s while the GPU stays busy.
-    if (scenario === 'dropout' && instance === 1 && el > 4) { skip(); continue; }
+    // dropout: the first recording goes quiet after 4 s (or FAKE_DROP_S) while the GPU stays busy.
+    if (scenario === 'dropout' && instance === 1 && el > Number(process.env.FAKE_DROP_S || 4)) { skip(); continue; }
     // no-draw: the program never draws (it couldn't open full screen).
     if (has(`no-frames-${pid}`) || scenario === 'watch-noframes') { skip(); continue; }
     // hang: frames stop after 6 s and the GPU goes idle.

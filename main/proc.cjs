@@ -45,9 +45,10 @@ function psQuote(s) {
 }
 
 function isElevated() {
-  // "net session" only succeeds with admin rights.
-  const r = spawnSync('net.exe', ['session'], { windowsHide: true, stdio: 'ignore' });
-  return r.status === 0;
+  // Each only succeeds with admin rights. "net session" also needs Windows'
+  // Server service, which some people turn off; "fltmc" doesn't.
+  return [['net.exe', ['session']], ['fltmc.exe', []]]
+    .some(([exe, args]) => spawnSync(exe, args, { windowsHide: true, stdio: 'ignore' }).status === 0);
 }
 
 // Force-close a program and everything it started. Doesn't wait (the window

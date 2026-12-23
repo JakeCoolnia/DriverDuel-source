@@ -161,7 +161,7 @@ function toBlob(frameTimes) {
 
 class ResultsDb {
   constructor(file) {
-    this.db = new DatabaseSync(file);
+    this.db = new DatabaseSync(file, { timeout: 1000 }); // another program holding the file for a moment (a backup) isn't an error
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
     this.db.exec(SCHEMA);
     for (const [table, col, type, backfill] of MIGRATIONS) {

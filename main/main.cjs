@@ -136,12 +136,14 @@ async function runCli() {
       const s = { ...svc.testSettings(), stabilityPreset: null, ...patch };
       // Test hooks (command-line only): Event Log entries from a file instead
       // of Windows (each [{ afterS, kind, severity, message }] is reported once,
-      // by the first check after it's due), and pressing Stop after some seconds.
+      // by the first check after it's due; { unreadable: true } fails every
+      // check), and pressing Stop after some seconds.
       const fakeEvents = argValue('--fake-events');
       if (fakeEvents) {
         const t0 = Date.now();
         const pending = JSON.parse(fs.readFileSync(fakeEvents, 'utf8'));
         svc.runner.readEvents = async (fromMs, toMs) => {
+          if (pending.some((e) => e.unreadable)) throw new Error('unreadable (test)');
           const due = pending.filter((e) => !e.sent && t0 + e.afterS * 1000 <= toMs);
           for (const e of due) e.sent = true;
           return due.map(({ afterS, sent: _sent, ...e }) => ({ source: 'test', eventId: 0, ...e, at: Math.max(fromMs + 1, Math.min(toMs - 1, t0 + afterS * 1000)) }));
@@ -347,6 +349,12 @@ async function exeIcon(p) {
   return icons.get(p);
 }
 
+// The screen as it is now (its refresh rate can change while the app is open),
+// but never during a test or watch: a full-screen benchmark switches it for a while.
+function refreshDisplay() {
+  if (!svc.busy()) svc.defaultResolution = primaryResolution();
+}
+
 function registerIpc() {
   notifyAtEnd(svc);
   notifyWatchEnd(svc);
@@ -357,10 +365,10 @@ function registerIpc() {
   svc.runner.on('run', (r) => send('run:result', r));
   svc.runner.on('stability', (r) => send('run:stability', r));
   svc.gpuPath.then((p) => send('app:gpuPath', p));
-  // Older runs' smoothness, worked out in the background after start: show it.
+  // Older runs' smoothness, or a crash found in the Event Log, worked out in the background after start: show it.
   svc.onSmoothReady = () => send('lb:changed');
 
-  ipcMain.handle('state:get', () => svc.state());
+  ipcMain.handle('state:get', () => { refreshDisplay(); return svc.state(); });
   ipcMain.handle('settings:update', (_e, patch) => { const r = svc.updateSettings(patch); if (updater) updater.applySettings(); return r; });
   ipcMain.handle('leaderboard:get', () => svc.leaderboard());
   ipcMain.handle('runs:forDriver', (_e, version) => svc.runsFor(String(version)));
@@ -402,11 +410,14 @@ function registerIpc() {
     const p = r.filePaths[0];
     return { path: p, name: path.basename(p).replace(/\.exe$/i, ''), icon: await exeIcon(p) };
   });
-  ipcMain.handle('watch:start', (_e, q) => svc.watcher.start({
-    pid: q && Number.isInteger(q.pid) && q.pid > 0 ? q.pid : null,
-    path: q && typeof q.path === 'string' && /\.exe$/i.test(q.path) ? q.path : null,
-    name: q && typeof q.name === 'string' ? q.name.slice(0, 120) : null,
-  }));
+  ipcMain.handle('watch:start', (_e, q) => {
+    refreshDisplay();
+    return svc.watcher.start({
+      pid: q && Number.isInteger(q.pid) && q.pid > 0 ? q.pid : null,
+      path: q && typeof q.path === 'string' && /\.exe$/i.test(q.path) ? q.path : null,
+      name: q && typeof q.name === 'string' ? q.name.slice(0, 120) : null,
+    });
+  });
   ipcMain.handle('watch:stop', () => svc.watcher.stop());
   ipcMain.handle('watch:state', () => svc.watcher.state());
   ipcMain.handle('watch:list', () => svc.watchList());
@@ -435,19 +446,27 @@ function registerIpc() {
     shell.openExternal(url);
     return true;
   });
+  // A test that couldn't start (a watch is running, no driver found): the
+  // window says why and goes back to Start.
+  const refused = (err) => {
+    send('run:log', { at: Date.now(), message: err.message });
+    if (!svc.runner.active) send('run:progress', { at: Date.now(), phase: 'end', status: 'error', note: err.message });
+  };
   ipcMain.handle('run:start', async (_e, ids) => {
     if (!svc.elevated) throw new Error('Frame capture needs admin rights. Use "Restart as admin" first.');
-    svc.startTest(Array.isArray(ids) ? ids.map(String) : []).catch((err) => send('run:log', { at: Date.now(), message: err.message }));
+    refreshDisplay();
+    svc.startTest(Array.isArray(ids) ? ids.map(String) : []).catch(refused);
     return true;
   });
   ipcMain.handle('run:retest', async () => {
     if (!svc.elevated) throw new Error('Frame capture needs admin rights. Use "Restart as admin" first.');
-    svc.startRetest().catch((err) => send('run:log', { at: Date.now(), message: err.message }));
+    refreshDisplay();
+    svc.startRetest().catch(refused);
     return true;
   });
   ipcMain.handle('run:readyCheck', () => (svc.runner.active ? { gpuUsers: [], checked: false } : svc.readyCheck()));
-  ipcMain.handle('run:cancel', () => svc.runner.cancel());
-  updater = createUpdater({ app, isBusy: () => svc.runner.active, send: (s) => send('updater:event', s), installOnClose: () => svc.settings().installUpdatesOnClose });
+  ipcMain.handle('run:cancel', () => { svc.runner.cancel(); });
+  updater = createUpdater({ app, isBusy: () => svc.busy(), send: (s) => send('updater:event', s), installOnClose: () => svc.settings().installUpdatesOnClose });
   ipcMain.handle('updater:state', () => updater.state());
   ipcMain.handle('updater:check', () => updater.check());
   ipcMain.handle('updater:install', () => updater.install());
@@ -477,30 +496,48 @@ if (isCli) {
   app.on('second-instance', (_e, argv) => {
     const page = argv.map(linkPage).find(Boolean);
     if (page) return showLinkPage(page);
-    if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
+    if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.focus(); }
   });
   // Windows shows notifications under this name (the installer's app id).
   app.setAppUserModelId('com.gpudrivertester.app');
   app.whenReady().then(async () => {
-    svc = makeService();
+    try {
+      svc = makeService();
+    } catch (err) {
+      // A damaged results file, or one that can't be opened: say so, instead of no window at all.
+      const file = path.join(argValue('--data-dir') || app.getPath('userData'), 'results.db');
+      console.error(`[start] ${file}: ${err.message}`);
+      if (!argValue('--smoke-test')) dialog.showErrorBox('DriverDuel can’t open its results', `${err.message}\n\n${file}\n\nIf the file is damaged, move it somewhere else and DriverDuel starts with an empty one.`);
+      app.exit(1);
+      return;
+    }
     keepAwakeDuringTests(svc.runner);
-    svc.recovered = await svc.recoverUnfinished().catch(() => []);
     registerIpc();
     createWindow();
     if (!argValue('--smoke-test')) updater.start();
+    // Reading the Event Log after a crash takes seconds: the window doesn't wait.
+    svc.recovered = await svc.recoverUnfinished().catch(() => []);
+    if (svc.recovered.length) send('lb:changed');
   });
-  // Closing mid-watch: the watch is stopped and saved first (up to 20 s), and
-  // its trace sessions are ended, so nothing is left running.
+  // Closing mid-test or mid-watch: it's stopped and saved first (up to 20 s),
+  // and its trace sessions are ended, so nothing is left running.
   let quitting = false;
   app.on('before-quit', (e) => {
     if (!svc) return;
-    svc.runner.cancel();
-    if (quitting || !svc.watcher.busy) { svc.watcher.shutdown(); return; }
+    if (quitting || !svc.busy()) { svc.watcher.shutdown(); return; }
     e.preventDefault();
     quitting = true;
-    const saved = new Promise((r) => { svc.watcher.once('end', r); setTimeout(r, 20000); });
-    svc.watcher.stop('stopped');
-    saved.then(() => svc.watcher.shutdown()).finally(() => app.quit());
+    const ended = new Promise((r) => {
+      if (svc.runner.active) svc.runner.on('progress', (p) => { if (p.phase === 'end') r(); });
+      else svc.watcher.once('end', r);
+    });
+    let cleaned = null;
+    if (svc.runner.active) {
+      svc.closeOpenTests();
+      cleaned = svc.runner.cancel();
+    } else svc.watcher.stop('stopped');
+    Promise.race([Promise.all([ended, cleaned]), new Promise((r) => { setTimeout(r, 20000); })])
+      .then(() => svc.watcher.shutdown()).finally(() => app.quit());
   });
   app.on('window-all-closed', () => app.quit());
 }

@@ -102,6 +102,7 @@ class Service {
     this.gpuPath.then((p) => { this.gpuPathFound = p; });
     this.runner.gpuPath = this.gpuPath;
     this.folder = null;
+    this.readEvents = stabilityEvents; // swappable in tests
     // Watch a game (1.1.0): never at the same time as a test.
     this.watcher = new Watcher({
       db: this.db, tools: () => this.tools, isTestRunning: () => this.runner.active,
@@ -113,6 +114,11 @@ class Service {
     // Only with real admin rights (a kernel trace needs them); test copies that
     // pretend to be admin go without, so their runs don't each say it didn't run.
     this.runner.deepTests = () => DEEP_IN_TESTS && this.reallyElevated;
+  }
+
+  // A test or a game watch is running.
+  busy() {
+    return this.runner.active || this.watcher.busy;
   }
 
   settings() {
@@ -204,7 +210,8 @@ class Service {
   async scanDrivers(onUpdate) {
     const folder = this.settings().driverFolder;
     if (!folder) return { folder: null, drivers: [], skipped: 0 };
-    this.folder = await scanFolder(folder, this.db, this.tools.sevenZip && this.tools.sevenZip.path, onUpdate);
+    // The slow checks inside each installer wait while a test or watch runs.
+    this.folder = await scanFolder(folder, this.db, this.tools.sevenZip && this.tools.sevenZip.path, onUpdate, () => this.busy());
     return this.folder;
   }
 
@@ -695,18 +702,45 @@ class Service {
   }
 
   /**
+   * The app is being closed during a test: its stress leg and session are ended
+   * at once, so a crash or power cut later on is never put down to them. (A
+   * real crash never gets here.) The runner's own ending, if it still gets to
+   * it, replaces this.
+   */
+  closeOpenTests() {
+    try {
+      for (const l of this.db.unfinishedLegs()) this.db.endStabilityLeg(l.id, { endedAt: Date.now(), ranS: null, result: 'cancelled', note: 'The app was closed' });
+      this.db.markUnfinishedSessions();
+    } catch { /* the results file can't be written: closing goes on */ }
+  }
+
+  /**
    * Close out tests left running when the app closed or the PC crashed.
-   * A blue screen or unexpected restart after the test started fails it.
+   * A blue screen or unexpected restart after the test started fails it, in a
+   * stress leg or during (or between) the benchmarks.
    */
   async recoverUnfinished() {
     const legs = this.db.unfinishedLegs();
+    const others = this.db.listSessions().filter((s) => s.status === 'running' && !legs.some((l) => l.sessionId === s.id));
     this.db.markUnfinishedSessions();
     const recovered = [];
+    for (const s of others) {
+      const lines = this.db.sessionLog(s.id);
+      const lastAt = lines.length ? lines[lines.length - 1].at : s.startedAt;
+      let events = [];
+      try {
+        events = (await this.readEvents(s.startedAt, Math.min(Date.now(), lastAt + CRASH_LOOKAHEAD_MS), [], await this.gpuPath))
+          .filter((e) => e.kind === 'bugcheck' || e.kind === 'unexpected-restart');
+      } catch { /* Event Log unreadable */ }
+      if (!events.length) continue;
+      this.db.insertStabilityEvents(events.map((e) => ({ ...e, sessionId: s.id, driverVersion: s.driverVersion })));
+      recovered.push({ legId: null, driverVersion: s.driverVersion, crashed: true });
+    }
     for (const leg of legs) {
       const windowEnd = leg.startedAt + leg.plannedS * 1000 + 60000;
       let events = [];
       try {
-        const all = await stabilityEvents(leg.startedAt, Math.min(Date.now(), leg.startedAt + leg.plannedS * 1000 + CRASH_LOOKAHEAD_MS), [], await this.gpuPath);
+        const all = await this.readEvents(leg.startedAt, Math.min(Date.now(), leg.startedAt + leg.plannedS * 1000 + CRASH_LOOKAHEAD_MS), [], await this.gpuPath);
         events = all.filter((e) => e.at <= windowEnd || e.kind === 'bugcheck' || e.kind === 'unexpected-restart');
       } catch { /* Event Log unreadable: still close the leg */ }
       const crashed = events.some((e) => e.severity === 'fail');

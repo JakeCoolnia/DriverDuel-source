@@ -110,7 +110,9 @@ class FrameLog {
       e.n++;
       e.total += this.ft[c.i];
     }
-    for (; c.sec + 1000 <= now; c.sec += 1000) {
+    // A second counts once a later frame is in: PresentMon hands frames over
+    // about a second late, and counted before that it looked nearly empty.
+    for (; c.sec + 1000 <= Math.min(now, this.lastAt ?? -Infinity); c.sec += 1000) {
       const n = this.indexAt(c.sec + 1000) - this.indexAt(c.sec);
       if (n < c.min) c.min = n;
       if (n > c.max) c.max = n;

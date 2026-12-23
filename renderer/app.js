@@ -161,9 +161,11 @@ async function refreshFolder() {
 
 async function refreshAll() {
   await refreshState();
-  await refreshFolder();
+  // Checking who signed a new driver file takes seconds: everything else shows first.
+  const folder = refreshFolder();
   await refreshLeaderboard();
   render();
+  folder.then(refreshLeaderboard).then(render);
 }
 
 // --- pages ---
@@ -204,7 +206,7 @@ function renderLeaderboard() {
   let side = '';
   const run = '<button class="btn" data-goto="test">Run a test</button>';
   const crashed = (state.app.recovered || []).filter((x) => x.crashed);
-  if (crashed.length) side += notice('bad', 'Your PC crashed during a stability test', `It crashed or restarted while testing driver ${[...new Set(crashed.map((x) => x.driverVersion))].map(esc).join(', ')}, which is now marked as failed.`);
+  if (crashed.length) side += notice('bad', 'Your PC crashed during a test', `It crashed or restarted while testing driver ${[...new Set(crashed.map((x) => x.driverVersion))].map(esc).join(', ')}, which is now marked as failed.`);
   if (lb.best) side += bestCard(lb);
   else if (testedCount === 1) side += notice('info', 'One driver tested', 'Test another driver to start comparing.', run);
   else if (testedCount === 0) side += notice('info', 'Only stability tests so far', 'Run the benchmarks to start ranking drivers.', run);
@@ -770,10 +772,13 @@ function renderTest() {
     state.logFrom = null;
     state.sessionWarning = null;
     state.readyRetest = false;
+    // Before asking: if the test is refused, its 'end' (which clears this) can come first.
+    state.running = true;
+    renderTest();
     try {
       if (retest) await api.startRetest(); else await api.startTest(ids);
-      state.running = true;
     } catch (err) {
+      state.running = false;
       addLog(errText(err));
     }
     renderTest();
@@ -907,7 +912,9 @@ function renderDrivers() {
 
   if (!folder) {
     html += '<div class="card empty"><h2>No folder chosen</h2><p>Choose the folder where you keep your NVIDIA driver installers.</p></div>';
-  } else if (!f || f.drivers.length === 0) {
+  } else if (!f) {
+    html += '<div class="card empty"><h2>Checking the folder…</h2><p>New driver installers take a few seconds each.</p></div>';
+  } else if (f.drivers.length === 0) {
     html += '<div class="card empty"><h2>No driver installers found</h2><p>Files need a version like 626.10 in their name or properties.</p></div>';
   } else {
     const tested = new Map((state.lb ? state.lb.rows : []).map((r) => [r.version, r]));
@@ -1239,7 +1246,7 @@ api.onStability(async () => {
   renderLeaderboard();
 });
 api.onLeaderboardChanged(async () => {
-  await refreshLeaderboard();
+  await Promise.all([refreshState(), refreshLeaderboard()]);
   renderLeaderboard();
   renderStutters();
 });

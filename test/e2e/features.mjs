@@ -16,11 +16,16 @@ export async function features() {
   const click = (sel) => page.eval(`document.querySelector(${JSON.stringify(sel)}).click(); return true;`);
   const text = (sel) => page.eval(`const e = document.querySelector(${JSON.stringify(sel)}); return e ? e.textContent : null;`);
   const hover = async (sel, fx = 0.5, fy = 0.5) => {
-    // A scroll just before is drawn first: its event hides the tooltip, and is late while the app starts.
-    await page.eval('await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); return true;');
-    const r = await page.eval(`const b = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return [b.left, b.top, b.width, b.height];`);
-    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: r[0] + r[2] * fx, y: r[1] + r[3] * fy });
-    await wait(80);
+    // Moved again until the tooltip shows, as a hand would: a late scroll or redraw while the
+    // app starts, or this PC's own mouse over the window, takes it away. Null if it never shows.
+    for (let i = 0; i < 20; i++) {
+      const r = await page.eval(`const b = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return [b.left, b.top, b.width, b.height];`);
+      await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: r[0] + r[2] * fx + (i % 2), y: r[1] + r[3] * fy });
+      await wait(80);
+      const t = await tipText();
+      if (t) return t;
+    }
+    return null;
   };
   const tipText = () => page.eval("const t = document.querySelector('.chart-tip'); return t && !t.hidden ? t.textContent : null;");
 
@@ -66,8 +71,7 @@ export async function features() {
 
     await c.check('by benchmark: hovering a driver shows all three numbers, run range and difference', async () => {
       await page.eval("document.querySelector('.chart-bars .mark').scrollIntoView({ block: 'center' }); return true;");
-      await hover('.chart-bars .mark .hit', 0.6, 0.5);
-      const t = await tipText();
+      const t = await hover('.chart-bars .mark .hit', 0.6, 0.5);
       assert.ok(t, 'no tooltip');
       assert.match(t, /counted runs/);
       assert.match(t, /Average: [\d.]+ FPS/);
@@ -111,8 +115,7 @@ export async function features() {
 
     await c.check('frame times: crosshair tooltip lists both drivers', async () => {
       await page.eval("document.querySelector('[data-graph=\"614.09\"] svg.chart-line').scrollIntoView({ block: 'center' }); return true;");
-      await hover('[data-graph="614.09"] svg.chart-line', 0.5, 0.5);
-      const t = await tipText();
+      const t = await hover('[data-graph="614.09"] svg.chart-line', 0.5, 0.5);
       assert.ok(t, 'no tooltip');
       assert.match(t, /s into the run/);
       assert.match(t, /614\.09/);

@@ -361,13 +361,23 @@ const SCENARIOS = {
   'focus-lost': {
     // Another program had the active window for a whole uncapped run: it
     // still counts, with a warning (from 5 s on, so the run is longer here).
-    args: ['--bench', 'furmark-gl', '--warmup', '0', '--duration', '20', '--runs', '1'],
+    // Stress legs too: 2 s is only noted, 7 s is a warning.
+    args: ['--bench', 'furmark-gl', '--warmup', '0', '--duration', '20', '--runs', '1', '--stability', '15'],
     scenario: 'normal',
-    foreground: [{ watch: 1, label: 'Brave Browser' }],
-    check({ db }) {
+    foreground: [
+      { watch: 1, label: 'Brave Browser' },
+      { away: 2, label: 'DriverDuel', atS: 8, forS: 2 },
+      { away: 3, label: 'Discord', atS: 7, forS: 7 },
+    ],
+    check({ db, out }) {
       assert.equal(db.runs[0].valid, 1, db.runs[0].error);
       assert.equal(db.runs[0].capped, 0);
       assert.match(db.runs[0].warning || '', /^Brave Browser was the active window for \d+ s of this run, not the benchmark\. A full-screen benchmark loses the screen while another window is active\. Don’t click or type anything until the test ends\.$/);
+      const away = out.filter((o) => o.type === 'log' && / of this leg, not the benchmark/.test(o.message)).map((o) => o.message);
+      assert.deepEqual(away, [
+        'Stress 1/2: DriverDuel was the active window for 2 s of this leg, not the benchmark.',
+        '⚠ Stress 2/2: Discord was the active window for 7 s of this leg, not the benchmark.',
+      ]);
     },
   },
   'gpu-busy': {

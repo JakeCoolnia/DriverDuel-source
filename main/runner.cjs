@@ -116,7 +116,7 @@ function presentHint(present, before) {
   return text;
 }
 
-// Another window active this long during a run is worth a warning, capped or not.
+// Another window active this long during a run or stress leg is worth a warning, capped or not.
 const AWAY_WARN_MS = 5000;
 // Windows Update and Defender entries are read from this long before a run:
 // a scan or install that started earlier may still be going.
@@ -1232,8 +1232,10 @@ class Runner extends EventEmitter {
     else if (how && how !== shownHow) this.log(`Stress ${index}/${count}: over the whole leg, frames reached the screen as ${how} (at the start: ${shownHow})`);
     const otherGpu = this.otherGpuUse(await gpuBefore, await gpuAfter, path.basename(toolPath), 'leg');
     if (otherGpu) this.log(`⚠ Stress ${index}/${count}: ${otherGpu}`);
-    const away = foreground.describeAway(foreground.awayTime(this.monitor.timeline, path.basename(toolPath), startedAt + Math.max(s.settleS, bench.loadS || 0) * 1000, exitedAt || steady.now()));
-    if (away) this.log(`⚠ Stress ${index}/${count}: ${away.replace('of this run', 'of this leg')}`);
+    const awayList = foreground.awayTime(this.monitor.timeline, path.basename(toolPath), startedAt + Math.max(s.settleS, bench.loadS || 0) * 1000, exitedAt || steady.now());
+    const away = foreground.describeAway(awayList);
+    const awayMs = awayList.reduce((t, x) => t + x.ms, 0);
+    if (away) this.log(`${awayMs >= AWAY_WARN_MS ? '⚠ ' : ''}Stress ${index}/${count}: ${away.replace('of this run', 'of this leg')}`);
     if (stall.droppedS) this.log(`Frame recording dropped out for about ${Math.round(stall.droppedS)} s during this leg (the program kept running).`);
 
     const endedAt = exitedAt || steady.now();

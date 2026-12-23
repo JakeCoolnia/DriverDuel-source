@@ -167,6 +167,33 @@ test('a long freeze: its longest records are kept, wherever in it they are, and 
   assert.equal(d.stats.trimmed, 453); // 653 records, 200 kept
 });
 
+test('two stutters close together: each keeps its own records, though the first one’s time covers the second', { skip: process.platform !== 'win32' }, async () => {
+  const t = startTracer({ flags: 0, holdMs: 2000 });
+  assert.deepEqual(await t.started, { ok: true, idle: true });
+  const tick = (ms) => Math.round((ms * t.freq) / 1000);
+  t.inject(P.IMAGE, 3, 3, { hex: hex(u64(0xfffff80010000000n), u64(0x200000), u32(0), Buffer.alloc(36), wstr('\\SystemRoot\\System32\\drivers\\nvlddmkm.sys')) });
+  const dpc = (at, ms = 0.1) => t.inject(P.PERFINFO, 68, 2, { ticks: tick(at), hex: hex(u64(tick(at - ms)), u64(0xfffff80010000100n)) });
+  dpc(1000);
+  const first = await t.dump();
+  const app = (ms) => first.dpc[0].at - 1000 + ms;
+  // Freezes at 2000–2100 and 2400–2450 ms, a record every ms, and a long interrupt in the second.
+  for (let ms = 1500; ms < 2600; ms++) dpc(ms, ms === 2430 ? 20 : 0.1);
+  await t.keep(app(1400), app(2600), [app(2000), app(2100)]); // both seen late, the first one first
+  await t.keep(app(1400), app(2950), [app(2400), app(2450)]);
+  const open = await t.dump(); // not settled yet
+  dpc(6000); // both settle
+  const d = await t.dump();
+  await t.stop();
+  for (const x of [open, d]) {
+    const got = x.dpc.map((r) => Math.round(r.at - app(0))).filter((ms) => ms >= 1500 && ms < 2600);
+    assert.equal(new Set(got).size, got.length, 'no record twice');
+    assert.equal(got.filter((ms) => ms >= 2000 && ms <= 2100).length, 101, 'the first one’s own');
+    assert.equal(got.filter((ms) => ms >= 2400 && ms <= 2450).length, 51, 'the second one’s own');
+    assert.ok(x.dpc.some((r) => r.ms === 20), 'the interrupt that explains the second');
+    assert.equal(x.stats.trimmed, 1100 - got.length);
+  }
+});
+
 test('the heartbeat wakes about every millisecond while a watch is traced, and only when asked', { skip: process.platform !== 'win32' }, async () => {
   assert.equal(!!(FLAGS.light & 0x10), false, 'benchmarks (the light set) go without');
   const t = startTracer({ flags: 0, heartbeat: true });

@@ -247,7 +247,8 @@ public static unsafe class DdTrace {
   // in a window the app asks for (keep: around a stutter, told live) are kept
   // for good. A benchmark run (hold 0) keeps every record. at: the record's time;
   // ms: how long it took.
-  struct Rec { public double at, ms; public string r; }
+  // held: how many open windows it's in; saved: one of them picked it.
+  class Rec { public double at, ms; public string r; public int held; public bool saved; }
   static double holdMs;
   static Queue<Rec> recent = new Queue<Rec>();
 
@@ -255,31 +256,25 @@ public static unsafe class DdTrace {
   // frame (core) and the longest inside it, so one busy spot (a loading
   // screen) can't fill MAX_RECORDS and leave the rest of a long watch with none
   // (a real 22-minute watch, 2026-12-21). A window is settled holdMs after it ends (late records).
+  // Windows overlap when stutters are close together: each picks from every record
+  // in it, and one picked twice is saved once. (Given to one window only, a stutter
+  // lost its own records to its neighbour's: a real watch, 2026-12-23.)
   const int PER_WINDOW = 200;
   const double SC_MS = 1; // a shader cache use has no length: it goes before the many tiny records
   static long trimmed;
   class Win {
     public double from, to, coreFrom, coreTo;
-    public bool closed;
     public List<Rec> got = new List<Rec>();
   }
-  static readonly List<Win> keeps = new List<Win>();
+  static long keeps;
   static readonly Queue<Win> open = new Queue<Win>();
   static double latest = double.MinValue;
-
-  static Win Kept(double at) {
-    for (int i = keeps.Count - 1; i >= 0 && keeps[i].to >= at - holdMs; i--) {
-      var w = keeps[i];
-      if (!w.closed && at >= w.from && at <= w.to) return w;
-    }
-    return null;
-  }
 
   // The window's records nearest its slow frame, the longest first inside it (at
   // most PER_WINDOW), in time order. A freeze of a second can hold thousands:
   // the long ones are what explains it, wherever in it they are.
   static List<Rec> Pick(Win w) {
-    var all = new List<Rec>(w.got);
+    var all = w.got;
     if (all.Count > PER_WINDOW) {
       Func<double, double> dist = (at) => at < w.coreFrom ? w.coreFrom - at : at > w.coreTo ? at - w.coreTo : 0;
       all = all.OrderBy((x) => dist(x.at)).ThenByDescending((x) => x.ms).Take(PER_WINDOW).ToList();
@@ -288,11 +283,12 @@ public static unsafe class DdTrace {
   }
 
   static void Close(Win w) {
-    var pick = Pick(w);
-    trimmed += w.got.Count - pick.Count;
-    foreach (var x in pick) { if (records.Count < MAX_RECORDS) records.Add(x.r); else dropped++; }
-    w.closed = true;
-    w.got = null;
+    foreach (var x in Pick(w)) {
+      if (x.saved) continue;
+      x.saved = true;
+      if (records.Count < MAX_RECORDS) records.Add(x.r); else dropped++;
+    }
+    foreach (var x in w.got) if (--x.held == 0 && !x.saved) trimmed++;
   }
 
   static void Keep(double at, double ms, string r) {
@@ -301,10 +297,9 @@ public static unsafe class DdTrace {
         latest = at;
         while (open.Count > 0 && open.Peek().to < latest - holdMs) Close(open.Dequeue());
       }
-      var w = Kept(at);
       var x = new Rec { at = at, ms = ms, r = r };
-      if (w != null) { w.got.Add(x); return; }
-      recent.Enqueue(x);
+      foreach (var w in open) if (at >= w.from && at <= w.to) { w.got.Add(x); x.held++; }
+      recent.Enqueue(x); // a stutter seen later may want it too
       while (recent.Count > 0 && recent.Peek().at < at - holdMs) recent.Dequeue();
       return;
     }
@@ -314,13 +309,8 @@ public static unsafe class DdTrace {
 
   static void KeepWindow(double from, double to, double coreFrom, double coreTo) {
     var w = new Win { from = from, to = to, coreFrom = coreFrom, coreTo = coreTo };
-    var left = new Queue<Rec>();
-    foreach (var x in recent) {
-      if (x.at >= from && x.at <= to) w.got.Add(x);
-      else left.Enqueue(x);
-    }
-    recent = left;
-    keeps.Add(w);
+    foreach (var x in recent) if (x.at >= from && x.at <= to) { w.got.Add(x); x.held++; }
+    keeps++;
     open.Enqueue(w);
   }
 
@@ -473,14 +463,15 @@ public static unsafe class DdTrace {
       foreach (var v in counts.Values) all += v;
       outp.Add("stat\tevents\t" + all);
       outp.AddRange(records);
-      long trimmedNow = trimmed;
+      var held = new HashSet<Rec>();
+      var picked = new HashSet<Rec>();
       foreach (var w in open) { // windows not settled yet: what they'd keep so far
-        var pick = Pick(w);
-        trimmedNow += w.got.Count - pick.Count;
-        foreach (var x in pick) outp.Add(x.r);
+        foreach (var x in w.got) if (!x.saved) held.Add(x);
+        foreach (var x in Pick(w)) if (!x.saved && picked.Add(x)) outp.Add(x.r);
       }
-      foreach (var x in recent) outp.Add(x.r); // the last seconds, not yet told to keep
-      if (holdMs > 0) { outp.Add("stat\tkept windows\t" + keeps.Count); outp.Add("stat\ttrimmed\t" + trimmedNow); }
+      long trimmedNow = trimmed + held.Count - picked.Count;
+      foreach (var x in recent) if (x.held == 0 && !x.saved) outp.Add(x.r); // the last seconds, not yet told to keep
+      if (holdMs > 0) { outp.Add("stat\tkept windows\t" + keeps); outp.Add("stat\ttrimmed\t" + trimmedNow); }
       if (gapsOn) Gaps(outp);
       if (beating) outp.Add("stat\theartbeats\t" + Interlocked.Read(ref beats));
       foreach (var kv in stats) outp.Add("stat\t" + kv.Key + "\t" + kv.Value);

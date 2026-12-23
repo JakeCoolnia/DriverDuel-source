@@ -16,6 +16,8 @@ export async function features() {
   const click = (sel) => page.eval(`document.querySelector(${JSON.stringify(sel)}).click(); return true;`);
   const text = (sel) => page.eval(`const e = document.querySelector(${JSON.stringify(sel)}); return e ? e.textContent : null;`);
   const hover = async (sel, fx = 0.5, fy = 0.5) => {
+    // A scroll just before is drawn first: its event hides the tooltip, and is late while the app starts.
+    await page.eval('await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); return true;');
     const r = await page.eval(`const b = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return [b.left, b.top, b.width, b.height];`);
     await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: r[0] + r[2] * fx, y: r[1] + r[3] * fy });
     await wait(80);
@@ -80,10 +82,13 @@ export async function features() {
     });
 
     await c.check('keyboard focus on a driver shows the same tooltip', async () => {
+      // Focused even when another test's window is in front (without focus, no focus events).
+      await page.send('Emulation.setFocusEmulationEnabled', { enabled: true });
       await page.eval("document.querySelectorAll('.chart-bars .mark')[1].focus(); return true;");
       await wait(50);
       assert.match(await tipText() || '', /FPS/);
       await page.eval('document.activeElement.blur(); return true;');
+      await page.send('Emulation.setFocusEmulationEnabled', { enabled: false });
     });
 
     await c.check('frame times: opens for a benchmark with this driver and the baseline', async () => {

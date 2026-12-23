@@ -24,7 +24,7 @@ const SAME_SPOT_S = 0.5; // the same spot in another run (as smoothness.cjs)
 const WINDOW_NEAR_S = 1;
 const EVENT_NEAR_S = 2;
 const BUSY_NEAR_S = 1;
-const MAX_ROWS = 100; // a very uneven test lists its first 100
+const MAX_ROWS = 100; // a very uneven test lists its first 100 (a watch lists them all)
 
 const exeBase = (n) => String(n || '').split(/[\\/]/).pop().replace(/\.exe$/i, '').toLowerCase();
 
@@ -272,7 +272,7 @@ const biggest = (frames) => frames.reduce((b, f) => (SIZE_RANK[f.size] > SIZE_RA
  * 1.1.0 only big stutters are rows: noticeable and small hitches are counted
  * (small, from labelRuns), not listed.
  */
-function stutterList(runs, other = null) {
+function stutterList(runs, other = null, max = MAX_ROWS) {
   const rows = [];
   const scenes = [];
   // Repeated spots (smoothness.cjs's "scene"): a benchmark scene, unless only
@@ -323,7 +323,7 @@ function stutterList(runs, other = null) {
   }
   const order = new Map(runs.map((r, i) => [r.id, i]));
   rows.sort((a, b) => (order.get(a.runId) - order.get(b.runId)) || (a.atS - b.atS));
-  const shown = rows.slice(0, MAX_ROWS).map((x, i) => ({
+  const shown = rows.slice(0, max).map((x, i) => ({
     n: i + 1, ...x, atS: Math.round(x.atS * 100) / 100, endS: Math.round(x.endS * 100) / 100,
     ms: Math.round(x.ms * 10) / 10, typicalMs: x.typicalMs == null ? null : Math.round(x.typicalMs * 100) / 100, cause: x.cause || WORDS[x.label],
   }));

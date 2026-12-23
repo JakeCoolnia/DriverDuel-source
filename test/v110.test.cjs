@@ -324,6 +324,22 @@ test('watch: saved, listed without its frames, read back, deleted', () => {
   db.close();
 });
 
+test('watch: a long one lists every stutter, and counts them all in What to fix', () => {
+  const dir = tmp();
+  const { Service } = require('../main/service.cjs');
+  const svc = new Service({ dataDir: dir, appToolsDir: dir, defaultResolution: { width: 2560, height: 1440, refreshHz: 240 } });
+  const at = Array.from({ length: 150 }, (_, i) => 2 + i * 3); // one every 3 s, for 7.5 minutes
+  svc.db.insertWatch({ startedAt: 1, name: 'G', frameTimes: Array(1000).fill(4), slowFrames: at.map((s) => ({ atS: s, ms: 40, typicalMs: 4 })), pacing: [], pauses: [], durationS: 455, steadyPct: 95, smoothGpu: false, refreshHz: 240, detectV: 2,
+    clues: { busy: at.map((s) => ({ atS: s, pct: 40, proc: 'discord', label: 'Discord' })), windows: [], events: [], gpu: [] } });
+  const [sum] = svc.watchList();
+  const g = svc.watchGraph(sum.id);
+  assert.equal(g.stutters.rows.length, 150);
+  assert.equal(g.stutters.more, 0);
+  assert.deepEqual(g.fixes.map((x) => [x.tip, x.stutters]), [['Close Discord while you play.', 150]]);
+  assert.equal(sum.smooth.withTip, 150);
+  svc.db.close();
+});
+
 test('watch: its list and tips are said for a game; no benchmark labels', () => {
   const dir = tmp();
   const { Service } = require('../main/service.cjs');

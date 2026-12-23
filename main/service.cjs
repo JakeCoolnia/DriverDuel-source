@@ -416,7 +416,7 @@ class Service {
   watchStutters(w, s, data = null) {
     const d = data || this.db.watchData(w.id);
     const mine = [{ id: w.id, runIndex: 1, name: 'this watch', minutes: w.durationS / 60, slow: s.slow, small: s.small, pacing: s.pacing, clues: d ? d.clues : null, deep: d ? d.deep : null, frameGen: w.frameGen }];
-    const list = stutterList(mine, null);
+    const list = stutterList(mine, null, Infinity); // all of them: the fixes are counted from it
     for (const r of list.rows) if (r.tip) r.tip = playTip(r.tip);
     return { ...list, runs: 1, version: w.name, other: null, watch: true, deepError: d && d.deep && !d.deep.ok ? d.deep.error : null, lostMsPerMin: s.lostMsPerMin, refreshHz: w.refreshHz || this.refreshOf({}).hz, refreshGuessed: false };
   }

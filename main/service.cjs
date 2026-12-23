@@ -109,7 +109,7 @@ class Service {
       refreshHz: () => this.defaultResolution.refreshHz || 60,
     });
     this.runner.watching = () => this.watcher.busy;
-    // Deep tracing in benchmark runs: off until its cost is shown to be invisible in the scores.
+    // Deep tracing in benchmark runs (see DEEP_IN_TESTS).
     this.runner.makeTracer = startTracer;
     // Only with real admin rights (a kernel trace needs them); test copies that
     // pretend to be admin go without, so their runs don't each say it didn't run.
@@ -167,12 +167,12 @@ class Service {
   /**
    * Look for the tools again (after you install one). Only checks files, so
    * it's cheap enough to run whenever the window comes back into focus.
-   * @returns {{ changed: boolean, found: string[] }}
+   * @returns {{ changed: boolean }}
    */
   rescanTools() {
     const before = JSON.stringify(this.tools);
     Object.assign(this.tools, locateAll(this.settings(), this.appToolsDir));
-    return { changed: JSON.stringify(this.tools) !== before, found: Object.keys(this.tools).filter((k) => this.tools[k]) };
+    return { changed: JSON.stringify(this.tools) !== before };
   }
 
   async state() {
@@ -197,7 +197,6 @@ class Service {
       running: this.runner.active,
       packaged: !!this.packaged, // the installed app (set by main)
       version: this.version || null,
-      weights: settings.weights,
       defaultWeights: DEFAULT_WEIGHTS,
       remindChoices: REMIND_CHOICES,
       osBuild: this.osBuild,
@@ -229,7 +228,11 @@ class Service {
     // Drivers with only a stability test still get a row.
     const known = [...new Set([...this.folderVersions(), ...stability.keys()])];
     const runs = this.scoringRuns();
+    const sessions = this.db.listSessions();
     const lb = buildLeaderboard({ runs, baseline: s.baseline, knownVersions: known, stability, weights: s.weights });
+    // Drivers with no results yet still open, for the log of a test that failed.
+    const logged = new Set(sessions.filter((x) => x.logLines).map((x) => x.driverVersion));
+    for (const row of lb.rows) if (row.status === 'needs-test') row.logged = logged.has(row.version);
     // A run whose 0.1% low is far below the others': say whether stalls only it had explain it.
     for (const row of lb.rows) {
       for (const b of row.benches || []) {
@@ -251,7 +254,7 @@ class Service {
       }
     }
     lb.drift = driftCheck({
-      runs, sessions: this.db.listSessions(), baseline: lb.baseline, now: Date.now(),
+      runs, sessions, baseline: lb.baseline, now: Date.now(),
       remindDays: s.driftRemindDays, osBuild: this.osBuild, snoozedUntil: s.driftSnoozedUntil,
     });
     return lb;
@@ -285,7 +288,6 @@ class Service {
             if (s.label !== 'scene') [f.cause, f.detail] = describeSlow(s, group.length - 1);
             return deepMark(f, s.atS, deep);
           }) },
-        otherRuns: Math.max(0, group.length - (group.some((x) => x.id === r.id) ? 1 : 0)),
         run: { id: r.id, version: r.driverVersion, benchKey: r.benchKey, benchName: r.benchName, runIndex: r.runIndex, startedAt: r.startedAt,
           avgFps: r.avgFps, p1Low: r.p1Low, p01Low: r.p01Low, minFps: r.minFps, maxFps: r.maxFps, longestFrameMs: r.longestFrameMs, frames: r.frames, spikes: r.spikes },
         fps: fpsOverTime(ft),
@@ -307,7 +309,7 @@ class Service {
    * benchmark: all its counted runs (or just this run, if it's left out), and
    * the baseline's runs on the same benchmark settings to compare spots with.
    */
-  stutters(run, runs, otherVersion) {
+  stutters(run, runs, otherVersion, max) {
     const group = this.scoredRuns(runs, run.driverVersion, run.benchKey);
     const list = group.some((x) => x.id === run.id) ? group : [run];
     const tests = new Set(list.map((r) => r.sessionId)).size;
@@ -324,9 +326,8 @@ class Service {
       if (oruns.length) other = { version: otherVersion, runs: oruns };
     }
     return {
-      ...stutterList(mine, other), runs: mine.length, version: run.driverVersion, other: other ? other.version : null,
-      lostMsPerMin: median(smooth.filter(Boolean).map((x) => x.lostMsPerMin)), // as the overview refreshGuessed: smooth.some((x) => x && x.refreshGuessed),
-      refreshHz: (smooth.find(Boolean) || {}).refreshMs ? Math.round(1000 / smooth.find(Boolean).refreshMs) : null,
+      ...stutterList(mine, other, max), runs: mine.length, version: run.driverVersion, other: other ? other.version : null,
+      lostMsPerMin: median(smooth.filter(Boolean).map((x) => x.lostMsPerMin)), // as the overview
     };
   }
 
@@ -371,13 +372,13 @@ class Service {
       guessed ||= s.some((x) => x.refreshGuessed);
       const med = (k) => median(s.map((x) => x[k]));
       const other = baseline && baseline !== p.version && ready(baseline, p.benchKey) ? baseline : null;
-      const list = this.stutters(mine.group[mine.group.length - 1], runs, other);
+      const list = this.stutters(mine.group[mine.group.length - 1], runs, other, Infinity); // all of them: the fixes are counted from it
       const rows0 = list ? list.rows : [];
       const tipped = rows0.filter((x) => x.tip && x.label !== 'driver' && x.label !== 'pacing');
       rows.push({
         ...p, runs: s.length, baseline: p.version === baseline,
         smooth: { stuttersPerMin: med('stuttersPerMin'), smallPerMin: med('smallPerMin'), pacingPerMin: med('pacingPerMin'), lostMsPerMin: med('lostMsPerMin'), steadyPct: med('steadyPct') },
-        stutters: rows0.filter((x) => x.label !== 'pacing').length, withTip: tipped.length,
+        stutters: rows0.filter((x) => x.label !== 'pacing').length,
       });
       for (const x of tipped) {
         // Without GPU numbers the tip still comes from a busy program: say that, not “Unknown”.
@@ -398,7 +399,7 @@ class Service {
 
   // A watch labelled like a run (shared/smoothness.cjs labelRuns): one run on
   // its own, so no benchmark-scene or first-run labels.
-  watchSmooth(w, data = this.db.watchData(w.id)) {
+  watchSmooth(w, data) {
     if (!data || !Number.isFinite(w.durationS)) return null;
     const analysis = { steadyPct: w.steadyPct, minutes: w.durationS / 60, slow: data.slowFrames, pacing: data.pacing, hasGpu: w.smoothGpu };
     return labelRuns([{ index: 1, analysis, refreshMs: 1000 / (w.refreshHz || this.refreshOf({}).hz) }])[0];
@@ -409,8 +410,9 @@ class Service {
     if (!this.watchSums) this.watchSums = new Map();
     return this.db.listWatches().map((w) => {
       if (!this.watchSums.has(w.id)) {
-        const s = this.watchSmooth(w);
-        const list = s ? this.watchStutters(w, s) : null;
+        const d = this.db.watchData(w.id, { frames: false });
+        const s = this.watchSmooth(w, d);
+        const list = s ? this.watchStutters(w, s, d) : null;
         this.watchSums.set(w.id, s && {
           stuttersPerMin: s.stuttersPerMin, smallPerMin: s.smallPerMin, pacingPerMin: s.pacingPerMin, lostMsPerMin: s.lostMsPerMin, steadyPct: s.steadyPct,
           stutters: s.stutters, withTip: list ? list.rows.filter((x) => x.tip && x.label !== 'pacing').length : 0,
@@ -420,12 +422,11 @@ class Service {
     });
   }
 
-  watchStutters(w, s, data = null) {
-    const d = data || this.db.watchData(w.id);
-    const mine = [{ id: w.id, runIndex: 1, name: 'this watch', minutes: w.durationS / 60, slow: s.slow, small: s.small, pacing: s.pacing, clues: d ? d.clues : null, deep: d ? d.deep : null, frameGen: w.frameGen }];
+  watchStutters(w, s, d) {
+    const mine = [{ id: w.id, runIndex: 1, name: 'this watch', minutes: w.durationS / 60, slow: s.slow, small: s.small, pacing: s.pacing, clues: d.clues, deep: d.deep, frameGen: w.frameGen }];
     const list = stutterList(mine, null, Infinity); // all of them: the fixes are counted from it
     for (const r of list.rows) if (r.tip) r.tip = playTip(r.tip);
-    return { ...list, runs: 1, version: w.name, other: null, watch: true, deepError: d && d.deep && !d.deep.ok ? d.deep.error : null, lostMsPerMin: s.lostMsPerMin, refreshHz: w.refreshHz || this.refreshOf({}).hz, refreshGuessed: false };
+    return { ...list, runs: 1, version: w.name, other: null, watch: true, deepError: d.deep && !d.deep.ok ? d.deep.error : null, lostMsPerMin: s.lostMsPerMin };
   }
 
   // One watch's graph and stutter list, shaped like frameGraph's.
@@ -458,7 +459,6 @@ class Service {
       stutters,
       fixes: [...fixes.values()].sort((a, b) => b.stutters - a.stutters),
       baseline: null,
-      otherRuns: 0,
     };
   }
 
@@ -631,11 +631,13 @@ class Service {
   }
 
   /**
-   * The benchmark tests of one driver, newest first, for its Tests list:
-   * when, what ran, how many runs counted, and whether it's left out.
+   * The tests of one driver, newest first, for its Tests list: when, what ran,
+   * how many runs counted, and whether it's left out. A stability test on its
+   * own, or a test that never got to a counted run, is there for its log.
    */
   testsFor(version) {
     const runs = this.db.listRuns().filter((r) => r.driverVersion === version && !r.isWarmup);
+    const legs = new Set(this.db.listStabilityLegs(version).map((l) => l.sessionId));
     return this.db.listSessions().filter((s) => s.driverVersion === version)
       .map((s) => {
         const mine = runs.filter((r) => r.sessionId === s.id);
@@ -644,10 +646,10 @@ class Service {
           benches: [...new Set(mine.map((r) => r.benchName))],
           counted: mine.filter((r) => r.valid && !r.capped && !r.leftOut).length,
           capped: mine.filter((r) => r.valid && r.capped).length,
-          logLines: s.logLines,
+          logLines: s.logLines, legs: legs.has(s.id),
         };
       })
-      .filter((t) => t.benches.length)
+      .filter((t) => t.benches.length || t.logLines)
       .reverse();
   }
 

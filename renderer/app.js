@@ -18,7 +18,6 @@ const state = {
   progress: null,
   live: null,
   eta: null,          // { startedAt, endAt } of the running test, from the main process
-  runTimer: null,
   log: [],
   logFrom: null,        // { startedAt }: the log shown is the last test's, saved
   whatsNew: null,       // { entries } for the leaderboard's card
@@ -125,8 +124,8 @@ function stabilityBadge(s) {
 
 const fmtClock = (s) => {
   if (!Number.isFinite(s)) return '—';
-  const m = Math.floor(s / 60);
-  return `${m}:${String(Math.round(s % 60)).padStart(2, '0')}`;
+  const t = Math.round(s);
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
 };
 
 function folderEntry(version) {
@@ -149,7 +148,8 @@ async function refreshState() {
 async function refreshLeaderboard() {
   state.lb = await api.leaderboard();
 }
-const rerank = async () => { await refreshState(); await refreshLeaderboard(); renderLeaderboard(); };
+// The baseline or the weights changed: the retest card and the Driver folder show them too.
+const rerank = async () => { await refreshState(); await refreshLeaderboard(); renderLeaderboard(); renderTest(); renderDrivers(); };
 
 async function refreshFolder() {
   try {
@@ -232,10 +232,10 @@ function renderLeaderboard() {
     const drifted = driftsFor(lb, r.version);
     if (drifted.length) tags.push(`<span class="badge warn" title="${esc(drifted.map(driftLine).join('\n'))}">Changed</span>`);
     if (r.status === 'needs-test') {
-      const hasStab = r.stability !== 'untested' || state.expanded.has(r.version);
-      html += `<tr class="dim ${hasStab ? 'clickable' : ''}" ${hasStab ? `data-expand="${esc(r.version)}"` : ''}><td>–</td><td>${esc(r.version)} &nbsp;${tags.join(' ')}</td>
+      const opens = r.stability !== 'untested' || r.logged || state.expanded.has(r.version);
+      html += `<tr class="dim ${opens ? 'clickable' : ''}" ${opens ? `data-expand="${esc(r.version)}"` : ''}><td>–</td><td>${esc(r.version)} &nbsp;${tags.join(' ')}</td>
         <td class="num" colspan="4"><span class="badge">Needs 1 benchmark test</span></td><td>${stabilityBadge(r.stability)}</td><td class="num">0</td></tr>`;
-      if (state.expanded.has(r.version)) html += `<tr class="detail"><td colspan="8"><div data-stability="${esc(r.version)}" class="small faint">Loading stability…</div></td></tr>`;
+      if (state.expanded.has(r.version)) html += `<tr class="detail"><td colspan="8"><div data-stability="${esc(r.version)}" class="small faint">Loading stability…</div><div data-tests="${esc(r.version)}" class="small faint">Loading tests…</div></td></tr>`;
       continue;
     }
     const open = state.expanded.has(r.version);
@@ -367,9 +367,7 @@ function bindLeaderboard() {
   const sel = $('#baseline');
   if (sel) sel.onchange = async () => {
     await api.updateSettings({ baseline: sel.value });
-    await refreshState();
-    await refreshLeaderboard();
-    renderLeaderboard();
+    await rerank();
   };
   document.querySelectorAll('[data-expand]').forEach((tr) => {
     tr.onclick = () => {
@@ -535,10 +533,16 @@ const missingTools = () => {
   return a ? Object.keys(a.toolDownloads || {}).filter((k) => !a.tools[k]) : [];
 };
 
+// 7-Zip was just found: the installers it was needed for are checked now.
+function sevenZipFound(before) {
+  if (before.includes('sevenZip') && state.app.tools.sevenZip) refreshFolder().then(renderDrivers);
+}
+
 async function rescanTools(report) {
   const before = missingTools();
   const r = await api.rescanTools();
   if (r.changed) await refreshState();
+  sevenZipFound(before);
   if (report) {
     const found = before.filter((k) => state.app.tools[k]).map((k) => state.app.toolDownloads[k].name);
     const still = missingTools().map((k) => state.app.toolDownloads[k].name);
@@ -556,8 +560,9 @@ function bindToolButtons(root) {
     b.onclick = async (e) => {
       e.preventDefault();
       e.stopPropagation();
+      const before = missingTools();
       const st = await api.chooseTool(b.dataset.tool);
-      if (st) { state.app = st; render(); }
+      if (st) { state.app = st; sevenZipFound(before); render(); }
     };
   });
   root.querySelectorAll('[data-rescan]').forEach((b) => {
@@ -565,12 +570,22 @@ function bindToolButtons(root) {
   });
 }
 
-// Look for tools again when you come back to the window.
+// Coming back to the window: look for missing tools again, and for a driver
+// installed since (not while a game is watched).
 let rescanBusy = false;
 window.addEventListener('focus', async () => {
-  if (rescanBusy || !state.app || state.running || missingTools().length === 0) return;
+  if (rescanBusy || !state.app || state.running) return;
   rescanBusy = true;
-  try { await rescanTools(false); } finally { rescanBusy = false; }
+  try {
+    if (missingTools().length) await rescanTools(false);
+    if ((await api.watchState()).phase !== 'idle') return;
+    const { driver } = await api.state();
+    if (state.running || driver?.version === state.app.driver?.version) return;
+    await refreshState();
+    renderLeaderboard();
+    renderTest();
+    renderDrivers();
+  } finally { rescanBusy = false; }
 });
 
 const toolName = (key) => (state.app && state.app.toolDownloads && state.app.toolDownloads[key] ? state.app.toolDownloads[key].name : key);
@@ -688,7 +703,7 @@ function renderTest() {
     <div class="card"><div class="row-between" style="margin-bottom:8px"><span class="small muted">Test settings</span><button class="btn small quiet" data-goto="settings">${icon('sliders')}Change</button></div>
     <dl class="kv"><dt>Resolution</dt><dd>${s.width} × ${s.height}</dd>
     <dt>Test length</dt><dd><select id="test-length" ${state.running ? 'disabled' : ''}><option value="standard" ${s.testLength === 'quick' ? '' : 'selected'}>Standard</option><option value="quick" ${s.testLength === 'quick' ? 'selected' : ''}>Quick (shorter FurMark runs)</option></select></dd>
-    <dt>Runs</dt><dd>${s.minRuns} per benchmark${s.maxRuns > s.minRuns ? `, up to ${s.maxRuns} if results vary` : ''}</dd>
+    <dt>Runs</dt><dd>${s.minRuns} per benchmark${s.minRuns === 3 ? ' (FurMark and Heaven stop at 2 that match)' : ''}${s.maxRuns > s.minRuns ? `, up to ${s.maxRuns} if results vary` : ''}</dd>
     <dt>Run length</dt><dd>FurMark ${seconds(a.lengths.runDurationS)}, the others run in full</dd>
     <dt>Warm-up</dt><dd>${a.lengths.warmupDurationS ? `${seconds(a.lengths.warmupDurationS)}, once at the start` : 'None'}</dd></dl></div>
     <div class="card go late" id="actionbar">`;
@@ -948,8 +963,14 @@ function renderDrivers() {
     <div class="row-gap" style="margin-top:12px"><button class="btn" id="choose-folder">${folder ? 'Change folder' : 'Choose folder'}</button>${folder ? '<button class="btn" id="rescan">Rescan</button>' : ''}</div></div></aside></div>`;
   el.innerHTML = html;
   $('#choose-folder').onclick = async () => {
-    const res = await api.chooseDriverFolder();
-    if (res) { state.folder = res; await refreshState(); await refreshLeaderboard(); render(); }
+    try {
+      const res = await api.chooseDriverFolder();
+      if (!res) return;
+      state.folder = res;
+    } catch { await refreshFolder(); } // the check failed: the page says why
+    await refreshState();
+    await refreshLeaderboard();
+    render();
   };
   const rescan = $('#rescan');
   if (rescan) rescan.onclick = async () => { rescan.disabled = true; await refreshFolder(); await refreshLeaderboard(); render(); };
@@ -1095,9 +1116,13 @@ function renderSettings() {
     ['Updates', `<div class="card row-between" id="updater-card">${updaterHtml()}</div>`],
   ];
   if (!a.packaged) sections.push(['Desktop shortcut', `<div class="card row-between" id="shortcut-card">${shortcutHtml()}</div>`]);
+  // Numbers typed but not saved yet stay through a redraw (a theme picked, a tool found).
+  const typed = [...el.querySelectorAll('input[type=number]')].filter((i) => i.value !== i.defaultValue).map((i) => [i.id, i.value]);
   el.innerHTML = `<h1>Settings</h1><p class="sub">Changes apply to your next test.</p>
     <div class="set-cols"><nav class="set-nav">${sections.map(([name]) => `<button>${name}</button>`).join('')}</nav>
     <div>${sections.map(([name, body, btn = '']) => `<section class="set"><div class="section-head"><h2>${name}</h2>${btn}</div>${body}</section>`).join('')}</div></div>`;
+
+  for (const [id, v] of typed) $(`#${id}`).value = v;
 
   // The list on the left: jumps to a section, and marks the one you're at.
   const main = $('main');
@@ -1147,6 +1172,7 @@ function renderSettings() {
   $('#reset-weights').onclick = async () => {
     await saveSettings({ weights: null });
     await rerank();
+    weightInputs.forEach((i) => { i.value = i.defaultValue; }); // typed weights aren't kept
     renderSettings();
     say($('#weights-msg'), 'Back to the default weights.', true);
   };
@@ -1163,16 +1189,23 @@ function renderSettings() {
     const msg = $('#settings-msg');
     if (Object.values(patch).some((v) => !Number.isFinite(v) || v <= 0)) return say(msg, 'Fill in every field with a number.');
     if (patch.runDurationS < 15) return say(msg, 'Runs need to be at least 15 seconds.');
-    if (patch.maxRuns < patch.minRuns) patch.maxRuns = patch.minRuns;
+    if (patch.maxRuns < patch.minRuns) $('#s-max').value = patch.maxRuns = patch.minRuns;
     await saveSettings(patch);
     say(msg, 'Saved', true);
+    await refreshState(); // the lengths and times the next test uses
     renderTest();
   };
 }
 
+// Each page comes back where you left it.
+const scrolled = {};
 function showPage(name) {
+  const main = $('main');
+  const from = $('.page.active').id;
+  scrolled[from] = main.scrollTop;
   document.querySelectorAll('.nav').forEach((n) => n.classList.toggle('active', n.dataset.page === name));
   document.querySelectorAll('.page').forEach((p) => p.classList.toggle('active', p.id === `page-${name}`));
+  if (from !== `page-${name}`) main.scrollTop = scrolled[`page-${name}`] || 0;
   if (name === 'stutters') renderStutters();
   if (name === 'intro') import('./intro.js').then((m) => m.renderIntro()); // loaded the first time it opens
 }
@@ -1226,6 +1259,7 @@ api.onProgress(async (p) => {
     renderLeaderboard();
     renderDrivers();
     renderTest();
+    renderStutters();
     return;
   }
   const st = $('#run-status');
@@ -1281,4 +1315,4 @@ refreshAll().then(async () => {
 });
 
 // For graph.js, details.js, stutterpage.js and intro.js (loaded later; the same module, so the same state).
-export { state, api, esc, fmt, icon, notice, BAR_METRICS, signed, smoothCells, fmtRate, STUTTER_TIP, STEADY_TIP, renderLeaderboard, renderTest, refreshState, bindGraphButtons, stabilityBadge, fmtClock, say, openStutters, showPage, weightsText };
+export { state, api, esc, fmt, icon, notice, BAR_METRICS, signed, smoothCells, fmtRate, STUTTER_TIP, STEADY_TIP, renderLeaderboard, renderTest, renderDrivers, refreshState, bindGraphButtons, stabilityBadge, fmtClock, say, openStutters, showPage, weightsText };

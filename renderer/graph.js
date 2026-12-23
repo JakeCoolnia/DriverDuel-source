@@ -58,7 +58,7 @@ export function drawGraph(el, g, sel, how) {
   const w = g.watch;
   const sub = w
     ? `${w.driverVersion ? `Driver ${esc(w.driverVersion)} · ` : ''}${esc(new Date(w.startedAt).toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }))} · ${esc(lengthText(w.durationS))} played${w.pauses.length ? ` · ${esc(plural(w.pauses.length, 'pause'))} of 2 s or more (loading screens, menus, the game in the background) left out` : ''}${w.endedHow === 'limit' ? ' · stopped after 4 hours' : ''}`
-    : `${esc(name(g))}: ${esc(runText(g))}${sel.runId == null ? ' (the run closest to its median 1% low)' : ''}${g.baseline ? ` · compared with ${esc(name(g.baseline))}: ${esc(runText(g.baseline))}` : ''}`;
+    : `${esc(name(g))}: ${esc(runText(g))}${sel.runId !== g.run.id ? ' (the run closest to its median 1% low)' : ''}${g.baseline ? ` · compared with ${esc(name(g.baseline))}: ${esc(runText(g.baseline))}` : ''}`;
   const table = w ? watchTable(g) : `<table class="compact"><thead><tr><th>Driver</th><th class="num">Avg</th><th class="num">1% low</th><th class="num">0.1% low</th><th class="num">Min</th><th class="num">Max</th><th class="num">Slowest<br>frame</th><th class="num" title="Frames that took over 2.5× as long as the run’s typical frame, scene changes included">Spikes</th><th class="num" title="${esc(STUTTER_TIP)}">Stutters<br>/ min</th><th class="num" title="${esc(STEADY_TIP)}">Steady</th><th class="num" title="${esc(LOST_TIP)}">Time<br>lost</th><th class="num">Frames</th></tr></thead><tbody>
     ${both.map((x, i) => `<tr><td><i class="key" style="background:${SERIES[i]}"></i>${esc(name(x))}</td><td class="num">${fmt(x.run.avgFps)}</td><td class="num">${fmt(x.run.p1Low)}</td><td class="num">${fmt(x.run.p01Low)}</td>
       <td class="num">${fmt(x.run.minFps)}</td><td class="num">${fmt(x.run.maxFps)}</td><td class="num">${fmt(x.run.longestFrameMs)} ms</td><td class="num">${x.run.spikes ?? '—'}</td>${smoothCells(x.smooth)}<td class="num">${x.smooth ? lostText(x.smooth.lostMsPerMin) : '—'}</td><td class="num">${x.run.frames ?? '—'}</td></tr>`).join('')}</tbody></table>`;
@@ -199,7 +199,6 @@ function causesTable(both, name) {
   return `<h3>Likely causes of slow frames</h3><p class="small faint">Strong clues, not proof. The stutters’ slow frames (the marks on the chart), each with one label, checked in this order: ${w ? '' : 'benchmark scene, first run only, '}${both.some((x) => x.smooth?.slow.some((f) => f.label === 'deep')) ? 'deep trace (likely), ' : ''}clock drop, GPU, game/CPU.</p>
     <table class="compact causes"><thead><tr><th>Driver</th><th>Likely cause</th><th class="num">Slow frames</th><th>Details</th></tr></thead><tbody>${rows}</tbody></table>${note}`;
 }
-
 
 // --- Stutters (shared/stutters.cjs builds the list) ---
 

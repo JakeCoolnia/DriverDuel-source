@@ -176,3 +176,29 @@ test('driver folder: a big one is checked in batches, and files are checked agai
   assert.equal(asked.length, 3, 'the files themselves aren’t checked twice');
   db.close();
 });
+
+test('two counted runs that match need no third: FurMark and Heaven only, not a retest or a longer set', async () => {
+  const db = openDb();
+  const r = runner(db);
+  let results = [];
+  r.runOnce = async (_b, base) => ({ ...base, valid: true, ...results.shift() });
+  const run = async (id, list, settings = {}, item = undefined) => {
+    results = list.map(([avgFps, p1Low, p01Low]) => ({ avgFps, p1Low, p01Low }));
+    const had = results.length;
+    const { getBenchmark } = require('../main/benchmarks.cjs');
+    r.cooldown = r.leftAlone = async () => {};
+    await r.runBenchmark(getBenchmark(id), 1, { version: '617.14' }, { width: 2560, height: 1440, warmupDurationS: 0, runDurationS: 10, minRuns: 3, maxRuns: 5, noisyPct: 3, cooldownS: 0, ...settings }, item);
+    return had - results.length;
+  };
+  const same = [[100, 80, 60], [100.5, 80.4, 61], [100, 80, 60], [100, 80, 60], [100, 80, 60], [100, 80, 60], [100, 80, 60]];
+  assert.equal(await run('furmark-gl', same), 2);
+  assert.equal(await run('heaven', same), 2);
+  assert.equal(await run('superposition', same), 3);
+  assert.equal(await run('furmark-gl', same, { minRuns: 5 }), 5, 'more counted runs asked for');
+  assert.equal(await run('furmark-gl', same, {}, { width: 2560, height: 1440, set: undefined }), 3, 'a retest');
+  const off = (k, by) => same.map((x, i) => x.map((v, j) => (i === 1 && j === k ? v * by : v)));
+  assert.equal(await run('furmark-gl', off(0, 1.012)), 3, 'average 1.7% apart');
+  assert.equal(await run('furmark-gl', off(1, 1.012)), 3, '1% low 1.7% apart');
+  assert.equal(await run('furmark-gl', off(2, 1.03)), 3, '0.1% low 4.7% apart');
+  db.close();
+});

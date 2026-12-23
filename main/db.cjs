@@ -49,8 +49,8 @@ CREATE TABLE IF NOT EXISTS session_logs (session_id INTEGER NOT NULL, at INTEGER
 CREATE TABLE IF NOT EXISTS watches (
   id INTEGER PRIMARY KEY AUTOINCREMENT, started_at INTEGER NOT NULL, ended_at INTEGER, exe TEXT, name TEXT,
   driver_version TEXT, gpu_name TEXT, ended_how TEXT, duration_s REAL, frames INTEGER,
-  avg_fps REAL, p1_low REAL, p01_low REAL, steady_pct REAL, smooth_gpu INTEGER, refresh_hz REAL, present_mode TEXT, detect_v INTEGER, temp_max REAL,
-  frame_times BLOB, slow_frames TEXT, pacing TEXT, pauses TEXT, clues TEXT, deep TEXT, frame_gen INTEGER
+  avg_fps REAL, p1_low REAL, p01_low REAL, steady_pct REAL, smooth_gpu INTEGER, refresh_hz REAL, present_mode TEXT, detect_v INTEGER, temp_max REAL, frame_gen INTEGER,
+  pauses TEXT, slow_frames TEXT, pacing TEXT, clues TEXT, deep TEXT, frame_times BLOB
 );
 CREATE INDEX IF NOT EXISTS session_logs_session ON session_logs(session_id);
 `;
@@ -385,8 +385,17 @@ class ResultsDb {
     return Number(this.db.prepare(sql).run(...values).lastInsertRowid);
   }
 
-  // Every watch (or one), newest first, without frame times and other long columns.
+  // Every watch (or one), newest first, without frame times and other long
+  // columns. Kept until something in the database changes, here (as listRuns)
+  // or through another connection.
   listWatches(id = null) {
+    if (id !== null) return this.readWatches(id);
+    const stamp = `${this.db.prepare('SELECT total_changes() AS n').get().n} ${this.db.prepare('PRAGMA data_version').get().data_version}`;
+    if (!this.watchesCache || this.watchesCache.stamp !== stamp) this.watchesCache = { stamp, rows: this.readWatches(null) };
+    return this.watchesCache.rows.map((w) => ({ ...w }));
+  }
+
+  readWatches(id) {
     const cols = Object.entries(WATCH_COLUMNS).filter(([k]) => !WATCH_BIG.includes(k));
     const sql = `SELECT id, ${cols.map(([, c]) => c).join(', ')} FROM watches ${id === null ? '' : 'WHERE id = ?'} ORDER BY started_at DESC`;
     const rows = id === null ? this.db.prepare(sql).all() : this.db.prepare(sql).all(id);
@@ -403,9 +412,9 @@ class ResultsDb {
     return this.listWatches(Number(id))[0] || null;
   }
 
-  // A watch's long columns: frameTimes, slowFrames, pacing, clues, deep.
-  watchData(id) {
-    const row = this.db.prepare('SELECT frame_times, slow_frames, pacing, clues, deep FROM watches WHERE id = ?').get(Number(id));
+  // A watch's long columns: frameTimes (empty with frames: false), slowFrames, pacing, clues, deep.
+  watchData(id, { frames = true } = {}) {
+    const row = this.db.prepare(`SELECT ${frames ? 'frame_times, ' : ''}slow_frames, pacing, clues, deep FROM watches WHERE id = ?`).get(Number(id));
     if (!row) return null;
     const buf = row.frame_times;
     return {
@@ -471,11 +480,6 @@ class ResultsDb {
 
   markUnfinishedSessions() {
     this.db.prepare("UPDATE sessions SET status = 'interrupted', ended_at = COALESCE(ended_at, started_at) WHERE status = 'running'").run();
-  }
-
-  // First time each driver version finished a counted run.
-  firstTested() {
-    return this.db.prepare('SELECT driver_version AS version, MIN(started_at) AS at FROM runs WHERE is_warmup = 0 AND valid = 1 GROUP BY driver_version').all();
   }
 }
 

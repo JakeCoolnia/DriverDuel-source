@@ -41,6 +41,14 @@ const DEFAULTS = {
   cooldownS: 5,
 };
 
+// Two counted runs this close need no third: 32 of 38 saved sets of three would
+// have stopped here, moving the score by at most 0.3%. Not for Superposition, a
+// retest, or a different number of counted runs in Settings.
+function matching(a, b) {
+  const within = (k, pct) => spreadPct([a[k], b[k]]) <= pct;
+  return within('avgFps', 1) && within('p1Low', 1) && within('p01Low', 3);
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // After a benchmark closes, PresentMon (following its process) ends by itself,
@@ -565,6 +573,10 @@ class Runner extends EventEmitter {
     let failsInARow = 0;
     const maxAttempts = s.maxRuns + 2;
     while (attempts < maxAttempts) {
+      if (good.length === 2 && s.minRuns === DEFAULTS.minRuns && bench.id !== 'superposition' && !item.width && matching(good[0], good[1])) {
+        this.log(`${name}: the first two runs match, so no third is needed`);
+        break;
+      }
       if (good.length >= s.minRuns) {
         const spread = Math.max(spreadPct(good.map((r) => r.avgFps)), spreadPct(good.map((r) => r.p1Low)));
         if (spread <= s.noisyPct || good.length >= s.maxRuns) {

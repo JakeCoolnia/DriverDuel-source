@@ -1,7 +1,7 @@
 // What an open driver on the Leaderboard shows below its benchmarks: stability
 // tests, tests (leave out, delete, log) and runs. Loaded the first time a
 // driver opens (app.js bindLeaderboard), so the window starts with less code.
-import { state, api, esc, fmt, icon, renderLeaderboard, renderTest, refreshState, bindGraphButtons, stabilityBadge, fmtClock, say } from './app.js';
+import { state, api, esc, fmt, icon, renderLeaderboard, renderTest, renderDrivers, refreshState, bindGraphButtons, stabilityBadge, fmtClock, say } from './app.js';
 
 const LEG_RESULT = {
   pass: ['good', 'Passed'], warn: ['warn', 'Warning'], fail: ['bad', 'Failed'], cancelled: ['', 'Stopped'],
@@ -74,13 +74,13 @@ export async function loadTestsInto(version) {
   if (!el.isConnected) return;
   if (!tests.length) { el.textContent = ''; return; }
   el.className = '';
-  const STATUS = { done: '', cancelled: 'stopped by you', stopped: 'stopped', failed: 'failed', error: 'error', invalid: 'driver changed, not counted', running: 'running' };
+  const STATUS = { done: '', cancelled: 'stopped by you', stopped: 'stopped', failed: 'failed', error: 'error', invalid: 'driver changed, not counted', running: 'running', interrupted: 'interrupted: the app or PC closed' };
   el.innerHTML = `<h2 style="margin-top:16px">Tests</h2><div class="small faint" style="margin:-4px 0 8px">Leave out a test that ran with something else using the PC. Its runs stay saved and listed, but don’t count toward the scores or charts; you can count it again any time. Delete removes its runs for good.</div>
     <table><thead><tr><th>When</th><th>Benchmarks</th><th class="num">Counted runs</th><th></th></tr></thead><tbody>${tests.map((t) => `<tr class="${t.excluded ? 'dim' : ''}" data-test-row="${t.id}">
       <td>${esc(new Date(t.startedAt).toLocaleString())}${STATUS[t.status] ? ` <span class="faint small">${esc(STATUS[t.status])}</span>` : ''}</td>
-      <td class="small">${t.benches.map(esc).join(', ')}</td>
+      <td class="small">${t.benches.map(esc).join(', ') || `<span class="faint">${t.legs ? 'Stability test' : 'No counted runs'}</span>`}</td>
       <td class="num">${t.counted}${t.capped ? ` <span class="faint small">+${t.capped} capped</span>` : ''}</td>
-      <td style="text-align:right">${t.excluded ? '<span class="badge warn">Left out</span> ' : ''}${t.logLines ? `<button class="btn small quiet ${state.openLog === t.id ? 'on' : ''}" data-log-open="${t.id}">Log</button>` : '<span class="faint small" title="Saved from 1.0.7 on">no log</span>'} <button class="btn small" data-exclude-test="${t.id}" data-excluded="${t.excluded ? 1 : 0}" ${state.running ? 'disabled' : ''}>${t.excluded ? 'Count again' : 'Leave out'}</button> ${delBtn('test', t.id)}</td></tr>`).join('')}</tbody></table><div data-log-panel></div>`;
+      <td style="text-align:right">${t.excluded ? '<span class="badge warn">Left out</span> ' : ''}${t.logLines ? `<button class="btn small quiet ${state.openLog === t.id ? 'on' : ''}" data-log-open="${t.id}">Log</button>` : '<span class="faint small" title="Saved from 1.0.7 on">no log</span>'} ${!t.benches.length ? '' : `<button class="btn small" data-exclude-test="${t.id}" data-excluded="${t.excluded ? 1 : 0}" ${state.running ? 'disabled' : ''}>${t.excluded ? 'Count again' : 'Leave out'}</button>`} ${t.benches.length || !t.legs ? delBtn('test', t.id) : ''}</td></tr>`).join('')}</tbody></table><div data-log-panel></div>`;
   el.querySelectorAll('[data-log-open]').forEach((b) => {
     b.onclick = (e) => { e.stopPropagation(); const id = Number(b.dataset.logOpen); state.openLog = state.openLog === id ? null : id; loadTestsInto(version); };
   });
@@ -109,6 +109,7 @@ async function changed(p) {
   await p;
   state.lb = await api.leaderboard();
   renderLeaderboard();
+  renderDrivers();
   refreshState().then(renderTest);
 }
 
@@ -137,12 +138,13 @@ export async function loadRunsInto(version) {
   const n = state.allRuns.has(version) ? Infinity : 12;
   const uncapped = all.filter((x) => !x.capped);
   const runs = uncapped.slice(-n).reverse();
-  const capped = all.filter((x) => x.capped).slice(-n).reverse();
+  const allCapped = all.filter((x) => x.capped);
+  const capped = allCapped.slice(-n).reverse();
   if (runs.length === 0 && capped.length === 0) { el.textContent = ''; return; }
   el.className = '';
   el.innerHTML = (runs.length ? runsTable(n === Infinity ? 'All runs' : 'Latest runs', runs, version, 'Leave out a run to drop it from the scores and charts; it stays listed here with its numbers and graph.') : '')
-    + (uncapped.length > 12 ? `<button class="btn small" data-all-runs style="margin-top:8px">${n === Infinity ? 'Show the latest 12' : `Show all ${uncapped.length} runs`}</button>` : '')
-    + (capped.length ? runsTable('Capped runs', capped, version, 'Frame-capped (low GPU load or FPS stuck at your refresh rate), so kept apart and not scored.') : '');
+    + (capped.length ? runsTable('Capped runs', capped, version, 'Frame-capped (low GPU load or FPS stuck at your refresh rate), so kept apart and not scored.') : '')
+    + (Math.max(uncapped.length, allCapped.length) > 12 ? `<button class="btn small" data-all-runs style="margin-top:8px">${n === Infinity ? 'Show the latest 12' : `Show all ${uncapped.length + allCapped.length} runs`}</button>` : '');
   bindGraphButtons(el);
   bindDelete(el);
   const more = el.querySelector('[data-all-runs]');

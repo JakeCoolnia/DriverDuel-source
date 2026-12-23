@@ -192,6 +192,7 @@ async function startWatch(q) {
     watch.live = await api.watchStart(q);
   } catch (err) {
     watch.error = err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+    watch.live = await api.watchState(); // not watching after all
   }
   redrawCard();
 }
@@ -250,12 +251,12 @@ async function watchDrill(el, scroll = false) {
   try { g = await api.watchGraph(id); } catch (err) { box.innerHTML = `<div class="small down">Couldn’t load frame times: ${esc(err.message)}</div>`; return; }
   if (state.watchSel !== id || !box.isConnected) return;
   if (!g) { box.innerHTML = ''; return; }
-  const sel = { runId: g.run.id, focus: state.watchFocus || null };
-  drawGraph(box, g, sel, {
+  const draw = () => drawGraph(box, g, { runId: g.run.id, focus: state.watchFocus || null }, {
     list: true,
     close: () => { state.watchSel = null; hideTip(); el.querySelectorAll('tr.watch-row.active').forEach((tr) => tr.classList.remove('active')); box.innerHTML = ''; },
-    pick: (next) => { state.watchFocus = next.focus; hideTip(); watchDrill(el); },
+    pick: (next) => { state.watchFocus = next.focus; hideTip(); draw(); }, // the same watch: nothing to load again
   });
+  draw();
   if (scroll) box.scrollIntoView({ block: 'start', behavior: 'smooth' });
 }
 
@@ -272,7 +273,7 @@ api.onWatchState((s) => {
 api.onWatchEnd((e) => {
   watch.error = e.error || null;
   watch.ended = e.error ? null : e.id ? `Saved the watch of ${e.name}: its graph and every stutter are below.` : null;
-  if (e.id) state.watchSel = e.id;
+  if (e.id) { state.watchSel = e.id; state.watchFocus = null; }
   if (document.querySelector('#page-stutters.active')) renderStutterPage();
   else redrawCard();
 });

@@ -11,6 +11,15 @@ const empty = () => ({ dpc: [], isr: [], cs: [], disk: [], hf: [], sc: [], gap: 
 // A 40 ms stutter from 1000 to 1040 ms where frames usually take 7 ms: 33 ms extra.
 const W = { from: 1000, to: 1040, extraMs: 33, gamePid: 50 };
 
+test('a program that had closed is not something to close', () => {
+  const d = empty();
+  d.cs.push({ at: 1005, ms: 25, pid: 4321 });
+  const [a] = deepCauses(d, W);
+  assert.deepEqual([a.kind, a.cause, a.tip], ['cpu', 'CPU taken: process 4321', null]);
+  d.names[4321] = 'steam';
+  assert.match(deepCauses(d, W)[0].tip, /Close steam/);
+});
+
 test('driver interrupts: likely when they fill half the extra time, possible for a fifth; by driver file, with its kind and tip', () => {
   const d = empty();
   d.dpc.push({ at: 1020, ms: 12, module: 'Netwtw14.sys' }, { at: 1030, ms: 6, module: 'Netwtw14.sys' });

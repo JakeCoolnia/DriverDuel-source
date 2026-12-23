@@ -81,4 +81,4 @@ ConvertTo-Json -InputObject @($r) -Compress -Depth 2`;
   }
 }
 
-module.exports = { readEvents, stabilityEvents, watchdogDumps, activityEvents };
+module.exports = { stabilityEvents, activityEvents };

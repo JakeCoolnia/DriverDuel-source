@@ -59,7 +59,7 @@ function driftBetweenSessions(runs) {
     const first = earlier[0];
     out.push({
       version: first.driverVersion, benchKey: first.benchKey, benchName: first.benchName, pct, worst, noise,
-      earlierAt: lastAt(earlier), latestAt: lastAt(latest), latestSession: latest[0].sessionId,
+      latestAt: lastAt(latest), latestSession: latest[0].sessionId,
     });
   }
   return out.sort((a, b) => Math.abs(b.worst) - Math.abs(a.worst));
@@ -106,4 +106,4 @@ function normalizeRemindDays(v) {
   return REMIND_CHOICES.includes(n) ? n : DEFAULT_REMIND_DAYS;
 }
 
-module.exports = { driftCheck, driftBetweenSessions, normalizeRemindDays, DEFAULT_REMIND_DAYS, REMIND_CHOICES, MIN_DRIFT_PCT };
+module.exports = { driftCheck, driftBetweenSessions, normalizeRemindDays, REMIND_CHOICES };

@@ -179,6 +179,29 @@ test('labels: only the first run stuttering = shaders being built (first run onl
   assert.ok(even[0].slow.every((s) => s.label === 'unknown'));
 });
 
+test('first run only: never said of run 2 when run 1 was left out', () => {
+  const runs = [2, 3].map((index) => {
+    const ft = steadyRun(20, 4, index);
+    if (index === 2) for (const s of [2, 4, 7, 11]) slowAt(ft, s, 30);
+    return { index, analysis: analyzeRun(ft) };
+  });
+  assert.deepEqual(labelRuns(runs)[0].slow.map((s) => s.label), ['unknown', 'unknown', 'unknown', 'unknown']);
+});
+
+test('each slow frame gets the clock reading nearest to it, within 0.75 s', () => {
+  const ft = steadyRun(60, 4, 1);
+  for (const s of [3, 3.1, 20, 41.3, 55]) slowAt(ft, s, 40);
+  // A reading every 0.5 s, none from 18 to 22 s; the clock value is its time.
+  const clockSamples = Array.from({ length: 120 }, (_, i) => ({ atS: i / 2 + 0.01, clock: 1000 + i, reasons: null })).filter((c) => c.atS < 18 || c.atS > 22);
+  const { slow } = analyzeRun(ft, { clockSamples });
+  assert.equal(slow.length, 5);
+  for (const f of slow) {
+    const near = clockSamples.filter((c) => Math.abs(c.atS - f.atS) <= 0.75).sort((a, b) => Math.abs(a.atS - f.atS) - Math.abs(b.atS - f.atS))[0];
+    assert.equal(f.clock, near ? near.clock : null, `at ${f.atS} s`);
+  }
+  assert.equal(slow[2].clock, null);
+});
+
 test('one run alone: no benchmark-scene or first-run labels', () => {
   const ft = steadyRun(10);
   slowAt(ft, 5, 30);

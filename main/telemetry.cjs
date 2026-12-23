@@ -92,10 +92,9 @@ function startSampler() {
         powerAvg: avg('power'),
         utilAvg: avg('util'),
         throttle: [...reasonSet].join(', ') || null,
-        samples: use.length,
       };
     },
   };
 }
 
-module.exports = { startSampler, decodeReasons };
+module.exports = { startSampler };

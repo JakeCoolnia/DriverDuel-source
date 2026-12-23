@@ -66,8 +66,8 @@ export async function teststress() {
     await c.check('300 page switches while a test records, then the live view is still right', async () => {
       await click('#start-test');
       await until(page, recording, 30000, 'recording');
-      await page.eval(`const pages = ['leaderboard', 'test', 'drivers', 'settings'];
-        for (let i = 0; i < 300; i++) document.querySelector('[data-page="' + pages[i % 4] + '"]').click(); return true;`);
+      await page.eval(`const pages = ['leaderboard', 'test', 'drivers', 'settings', 'stutters', 'intro'];
+        for (let i = 0; i < 300; i++) document.querySelector('.nav[data-page="' + pages[i % pages.length] + '"]').click(); return true;`);
       await click('[data-page="test"]');
       assert.equal(await page.eval("return document.querySelectorAll('.page.active').length"), 1);
       await until(page, recording, 5000, 'recording still shown');

@@ -166,7 +166,7 @@ function stream({ presentmon, pid, onFrame, onSpawn, session = `${SESSION}Stress
       const msg = stderr.trim();
       let error = null;
       if (!parser.hasHeader) error = /access|denied|elevat|administrator|privilege/i.test(msg) ? 'PresentMon needs admin rights. Restart the app as administrator.' : (msg || 'PresentMon produced no output');
-      resolve({ code, error, lostEvents: /events were lost/i.test(msg) });
+      resolve({ code, error });
     });
   });
   return { child, done, session, presentmon, get exited() { return exited; } };
@@ -213,4 +213,4 @@ function cleanupSessions(presentmon) {
   }));
 }
 
-module.exports = { stream, csvParser, endStream, cleanupSessions, summarizePresent, describePresent, SESSIONS };
+module.exports = { stream, csvParser, endStream, cleanupSessions, summarizePresent, describePresent };

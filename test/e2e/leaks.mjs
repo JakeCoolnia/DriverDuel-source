@@ -1,6 +1,7 @@
 // Memory-leak check: repeats a full round of using the results pages
 // (expand drivers, open and hover frame-time graphs, switch benchmark,
-// change weights, switch pages, collapse) and measures, after a forced
+// change weights, switch pages, collapse; Stutter Detection with a driver's and
+// a watched game's graph, the Introduction) and measures, after a forced
 // garbage collection, the window's JS heap, DOM nodes and event listeners,
 // and the main process's heap. After warm-up they must stay flat.
 import assert from 'node:assert/strict';
@@ -37,6 +38,15 @@ async function round(page) {
     const open = await page.eval("const d = document.querySelector('tr.detail'); if (d) d.previousElementSibling.click(); return !!d;");
     if (!open) break;
   }
+  await page.eval("document.querySelector('.nav[data-page=\"stutters\"]').click(); return true;");
+  await until(page, "return document.querySelector('#page-stutters tr.pick-row') && document.querySelector('#page-stutters tr.watch-row')");
+  for (const [row, box] of [['tr.pick-row', '#stutter-drill'], ['tr.watch-row', '#watch-drill']]) {
+    await page.eval(`document.querySelector('#page-stutters ${row}').click(); return true;`);
+    await until(page, `return document.querySelector('${box} .graph-card')`);
+    await page.eval(`document.querySelector('#page-stutters ${row}').click(); return true;`); // closed again
+    await until(page, `return !document.querySelector('${box}').childElementCount`);
+  }
+  await page.eval("document.querySelector('.nav[data-page=\"intro\"]').click(); return true;");
   await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 });
   await wait(200);
 }

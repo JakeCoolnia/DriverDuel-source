@@ -417,4 +417,4 @@ function warmupMinutes(bench, s) {
   return s.warmupDurationS !== 0 ? stepSeconds(bench, s, s.warmupDurationS) / 60 : 0;
 }
 
-module.exports = { BENCHMARKS, getBenchmark, benchKey, benchLabel, estimateMinutes, warmupMinutes, stepSeconds, HEAVEN, SUPERPOSITION, superpositionMismatch, runPlan, resolveOptions, settingsSummary, normalizeBenchSettings, benchSets, testItems, keyToItem, MAX_SETS };
+module.exports = { BENCHMARKS, getBenchmark, benchKey, benchLabel, estimateMinutes, warmupMinutes, stepSeconds, HEAVEN, superpositionMismatch, runPlan, settingsSummary, normalizeBenchSettings, benchSets, testItems, keyToItem, MAX_SETS };

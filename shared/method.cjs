@@ -14,7 +14,6 @@ const { median, spreadPct } = require('./metrics.cjs');
 const { compareVersions } = require('./version.cjs');
 const { MIN_NOISE_PCT, DEFAULT_WEIGHTS } = require('./scoring.cjs');
 
-const METHOD_NOW = 2;
 const methodOf = (r) => (Number.isFinite(r.method) ? r.method : r.startHow === 'steady' ? 2 : 1);
 const METRIC_WORDS = { avgFps: 'average FPS', p1Low: '1% lows', p01Low: '0.1% lows' };
 
@@ -120,4 +119,4 @@ const METHOD_MARKS = {
 // Under Retest unsure benchmarks, when it includes benchmarks measured the older way.
 const RETEST_AFTER = 'Benchmarks measured the older way: after retesting, leave out their older test (Leaderboard → driver → Tests), or the new runs blend with the old.';
 
-module.exports = { METHOD_NOW, METHOD_MARKS, RETEST_AFTER, methodOf, methodCheck, methodNote };
+module.exports = { METHOD_MARKS, RETEST_AFTER, methodOf, methodCheck, methodNote };

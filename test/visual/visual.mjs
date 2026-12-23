@@ -23,7 +23,7 @@ const { ResultsDb } = createRequire(import.meta.url)('../../main/db.cjs');
 // Run test also its NVIDIA driver and whether the app runs as admin. GitHub's
 // test machines have no tools, no NVIDIA card and run as admin, so there these
 // are taken but not compared (settings-missing-tools still is).
-const PC_SPECIFIC = /^(run-test|settings|run-test-missing-tools|fullscreen-run-test|theme-\w+-(run-test|settings))$/;
+const PC_SPECIFIC = /^(run-test|small-test|settings|run-test-missing-tools|fullscreen-run-test|theme-\w+-(run-test|settings))$/;
 const onCi = !!process.env.CI;
 
 // A fixed resolution: by default it's the monitor's, which differs between PCs.

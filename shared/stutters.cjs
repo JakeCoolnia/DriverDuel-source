@@ -255,7 +255,8 @@ const biggest = (frames) => frames.reduce((b, f) => (SIZE_RANK[f.size] > SIZE_RA
  *   other  the other driver's runs on the same benchmark settings (or null):
  *          { version, runs: [{ minutes, slow }] }
  * Returns { rows, scenes: [{ atS, runs }], more, hasClues, small }; rows are
- * oldest run first, then by time, each { n, runId, runIndex, run, atS, endS,
+ * oldest run first, then by time (at most max: stutters before uneven pacing;
+ * more: the stutters that didn't fit), each { n, runId, runIndex, run, atS, endS,
  * ms, typicalMs, frames, size, label, cause, why, tip }; a 'driver' row covers
  * a spot in several runs (runIds, run names joined); a 'pacing' row is a
  * stretch of uneven pacing (swings, maxSwingMs; ms is its length). Since
@@ -313,12 +314,14 @@ function stutterList(runs, other = null, max = MAX_ROWS) {
   }
   const order = new Map(runs.map((r, i) => [r.id, i]));
   rows.sort((a, b) => (order.get(a.runId) - order.get(b.runId)) || (a.atS - b.atS));
-  const shown = rows.slice(0, max).map((x, i) => ({
+  const stutters = rows.filter((r) => r.label !== 'pacing');
+  const listed = new Set([...stutters, ...rows.filter((r) => r.label === 'pacing')].slice(0, max));
+  const shown = rows.filter((r) => listed.has(r)).map((x, i) => ({
     n: i + 1, ...x, atS: Math.round(x.atS * 100) / 100, endS: Math.round(x.endS * 100) / 100,
     ms: Math.round(x.ms * 10) / 10, typicalMs: x.typicalMs == null ? null : Math.round(x.typicalMs * 100) / 100, cause: x.cause || WORDS[x.label],
   }));
   const small = runs.reduce((n, r) => n + (r.small || 0), 0);
-  return { rows: shown, more: rows.length - shown.length, scenes, hasClues: runs.some((r) => r.clues), small, deep: runs.some((r) => r.deep && r.deep.ok) };
+  return { rows: shown, more: Math.max(0, stutters.length - max), scenes, hasClues: runs.some((r) => r.clues), small, deep: runs.some((r) => r.deep && r.deep.ok) };
 }
 
 module.exports = { busyProgram, stutterList, runClues, classifyActivity, activitySpans, groupFrames, explain, WORDS };

@@ -16,7 +16,7 @@ const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
 const FIRST_CHECK_MS = 15 * 1000;
 
 // `autoUpdater`: only for tests, a stand-in for electron-updater's.
-function createUpdater({ app, isBusy, send, log = () => {}, installOnClose = () => true, autoUpdater: given = null }) {
+function createUpdater({ app, isBusy, send, installOnClose = () => true, autoUpdater: given = null }) {
   let autoUpdater = null;
   const configured = !!given || !!(app.isPackaged && process.resourcesPath && fs.existsSync(path.join(process.resourcesPath, 'app-update.yml')));
   let state = {
@@ -46,7 +46,6 @@ function createUpdater({ app, isBusy, send, log = () => {}, installOnClose = () 
     autoUpdater.on('update-downloaded', (info) => {
       set({ status: 'ready', version: info.version, percent: 100 });
       setImmediate(applySettings); // after electron-updater has set up the install-on-close
-      log(`Update ${info.version} downloaded; it installs ${installOnClose() ? 'when the app closes, or now with' : 'with'} Restart to update.`);
     });
     autoUpdater.on('error', (err) => set({ status: 'error', message: (err && err.message) || 'Update failed' }));
   }

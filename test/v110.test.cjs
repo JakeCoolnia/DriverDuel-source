@@ -165,7 +165,6 @@ test('results file and service: refresh rate and pacing saved; older runs worked
   slowAt(ft2, 15, 30);
   const a2 = analyzeRun(ft2);
   const newId = db.insertRun({ ...base, runIndex: 2, startedAt: 2, ...computeMetrics(ft2), frameTimes: ft2, steadyPct: a2.steadyPct, slowFrames: a2.slow, smoothGpu: false, pacing: a2.pacing, detectV: DETECT_VERSION, refreshHz: 240 });
-  delete db.listRuns; // (no-op guard against a cached prototype method being shadowed)
   db.close();
   let svc;
   try {
@@ -451,7 +450,13 @@ test('the busy-program check skips DriverDuel’s own processes (the deep tracer
     m.watchCpu(['nothing-to-skip']);
     m.skipPid(mine.pid);
     // The helper compiles first (a few seconds), then checks once a second.
-    for (let i = 0; i < 40 && !m.busy.some((b) => b.pid === other.pid); i++) await new Promise((r) => setTimeout(r, 500));
+    // Only the busiest program is named: any busier one on this PC is skipped by name.
+    const skip = new Set(['nothing-to-skip']);
+    for (let i = 0; i < 40 && !m.busy.some((b) => b.pid === other.pid); i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      const busier = m.busy.filter((b) => b.pid !== mine.pid && b.pid !== other.pid && !skip.has(b.proc));
+      if (busier.length) { for (const b of busier) skip.add(b.proc); m.watchCpu([...skip]); }
+    }
     await new Promise((r) => setTimeout(r, 3000));
     const pids = new Set(m.busy.map((b) => b.pid));
     assert.ok(pids.has(other.pid), `the other busy program is named: ${JSON.stringify(m.busy.slice(-3))}`);

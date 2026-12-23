@@ -130,6 +130,7 @@ function analyzeRun(frameTimes, { gpuBusy = [], gpuWait = [], clockSamples = [],
   const slow = [];
   const pauses = [];
   let pausedMs = 0;
+  let ci = 0; // slow frames and clock readings are both in time order
   for (let i = 0; i < ft.length; i++) {
     if (ft[i] >= pauseMs) {
       pauses.push({ atS: Math.round(end[i] - ft[i]) / 1000, ms: Math.round(ft[i]) });
@@ -141,7 +142,8 @@ function analyzeRun(frameTimes, { gpuBusy = [], gpuWait = [], clockSamples = [],
     if (!isSlow(ft[i], typical[i]) || (ft[i] < typical[i] * SLOW_FACTOR && !isSlow(ft[i], nearMedian(ft, i)))) continue;
     const atS = (end[i] - ft[i]) / 1000; // when the frame started
     let near = null;
-    for (const c of clocks) if (Math.abs(c.atS - atS) <= CLOCK_NEAR_S && (!near || Math.abs(c.atS - atS) < Math.abs(near.atS - atS))) near = c;
+    while (ci < clocks.length && atS - clocks[ci].atS > CLOCK_NEAR_S) ci++;
+    for (let k = ci; k < clocks.length && clocks[k].atS - atS <= CLOCK_NEAR_S; k++) if (!near || Math.abs(clocks[k].atS - atS) < Math.abs(near.atS - atS)) near = clocks[k];
     slow.push({
       atS: Math.round(atS * 1000) / 1000,
       ms: ft[i],
@@ -307,13 +309,13 @@ function labelRuns(runs) {
     const s = r.analysis.slow[i];
     return s.ms >= s.typicalMs * SLOW_FACTOR && scenePoints.some((pts, oi) => oi !== ri && pts.some((x) => Math.abs(x.atS - s.atS) <= SAME_SPOT_S));
   })));
-  // First run only: a test's earliest run has 3 or more 2.5× frames away from
+  // First run only: a test's run 1 (not a later one, when run 1 is left out) has 3 or more 2.5× frames away from
   // benchmark scenes, and at least 3× as many as that test's later runs have on average.
   const firstRuns = new Set();
   const unmatched = (ri) => groups[ri].reduce((n, g, gi) => n + (sceneGroup[ri][gi] ? 0 : g.filter((i) => { const s = ok[ri].analysis.slow[i]; return s.ms >= s.typicalMs * SLOW_FACTOR; }).length), 0);
   for (const test of new Set(ok.map((r) => r.test))) {
     const order = ok.map((r, i) => i).filter((i) => ok[i].test === test).sort((x, y) => ok[x].index - ok[y].index);
-    if (order.length < 2) continue;
+    if (order.length < 2 || ok[order[0]].index !== 1) continue;
     const first = unmatched(order[0]);
     const later = order.slice(1).reduce((n, i) => n + unmatched(i), 0) / (order.length - 1);
     if (first >= 3 && first >= 3 * later) firstRuns.add(order[0]);

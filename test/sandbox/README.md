@@ -14,10 +14,10 @@ Windows Sandbox is a throwaway copy of Windows built into Windows 11 Pro. Everyt
 
 Screenshots of the first start and the upgraded app are saved with the results.
 
-For the install-on-close check, build a throwaway copy with a higher version number into a separate folder (never `release\`), then pass that folder:
+For the install-on-close check, build a throwaway copy with a version number higher than the one being tested (9.9.9 always is) into a separate folder (never `release\`), then pass that folder:
 
 ```powershell
-npx electron-builder --win --publish never -c.extraMetadata.version=1.0.7 -c.directories.output=$env:TEMP\driverduel-update-test
+npx electron-builder --win --publish never -c.extraMetadata.version=9.9.9 -c.directories.output=$env:TEMP\driverduel-update-test
 .\test\sandbox\run-sandbox.ps1 -UpdateDir $env:TEMP\driverduel-update-test
 ```
 

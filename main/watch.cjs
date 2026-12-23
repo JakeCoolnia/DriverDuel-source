@@ -415,4 +415,4 @@ class Watcher extends EventEmitter {
   }
 }
 
-module.exports = { Watcher, liveCounter, frameGenOn, screenFrames, traceZero, SESSION, PAUSE_MS, MAX_S, NOT_GAMES };
+module.exports = { Watcher, liveCounter, frameGenOn, screenFrames, traceZero, SESSION, PAUSE_MS };

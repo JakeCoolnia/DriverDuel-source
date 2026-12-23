@@ -112,3 +112,5 @@ export async function v109() {
   }
   return c.done();
 }
+
+if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}`) process.exitCode = (await v109()) ? 1 : 0;

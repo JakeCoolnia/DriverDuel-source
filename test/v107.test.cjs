@@ -53,6 +53,24 @@ test('an older database gets the method column, filled in from start_how', () =>
   t.done();
 });
 
+test('a 1.0.9 database gets 1.1.0’s watched games and stutter columns, and keeps its runs', () => {
+  const t = tmp();
+  let db = new ResultsDb(t.file);
+  const sid = db.startSession('621.35', 'GPU');
+  db.insertRun({ sessionId: sid, driverVersion: '621.35', benchKey: 'a', benchName: 'A', runIndex: 1, isWarmup: false, valid: true, startedAt: 1, avgFps: 100 });
+  db.close();
+  const raw = new DatabaseSync(t.file);
+  raw.exec(`DROP TABLE watches; ${['pacing', 'detect_v', 'refresh_hz', 'deep'].map((c) => `ALTER TABLE runs DROP COLUMN ${c};`).join(' ')}`);
+  raw.close();
+  db = new ResultsDb(t.file);
+  assert.deepEqual(db.listRuns().map((r) => r.avgFps), [100]);
+  db.insertRun({ sessionId: sid, driverVersion: '621.35', benchKey: 'a', benchName: 'A', runIndex: 2, isWarmup: false, valid: true, startedAt: 2, avgFps: 101, pacing: [], detectV: 2, refreshHz: 240, deep: { ok: true, byAt: [] } });
+  db.insertWatch({ startedAt: 3, name: 'G', frameTimes: [4, 4], slowFrames: [], pacing: [], pauses: [], frameGen: true, leftOutPct: 12 });
+  assert.deepEqual(db.listWatches().map((w) => [w.name, w.frameGen, w.leftOutPct]), [['G', true, 12]]);
+  db.close();
+  t.done();
+});
+
 test('measured differently: listed where the shift is bigger than run-to-run noise', () => {
   // Heaven: 621.35 has both ways; the older way is ~1.4% higher on average, the lows
   // the same (as measured on 2026-12-13), runs within 0.2%.

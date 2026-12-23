@@ -61,4 +61,4 @@ async function shortcutStatus(dir) {
   return { path: file, exists: fs.existsSync(file), admin: hasAdminFlag(file) };
 }
 
-module.exports = { createShortcut, shortcutStatus, launchTarget, hasAdminFlag, NAME };
+module.exports = { createShortcut, shortcutStatus, launchTarget };

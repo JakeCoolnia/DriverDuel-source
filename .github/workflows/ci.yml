@@ -57,7 +57,10 @@ jobs:
       # Each of these runs even if an earlier one failed, so one run shows every result.
       - name: Fake tools
         if: success() || failure()
-        run: npm run test:fake
+        run: node test/fake/run.mjs
+      - name: Watch a game (fake game)
+        if: success() || failure()
+        run: node test/fake/watch.mjs
       - name: Screenshot comparisons
         if: success() || failure()
         run: npm run test:visual

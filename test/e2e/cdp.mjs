@@ -130,7 +130,7 @@ export async function measure(page) {
   const dom = await page.send('Memory.getDOMCounters');
   const metrics = await page.send('Performance.getMetrics');
   const heap = metrics.metrics.find((x) => x.name === 'JSHeapUsedSize').value;
-  return { heapMB: heap / 1048576, nodes: dom.nodes, listeners: dom.jsEventListeners, documents: dom.documents };
+  return { heapMB: heap / 1048576, nodes: dom.nodes, listeners: dom.jsEventListeners };
 }
 
 export async function mainMemory(main) {
@@ -138,7 +138,7 @@ export async function mainMemory(main) {
   await main.send('HeapProfiler.collectGarbage');
   const r = await main.send('Runtime.evaluate', { expression: 'JSON.stringify(process.memoryUsage())', returnByValue: true });
   const m = JSON.parse(r.result.value);
-  return { heapMB: m.heapUsed / 1048576, rssMB: m.rss / 1048576, externalMB: m.external / 1048576 };
+  return { heapMB: m.heapUsed / 1048576, rssMB: m.rss / 1048576 };
 }
 
 export async function screenshot(page) {

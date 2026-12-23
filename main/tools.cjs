@@ -137,4 +137,4 @@ function locateAll(settings, appToolsDir) {
   };
 }
 
-module.exports = { locateAll, locatePresentMon, locateFurMark, locate7zip, TOOL_DOWNLOADS, downloadUrl, setProgramFiles };
+module.exports = { locateAll, TOOL_DOWNLOADS, downloadUrl, setProgramFiles };

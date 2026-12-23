@@ -40,7 +40,7 @@ const HITCH_MS = 500;
 function computeMetrics(frameTimesMs) {
   const ft = frameTimesMs.filter((v) => Number.isFinite(v) && v > 0);
   if (ft.length < 2) throw new Error('Not enough frames were captured to work out results.');
-  const sorted = [...ft].sort((a, b) => a - b);
+  const sorted = Float64Array.from(ft).sort();
   const totalMs = ft.reduce((s, v) => s + v, 0);
   const med = percentile(sorted, 50);
   return {

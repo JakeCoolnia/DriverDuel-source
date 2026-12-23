@@ -38,4 +38,4 @@ function parsePathEntry({ instanceId, location }) {
   };
 }
 
-module.exports = { gpuPciePath, parsePathEntry };
+module.exports = { gpuPciePath };

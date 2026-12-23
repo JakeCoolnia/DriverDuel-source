@@ -130,7 +130,8 @@ function deepCauses(dump, { from, to, extraMs, gamePid = null, vram = null }) {
     const c = rate(ms, extra);
     if (!c || pid === gamePid) continue;
     const proc = name(pid);
-    const p = pid === 0 ? { name: 'Nothing (the CPU sat idle)', tip: null } : busyProgram({ proc, label: proc });
+    const known = pid === 4 || !!(dump.names && dump.names[pid]); // a program that had closed has no name to act on
+    const p = pid === 0 ? { name: 'Nothing (the CPU sat idle)', tip: null } : known ? busyProgram({ proc, label: proc }) : { name: proc, tip: null };
     out.push({
       kind: 'cpu', confidence: c, ms, tip: p.tip,
       cause: `CPU taken: ${p.name}`,
@@ -171,9 +172,9 @@ function deepCauses(dump, { from, to, extraMs, gamePid = null, vram = null }) {
   if (hfC) {
     out.push({
       kind: 'memory', confidence: hfC, ms: hf,
-      cause: 'Memory paged out',
-      evidence: `Windows read the game’s memory back from disk ${hfN} time${hfN === 1 ? '' : 's'} (${r1(hf)} ms): it had moved it out to make room`,
-      tip: 'Close programs you don’t need to free memory (browsers use a lot). If it keeps happening, the PC needs more RAM.',
+      cause: 'Memory read from disk',
+      evidence: `Windows had to read part of the game’s memory from disk ${hfN} time${hfN === 1 ? '' : 's'} (${r1(hf)} ms)`,
+      tip: 'If memory is nearly full, close programs you don’t need (browsers use a lot) or add RAM. If it isn’t, this is the game loading its files.',
     });
   }
 
@@ -240,4 +241,4 @@ function deepAt(deep, atS) {
   return hit ? hit.causes : null;
 }
 
-module.exports = { deepCauses, deepForRun, deepAt, driverKind, LIKELY_SHARE, POSSIBLE_SHARE };
+module.exports = { deepCauses, deepForRun, deepAt, driverKind };

@@ -237,3 +237,5 @@ export async function v110() {
   await c.check('opened from a notification it stays on that page', async () => assert.equal((await opens(null, ['driverduel://stutters']))[0], 'page-stutters'));
   return c.done();
 }
+
+if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}`) process.exitCode = (await v110()) ? 1 : 0;

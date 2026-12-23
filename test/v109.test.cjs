@@ -91,6 +91,14 @@ test('rows: oldest run first, by time, numbered; old runs have no clues', () => 
   assert.equal(many.more, 50);
 });
 
+test('uneven pacing never pushes stutters out of the list, or counts as hidden stutters', () => {
+  const pacing = Array.from({ length: 120 }, (_, i) => ({ atS: i, endS: i + 0.4, swings: 6, maxSwingMs: 9 }));
+  const l = stutterList([{ ...run(1, 1, [slow(300, 'gpu'), slow(310, 'gpu')]), pacing }], null);
+  assert.equal(l.rows.length, 100);
+  assert.deepEqual(l.rows.filter((r) => r.label !== 'pacing').map((r) => [r.n, r.atS]), [[99, 300], [100, 310]]);
+  assert.equal(l.more, 0);
+});
+
 test('Windows Update and Defender: starts and ends become stretches of time', () => {
   const raw = [
     { provider: 'Microsoft-Windows-Windows Defender', id: 1000, at: 1000 },

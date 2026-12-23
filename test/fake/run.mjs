@@ -185,7 +185,7 @@ const SCENARIOS = {
   'no-admin': {
     args: ['--bench', 'furmark-gl', ...BENCH, '--runs', '1'],
     check({ db }) {
-      assert.ok(db.runs.every((r) => !r.valid && /admin rights/.test(r.error)), db.runs.map((r) => r.error).join(' / '));
+      assert.ok(db.runs.length >= 1 && db.runs.every((r) => !r.valid && /admin rights/.test(r.error)), db.runs.map((r) => r.error).join(' / '));
     },
   },
   'garbage-smi': {
@@ -271,7 +271,7 @@ const SCENARIOS = {
     args: ['--bench', 'furmark-gl', ...BENCH, '--runs', '1'],
     check({ db }) {
       const fm = db.runs.filter((r) => !r.is_warmup);
-      assert.ok(fm.every((r) => r.valid && r.start_how === 'steady' && r.start_wait_s >= 1.4 && r.start_wait_s <= 2.6), fm.map((r) => `${r.start_how} ${r.start_wait_s}`).join(' / '));
+      assert.ok(fm.length >= 1 && fm.every((r) => r.valid && r.start_how === 'steady' && r.start_wait_s >= 1.4 && r.start_wait_s <= 2.6), fm.map((r) => `${r.start_how} ${r.start_wait_s}`).join(' / '));
     },
   },
   'never-steady': {
@@ -280,7 +280,7 @@ const SCENARIOS = {
     args: ['--bench', 'furmark-gl,superposition', ...BENCH, '--runs', '1'],
     check({ db, out }) {
       const runs = db.runs.filter((r) => !r.is_warmup);
-      assert.ok(runs.every((r) => r.valid && r.start_how === 'fallback' && r.start_wait_s === 5), runs.map((r) => `${r.bench_key} ${r.start_how} ${r.start_wait_s} ${r.error}`).join(' / '));
+      assert.ok(runs.length >= 1 && runs.every((r) => r.valid && r.start_how === 'fallback' && r.start_wait_s === 5), runs.map((r) => `${r.bench_key} ${r.start_how} ${r.start_wait_s} ${r.error}`).join(' / '));
       const logs = out.filter((o) => o.type === 'log').map((o) => o.message);
       assert.ok(logs.some((m) => /FurMark.*frames never steadied within 10 s of its start signal, so counted from 5 s after it/.test(m)), 'FurMark fallback logged');
       assert.ok(logs.some((m) => /Superposition.*frames never steadied within 20 s/.test(m)), 'Superposition fallback logged');

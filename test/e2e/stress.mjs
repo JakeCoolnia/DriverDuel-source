@@ -44,8 +44,8 @@ export async function stress() {
     });
 
     await c.check('120 page switches', async () => {
-      await page.eval(`const pages = ['leaderboard', 'test', 'drivers', 'settings'];
-        for (let i = 0; i < 120; i++) document.querySelector('[data-page="' + pages[i % 4] + '"]').click(); return true;`);
+      await page.eval(`const pages = ['leaderboard', 'test', 'drivers', 'settings', 'stutters', 'intro'];
+        for (let i = 0; i < 120; i++) document.querySelector('.nav[data-page="' + pages[i % pages.length] + '"]').click(); return true;`);
       assert.equal(await page.eval("return document.querySelectorAll('.page.active').length"), 1);
       await page.eval("document.querySelector('[data-page=\"leaderboard\"]').click(); return true;");
     });

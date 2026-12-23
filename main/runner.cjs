@@ -641,7 +641,6 @@ class Runner extends EventEmitter {
     if (out.timing && Number.isFinite(out.timing.firstFrameS)) run.firstFrameS = out.timing.firstFrameS;
     // Before this run is saved: how long this benchmark usually takes to start.
     const usualFirstS = this.db.usualFirstFrame ? this.db.usualFirstFrame(base.benchKey) : null;
-    delete run.samples;
 
     let error = out.error || null;
     if (this.sleptSince(startedAt)) error = 'The PC went to sleep during this run, so it doesn’t count.';
@@ -955,9 +954,6 @@ class Runner extends EventEmitter {
     return foreground.describeGpu(list, what);
   }
 
-  // The benchmark's window was brought to the front when it opened (or couldn't be).
-  // Smoothness of one run (shared/smoothness.cjs): saved with the run, and its
-  // slow frames get their labels later, across the test's runs. Never stops a run.
   // Deep tracing's verdict on a run's slow frames (shared/deep.cjs), or why there's none.
   async deepOfRun(ctx, slow, frameTimes, sampler) {
     try {
@@ -976,6 +972,8 @@ class Runner extends EventEmitter {
     }
   }
 
+  // Smoothness of one run (shared/smoothness.cjs): saved with the run, and its
+  // slow frames get their labels later, across the test's runs. Never stops a run.
   smoothness(frameTimes, gpuBusy, gpuWait, clockSamples) {
     try {
       const a = analyzeRun(frameTimes, { gpuBusy, gpuWait, clockSamples });
@@ -986,6 +984,7 @@ class Runner extends EventEmitter {
     }
   }
 
+  // The benchmark's window was brought to the front when it opened (or couldn't be).
   logFocus(name, result) {
     if (result === 'True') this.log(`Brought ${name} to the front.`);
     else if (result === 'False') {
@@ -1333,4 +1332,4 @@ function stressLegSeconds(s) {
   return p ? p.legMinutes * 60 : 0;
 }
 
-module.exports = { Runner, DEFAULTS, slowTiming, endLine, capWarning, capReasons, heldBackNote, framesAtFloor, presentHint, programLogReason, programLogLines, programStartFailed, SCREEN_RETRY_S, QUIET_S, QUIET_MAX_S, stressLegSeconds, stressLegs, STRESS_LEGS, NO_DRAW_S };
+module.exports = { Runner, DEFAULTS, slowTiming, endLine, capWarning, capReasons, heldBackNote, framesAtFloor, presentHint, programLogReason, programStartFailed, SCREEN_RETRY_S, stressLegSeconds, stressLegs, NO_DRAW_S };

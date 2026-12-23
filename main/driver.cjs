@@ -175,4 +175,4 @@ function fromRow(r) {
   };
 }
 
-module.exports = { detectDriver, scanFolder, signatures, driverFileSignature, classify, listExes };
+module.exports = { detectDriver, scanFolder, classify };

@@ -183,16 +183,15 @@ export async function features() {
       assert.equal(await text('#w-total'), '110%');
     });
 
-    await c.check('weights: 100% average FPS re-ranks the leaderboard at once', async () => {
-      const before = await page.eval("return [...document.querySelectorAll('tr[data-expand]')].map((r) => r.dataset.expand).join(',')");
+    await c.check('weights: 100% average FPS re-scores the leaderboard at once, best first', async () => {
       await setWeights(0, 100, 0);
       await until(page, "return /re-ranked/.test(document.querySelector('#weights-msg').textContent)");
       assert.match(await text('#page-leaderboard .sub'), /1% low \(0%\), average \(100%\) and 0\.1% low \(0%\)/);
-      const after = await page.eval("return [...document.querySelectorAll('tr[data-expand]')].map((r) => r.dataset.expand).join(',')");
       const scores = await page.eval("return [...document.querySelectorAll('tr[data-expand] .score-cell')].map((s) => parseFloat(s.textContent))");
       // Pure average-FPS scores are small changes around 100.
       assert.ok(scores.every((s) => s > 95 && s < 105), scores.join(','));
-      assert.notEqual(after, '', before);
+      assert.ok(scores.length > 2);
+      assert.deepEqual(scores, [...scores].sort((a, b) => b - a));
     });
 
     await c.check('weights: survive a restart of the window (saved)', async () => {

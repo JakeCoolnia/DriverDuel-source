@@ -130,7 +130,7 @@ async function whileTesting(c) {
     const s = (Date.now() - t0) / 1000;
     const cpuPct = ((cpu1 - cpu0) / s) * 100;
     const layoutsPerS = (m1.LayoutCount - m0.LayoutCount) / s;
-    await c.check(`app CPU while a benchmark runs: ${cpuPct.toFixed(2)}% of one core (limit ${BUDGET.runCpuPct}%)`, () => assert.ok(cpuPct <= BUDGET.runCpuPct));
+    await c.check(`app CPU while a benchmark runs: ${cpuPct.toFixed(2)}% of one core (limit ${BUDGET.runCpuPct}%)`, () => assert.ok(cpu0 > 0 && cpu1 > 0 && cpuPct <= BUDGET.runCpuPct, `CPU seconds read: ${cpu0}, ${cpu1}`));
     await c.check(`window layouts while a benchmark runs: ${layoutsPerS.toFixed(1)}/s (limit ${BUDGET.runLayoutsPerS}/s)`, () => assert.ok(layoutsPerS <= BUDGET.runLayoutsPerS));
     await page.eval('window.gdt.cancelTest(); return true;');
     await wait(3000);

@@ -13,7 +13,6 @@ const path = require('node:path');
 
 const PREFIX = 'gdt-';
 const made = new Set();
-const keep = new Set();
 
 function tempDir(name) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `${PREFIX}${name}-`));
@@ -36,7 +35,6 @@ function removeDir(dir, { quiet = false } = {}) {
 // removes it a day later.
 function keepDir(dir) {
   made.delete(dir);
-  keep.add(dir);
 }
 
 // Test folders older than maxHours (a killed run never removes its own).
@@ -65,4 +63,4 @@ process.on('exit', () => {
   }
 });
 
-module.exports = { tempDir, removeDir, keepDir, sweepStale, PREFIX };
+module.exports = { tempDir, removeDir, keepDir, sweepStale };

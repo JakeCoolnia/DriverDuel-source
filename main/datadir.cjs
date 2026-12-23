@@ -32,4 +32,4 @@ function pickDataDir(appData, { fsx = fs, log = () => {} } = {}) {
   return old;
 }
 
-module.exports = { pickDataDir, NAME, OLD_NAME };
+module.exports = { pickDataDir };

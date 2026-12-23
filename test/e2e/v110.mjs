@@ -156,17 +156,20 @@ export async function v110() {
     await c.check('frame generation: on, not detected or not known, said in the list and on the opened watch', async () => {
       const shown = `return [${page}.querySelector('tr.watch-row').cells[3].textContent, (${wdrill}.querySelector('[data-frame-gen] .badge') || {}).textContent]`;
       assert.deepEqual(await ev(shown), ['Not detected', 'Frame generation: Not detected']);
-      const set = async (v, text) => {
+      const set = async (v, text, gpu = 1) => {
         const db = new DatabaseSync(path.join(data, 'results.db'));
-        db.prepare('UPDATE watches SET frame_gen = ?').run(v);
+        db.prepare('UPDATE watches SET frame_gen = ?, smooth_gpu = ?').run(v, gpu);
         db.close();
         await ev("document.querySelector('.nav[data-page=\"leaderboard\"]').click(); document.querySelector('.nav[data-page=\"stutters\"]').click(); return true;");
         await until(app.page, `return (${wdrill}.querySelector('[data-frame-gen]') || { textContent: '' }).textContent.startsWith('Frame generation: ${text} ')`, 15000, text);
         assert.deepEqual(await ev(shown), [text, `Frame generation: ${text}`]);
       };
-      await set(1, 'On');
+      const gpuNote = `return [...${wdrill}.querySelectorAll('p')].map((p) => p.textContent).find((t) => t.includes('causes go by timing only')) || ''`;
+      await set(1, 'On', 0);
+      assert.match(await ev(gpuNote), /: GPU numbers aren’t used with frame generation, so causes/);
       assert.match(await ev(`return ${wdrill}.querySelector('[data-frame-gen]').textContent`), /the FPS includes the generated ones/);
-      await set(null, 'Not known');
+      await set(null, 'Not known', 0);
+      assert.match(await ev(gpuNote), /: no GPU numbers \(older PresentMon/);
       await set(0, 'Not detected');
     });
 

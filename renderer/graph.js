@@ -190,10 +190,13 @@ function causesTable(both, name) {
     }
     if (!s.hasGpu) notes.push(name(x));
   });
+  const w = both[0].watch;
+  const why = w?.frameGen ? 'GPU numbers aren’t used with frame generation'
+    : `no GPU numbers (${w ? 'older PresentMon, or a game it can’t measure' : 'a run before 1.0.8'})`;
   const note = notes.length
-    ? `<p class="small faint">${esc(notes.join(' and '))}: recorded without GPU busy numbers (${both[0].watch ? 'PresentMon didn’t give them: an older PresentMon, or a game it can’t measure that way' : 'a run from before DriverDuel 1.0.8'}), so its causes go by timing only.</p>`
+    ? `<p class="small faint">${esc(notes.join(' and '))}: ${why}, so causes go by timing only.</p>`
     : '';
-  return `<h3>Likely causes of slow frames</h3><p class="small faint">Strong clues, not proof. The stutters’ slow frames (the marks on the chart), each with one label, checked in this order: ${both[0].watch ? '' : 'benchmark scene, first run only, '}${both.some((x) => x.smooth && x.smooth.slow.some((f) => f.label === 'deep')) ? 'deep trace (likely), ' : ''}clock drop, GPU, game/CPU.</p>
+  return `<h3>Likely causes of slow frames</h3><p class="small faint">Strong clues, not proof. The stutters’ slow frames (the marks on the chart), each with one label, checked in this order: ${w ? '' : 'benchmark scene, first run only, '}${both.some((x) => x.smooth?.slow.some((f) => f.label === 'deep')) ? 'deep trace (likely), ' : ''}clock drop, GPU, game/CPU.</p>
     <table class="compact causes"><thead><tr><th>Driver</th><th>Likely cause</th><th class="num">Slow frames</th><th>Details</th></tr></thead><tbody>${rows}</tbody></table>${note}`;
 }
 

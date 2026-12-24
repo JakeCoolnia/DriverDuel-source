@@ -339,6 +339,21 @@ test('watch: a long one lists every stutter, and counts them all in What to fix'
   svc.db.close();
 });
 
+test('watch: says so when deep tracing ran out of room, or didn’t run', () => {
+  const dir = tmp();
+  const { Service } = require('../main/service.cjs');
+  const svc = new Service({ dataDir: dir, appToolsDir: dir, defaultResolution: { width: 2560, height: 1440, refreshHz: 240 } });
+  const note = (deep) => {
+    const id = svc.db.insertWatch({ startedAt: 1, name: 'G', frameTimes: Array(1000).fill(4), slowFrames: [{ atS: 2, ms: 40, typicalMs: 4 }], pacing: [], pauses: [], durationS: 60, steadyPct: 95, smoothGpu: false, refreshHz: 240, detectV: 2, clues: { busy: [], windows: [], events: [], gpu: [] }, deep });
+    return svc.watchGraph(id).stutters.deepNote;
+  };
+  assert.match(note({ ok: true, stats: { dropped: 33946 }, byAt: [] }), /ran out of room, so some of them may be missing their cause/);
+  assert.equal(note({ ok: true, stats: { dropped: 0 }, byAt: [] }), null);
+  assert.equal(note({ ok: false, error: 'Deep tracing stopped early.' }), 'Deep tracing didn’t run: Deep tracing stopped early.');
+  assert.equal(note(null), null);
+  svc.db.close();
+});
+
 test('watch: its list and tips are said for a game; no benchmark labels', () => {
   const dir = tmp();
   const { Service } = require('../main/service.cjs');

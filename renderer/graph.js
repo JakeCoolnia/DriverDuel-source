@@ -251,8 +251,8 @@ function stuttersSection(st, sel) {
     const spots = st.scenes.map((x) => `${clockText(x.atS)}${x.runs > 1 ? ` (${x.runs} runs)` : ''}`).join(', ');
     notes.push(`<details class="small muted scenes"><summary>${esc(plural(st.scenes.length, 'benchmark scene change'))}, not counted</summary>Slow at the same spot in other runs${st.other ? ` and on ${esc(st.other)}` : ''}, so they’re the benchmark’s own: ${esc(spots)}.</details>`);
   }
-  if (st.deepError) notes.push(`<p class="small faint">Deep tracing didn’t run: ${esc(st.deepError)}</p>`);
-  else if (st.deep) notes.push('<p class="small faint">Deep tracing was on: causes marked “deep trace” come from Windows’ own kernel events (driver interrupts, which program had the CPU, disk, memory and shader building). Likely means it explains at least half of the stutter’s extra time; possible, a smaller part.</p>');
+  if (st.deepNote) notes.push(`<p class="small faint">${esc(st.deepNote)}</p>`);
+  if (st.deep) notes.push('<p class="small faint">Deep tracing was on: causes marked “deep trace” come from Windows’ own kernel events (driver interrupts, which program had the CPU, disk, memory and shader building). Likely means it explains at least half of the stutter’s extra time; possible, a smaller part.</p>');
   if (w) { /* nothing to compare with, and a watch always has clues */ } else if (!st.hasClues) notes.push('<p class="small faint">These runs are from before DriverDuel 1.0.9, so they have no clues about other windows, Windows events or busy programs.</p>');
   else if (!st.other) notes.push('<p class="small faint">“This driver” needs another driver tested on the same benchmark settings to compare with (the baseline).</p>');
   const lost = Number.isFinite(st.lostMsPerMin) ? ` Time lost: ${esc(lostText(st.lostMsPerMin))}.` : '';

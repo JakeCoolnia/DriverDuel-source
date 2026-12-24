@@ -145,6 +145,48 @@ test('a long watch: each stutter keeps at most 200 records, those nearest its sl
   }
 });
 
+test('a very stuttery watch: once 200,000 records are kept, each stutter keeps its nearest 40 and none is dropped', { skip: process.platform !== 'win32' }, async () => {
+  const t = startTracer({ flags: 0, holdMs: 500 });
+  assert.deepEqual(await t.started, { ok: true, idle: true });
+  const tick = (ms) => Math.round((ms * t.freq) / 1000);
+  t.inject(P.IMAGE, 3, 3, { hex: hex(u64(0xfffff80010000000n), u64(0x200000), u32(0), Buffer.alloc(36), wstr('\\SystemRoot\\System32\\drivers\\nvlddmkm.sys')) });
+  t.inject(P.THREAD, 3, 3, { hex: hex(u32(4242), u32(100)) });
+  t.target(4242);
+  const dpc = (at, ms = 0.1) => t.inject(P.PERFINFO, 68, 2, { ticks: tick(at), hex: hex(u64(tick(at - ms)), u64(0xfffff80010000100n)) });
+  dpc(1000);
+  const first = await t.dump();
+  const app = (ms) => first.dpc[0].at - 1000 + ms;
+  // 1,010 stutters, one every 2 s, each with 250 records around it.
+  const stutters = 1010;
+  for (let i = 1; i <= stutters; i++) {
+    const at = i * 2000;
+    for (let k = 0; k < 250; k++) dpc(at + k * 2);
+    await t.keep(app(at - 1), app(at + 500), [app(at + 200), app(at + 220)]);
+  }
+  // One more, full of tiny interrupts: what explains it only reaches into it, from before (the
+  // game's thread off the CPU for 60 ms) and past its end (a 30 ms interrupt).
+  const z = (stutters + 1) * 2000;
+  const cs = (next, prev, state) => hex(u32(next), u32(prev), u8(8), u8(8), u8(0), u8(0), u8(0), u8(0), u8(state), u8(0), u32(0), u32(0));
+  t.inject(P.THREAD, 36, 2, { ticks: tick(z + 198), hex: cs(200, 100, 1) });
+  for (let k = 0; k < 90; k++) dpc(z + 200.5 + k);
+  t.inject(P.THREAD, 36, 2, { ticks: tick(z + 258), hex: cs(100, 200, 5) });
+  dpc(z + 302, 30);
+  await t.keep(app(z - 1), app(z + 500), [app(z + 200), app(z + 300)]);
+  dpc(z + 5000); // the last one settles
+  const d = await t.dump();
+  await t.stop();
+  const kept = (i) => d.dpc.map((x) => Math.round(x.at - app(i * 2000))).filter((ms) => ms >= 0 && ms < 500);
+  assert.equal(d.stats.dropped, 0);
+  assert.equal(kept(1).length, 200);
+  const last = kept(stutters);
+  assert.equal(last.length, 40);
+  for (let m = 200; m <= 220; m += 2) assert.ok(last.includes(m), `the slow frame’s own records (${m})`);
+  assert.ok(Math.min(...last) >= 165 && Math.max(...last) <= 255, `the rest nearest it: ${Math.min(...last)}–${Math.max(...last)}`);
+  assert.equal(kept(stutters + 1).length + d.cs.length, 40);
+  assert.deepEqual(d.cs.map((x) => Math.round(x.ms)), [60], 'the game’s thread off the CPU');
+  assert.ok(d.dpc.some((x) => Math.round(x.ms) === 30), 'the long interrupt');
+});
+
 test('a long freeze: its longest records are kept, wherever in it they are, and the shader cache’s', { skip: process.platform !== 'win32' }, async () => {
   const t = startTracer({ flags: 0, holdMs: 1000 });
   assert.deepEqual(await t.started, { ok: true, idle: true });

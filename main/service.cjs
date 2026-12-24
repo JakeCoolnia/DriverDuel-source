@@ -434,7 +434,10 @@ class Service {
     const mine = [{ id: w.id, runIndex: 1, name: 'this watch', minutes: w.durationS / 60, slow: s.slow, small: s.small, pacing: s.pacing, clues: d.clues, deep: d.deep, frameGen: w.frameGen }];
     const list = stutterList(mine, null, Infinity); // all of them: the fixes are counted from it
     for (const r of list.rows) if (r.tip) r.tip = playTip(r.tip);
-    return { ...list, runs: 1, version: w.name, other: null, watch: true, deepError: d.deep && !d.deep.ok ? d.deep.error : null, lostMsPerMin: s.lostMsPerMin };
+    let deepNote = null;
+    if (d.deep && !d.deep.ok) deepNote = `Deep tracing didn’t run: ${d.deep.error}`;
+    else if (d.deep && d.deep.stats && d.deep.stats.dropped > 0) deepNote = 'This watch had so many stutters that deep tracing ran out of room, so some of them may be missing their cause.';
+    return { ...list, runs: 1, version: w.name, other: null, watch: true, deepNote, lostMsPerMin: s.lostMsPerMin };
   }
 
   // One watch's graph and stutter list, shaped like frameGraph's.

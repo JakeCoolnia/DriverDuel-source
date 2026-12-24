@@ -69,6 +69,7 @@ test('memory, shaders, full video memory and firmware pauses', () => {
   const c = deepCauses(d, { ...W, vram: { used: 15800, total: 16303 } });
   assert.deepEqual(c.map((x) => [x.kind, x.confidence]), [['shaders', 'likely'], ['memory', 'likely'], ['firmware', 'possible'], ['vram', 'possible']]);
   assert.match(c.find((x) => x.kind === 'vram').evidence, /97% full \(15\.4 of 15\.9 GB\)/);
+  assert.match(c.find((x) => x.kind === 'vram').tip, /^Close other programs that use video memory .* lower texture quality/);
   assert.match(c.find((x) => x.kind === 'shaders').tip, /goes away next time/);
   assert.deepEqual(deepCauses(empty(), { ...W, vram: { used: 8000, total: 16000 } }), []);
 });
@@ -126,14 +127,14 @@ test('a long watch: records found by time, edges included, and quick with a full
   const got = deepCauses(d, W).map((c) => `${c.confidence} ${c.cause}`);
   assert.deepEqual(got, ['likely CPU taken: process 77', 'likely Driver interrupts: netwtw14.sys (the Wi-Fi driver)']);
 
-  // A 30-minute watch: 200,000 records (the tracer's most) and 5,000 slow frames.
+  // A long watch: 500,000 records (the tracer's most) and 13,000 slow frames.
   // Reading every record for every frame took minutes on the main process, so
   // DriverDuel stopped responding while saving a watch (found 2026-12-21).
   const big = empty();
   const len = 30 * 60000;
-  for (let i = 0; i < 100000; i++) big.dpc.push({ at: (i * 7919) % len, ms: 0.1, module: 'nvlddmkm.sys' });
-  for (let i = 0; i < 100000; i++) big.cs.push({ at: (i * 104729) % len, ms: 0.5, pid: 9 });
-  const slow = Array.from({ length: 5000 }, (_, i) => ({ atS: i * 0.36, ms: 20, typicalMs: 7 }));
+  for (let i = 0; i < 250000; i++) big.dpc.push({ at: (i * 7919) % len, ms: 0.1, module: 'nvlddmkm.sys' });
+  for (let i = 0; i < 250000; i++) big.cs.push({ at: (i * 104729) % len, ms: 0.5, pid: 9 });
+  const slow = Array.from({ length: 13000 }, (_, i) => ({ atS: i * 0.138, ms: 20, typicalMs: 7 }));
   const t = Date.now();
   const r = deepForRun(big, { slow, zeroAt: 0, gamePid: 1 });
   assert.equal(r.ok, true);

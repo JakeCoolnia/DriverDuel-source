@@ -104,7 +104,7 @@ public static unsafe class DdTrace {
   // silence while a game runs is the mark of a firmware pause (SMI).
   static readonly List<ulong[]> bins = new List<ulong[]>();
   const int BINS_PER_CHUNK = 240000 / 64 * 64; // a minute of quarter-milliseconds
-  const int MAX_RECORDS = 200000;
+  const int MAX_RECORDS = 500000;
   static long dropped;
 
   static void Say(string s) { lock (outGate) { Console.Out.WriteLine(s); Console.Out.Flush(); } }
@@ -235,7 +235,11 @@ public static unsafe class DdTrace {
   // Windows overlap when stutters are close together: each picks from every record
   // in it, and one picked twice is saved once. (Given to one window only, a stutter
   // lost its own records to its neighbour's: a real watch, 2026-12-23.)
-  const int PER_WINDOW = 200;
+  // Past FULL_RECORDS each keeps LATE_PER_WINDOW: a watch with stutters all the way
+  // through ran out of room in 12 minutes (2026-12-25), and its later ones got no cause.
+  // On a real watch, 95% of slow frames had 21 records or fewer in them.
+  const int PER_WINDOW = 200, LATE_PER_WINDOW = 40;
+  const int FULL_RECORDS = 200000;
   const double SC_MS = 1; // a shader cache use has no length: it goes before the many tiny records
   static long trimmed;
   class Win {
@@ -247,13 +251,20 @@ public static unsafe class DdTrace {
   static double latest = double.MinValue;
 
   // The window's records nearest its slow frame, the longest first inside it (at
-  // most PER_WINDOW), in time order. A freeze of a second can hold thousands:
+  // most PER_WINDOW, or LATE_PER_WINDOW), in time order. A freeze of a second can hold thousands:
   // the long ones are what explains it, wherever in it they are.
   static List<Rec> Pick(Win w) {
     var all = w.got;
-    if (all.Count > PER_WINDOW) {
-      Func<double, double> dist = (at) => at < w.coreFrom ? w.coreFrom - at : at > w.coreTo ? at - w.coreTo : 0;
-      all = all.OrderBy((x) => dist(x.at)).ThenByDescending((x) => x.ms).Take(PER_WINDOW).ToList();
+    int most = records.Count < FULL_RECORDS ? PER_WINDOW : LATE_PER_WINDOW;
+    if (all.Count > most) {
+      // From when it started to when it ended ("cs" is timed by its start, the others by their
+      // end): a long one that only reaches into the slow frame is inside it too.
+      Func<Rec, double> dist = (x) => {
+        bool starts = x.r.StartsWith("cs", StringComparison.Ordinal);
+        double a = starts ? x.at : x.at - x.ms, b = starts ? x.at + x.ms : x.at;
+        return b < w.coreFrom ? w.coreFrom - b : a > w.coreTo ? a - w.coreTo : 0;
+      };
+      all = all.OrderBy(dist).ThenByDescending((x) => x.ms).Take(most).ToList();
     }
     return all.OrderBy((x) => x.at).ToList();
   }

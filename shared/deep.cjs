@@ -49,7 +49,7 @@ const overlap = (a, b, from, to) => Math.max(0, Math.min(b, to) - Math.max(a, fr
 const r1 = (v) => (v >= 10 ? Math.round(v) : Math.round(v * 10) / 10);
 
 // The records near a time, found by binary search instead of reading every
-// one for each stutter: a long watch has up to 200,000 records and thousands of
+// one for each stutter: a long watch has up to 500,000 records and thousands of
 // slow frames. Built once per dump. Records ending at `at` (DPCs, ISRs, disk,
 // hard faults) start at at - ms; context switches and gaps start at at.
 const indexes = new WeakMap();
@@ -197,7 +197,7 @@ function deepCauses(dump, { from, to, extraMs, gamePid = null, vram = null }) {
       kind: 'vram', confidence: 'possible', ms: 0,
       cause: 'Video memory full',
       evidence: `video memory was ${Math.round((vram.used / vram.total) * 100)}% full (${(vram.used / 1024).toFixed(1)} of ${(vram.total / 1024).toFixed(1)} GB)`,
-      tip: 'Lower texture quality (or the resolution) so the game fits in video memory.',
+      tip: 'Close other programs that use video memory (local AI, video editors, browsers). If it still fills up, lower texture quality or the resolution.',
     });
   }
 

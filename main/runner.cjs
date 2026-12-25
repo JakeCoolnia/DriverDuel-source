@@ -909,7 +909,7 @@ class Runner extends EventEmitter {
       ctx.plannedEnd = ctx.start + durationS * 1000;
       ctx.end = Math.min(ctx.plannedEnd, (exitedAt || steady.now()) - 1000);
       const shortS = (ctx.plannedEnd - ctx.end) / 1000;
-      if (shortS >= 1) this.log(`${bench.name}: the counted part ended ${shortS.toFixed(0)} s short of the set length, because it took long to steady.`);
+      if (shortS >= 1 && !this.cancelled) this.log(`${bench.name}: the counted part ended ${shortS.toFixed(0)} s short of the set length, because it took long to steady.`);
     }
     if (bench.kind === 'self-timed' && !error) {
       if (!bench.startMarker.test(stdout)) error = `${bench.name} closed without starting its benchmark.`;

@@ -70,6 +70,9 @@ export async function closing() {
       assert.ok(s < 15, `took ${s} s to close`);
       assert.deepEqual(tools(), []);
       assert.deepEqual(read(data, (db) => db.listSessions().map((x) => x.status)), ['cancelled']);
+      const log = read(data, (db) => db.lastSessionLog().lines.map((l) => l.message));
+      assert.ok(log.includes('Stopped by you'), log.join(' / '));
+      assert.ok(!log.some((m) => /short of the set length/.test(m)), log.join(' / '));
     });
     await c.check('no errors in the window', () => assert.deepEqual(app.errors, []));
 

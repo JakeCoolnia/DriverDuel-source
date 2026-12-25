@@ -96,6 +96,10 @@ public static unsafe class DdTrace {
   static readonly Dictionary<uint, long> preemptedAt = new Dictionary<uint, long>();
   static readonly Dictionary<uint, uint> preemptedBy = new Dictionary<uint, uint>();
   static readonly HashSet<ulong> cacheFiles = new HashSet<ulong>();
+  // The files the game opened while traced. One it had open before has no name here, so a write
+  // to it could be the shader cache's: noted ("fw", one per 10 ms), never a cause by itself.
+  static readonly HashSet<ulong> opened = new HashSet<ulong>();
+  static long lastUnnamed;
   static readonly List<string> records = new List<string>();
   static readonly Dictionary<uint, string> names = new Dictionary<uint, string>();
   static readonly Dictionary<string, long> stats = new Dictionary<string, long>();
@@ -224,7 +228,8 @@ public static unsafe class DdTrace {
   // for good. A benchmark run (hold 0) keeps every record. at: the record's time;
   // ms: how long it took.
   // held: how many open windows it's in; saved: one of them picked it.
-  class Rec { public double at, ms; public string r; public int held; public bool saved; }
+  // from, to: when it started and ended ("cs" is timed by its start, the others by their end).
+  class Rec { public double at, ms, from, to; public string r; public int held; public bool saved; }
   static double holdMs;
   static Queue<Rec> recent = new Queue<Rec>();
 
@@ -242,6 +247,17 @@ public static unsafe class DdTrace {
   const int FULL_RECORDS = 200000;
   const double SC_MS = 1; // a shader cache use has no length: it goes before the many tiny records
   static long trimmed;
+  // Time cut from within CUT_NEAR_MS of a slow frame: "cut", from, to (the slow frame's own
+  // start and end), ms. Said with the dump, so no cause found is never said of a stutter whose
+  // records were cut (shared/deep.cjs nothingOutside).
+  const double CUT_NEAR_MS = 200;
+  const double WRITE_CUT_MS = 1e6; // a shader cache use (or a write that may be one) explains a stutter of any length
+  static bool IsWrite(string r) { return r.StartsWith("sc", StringComparison.Ordinal) || r.StartsWith("fw", StringComparison.Ordinal); }
+  // Notes ("sd", "fw") are never a cause by themselves: they have places of their own, a
+  // quarter as many, so a game that reads a lot can't push the causes out.
+  static bool IsNote(string r) { return r.StartsWith("sd", StringComparison.Ordinal) || r.StartsWith("fw", StringComparison.Ordinal); }
+  static long notes; // how many of the records are notes
+  static readonly List<string> cuts = new List<string>();
   class Win {
     public double from, to, coreFrom, coreTo;
     public List<Rec> got = new List<Rec>();
@@ -254,26 +270,32 @@ public static unsafe class DdTrace {
   // most PER_WINDOW, or LATE_PER_WINDOW), in time order. A freeze of a second can hold thousands:
   // the long ones are what explains it, wherever in it they are.
   static List<Rec> Pick(Win w) {
-    var all = w.got;
-    int most = records.Count < FULL_RECORDS ? PER_WINDOW : LATE_PER_WINDOW;
-    if (all.Count > most) {
-      // From when it started to when it ended ("cs" is timed by its start, the others by their
-      // end): a long one that only reaches into the slow frame is inside it too.
-      Func<Rec, double> dist = (x) => {
-        bool starts = x.r.StartsWith("cs", StringComparison.Ordinal);
-        double a = starts ? x.at : x.at - x.ms, b = starts ? x.at + x.ms : x.at;
-        return b < w.coreFrom ? w.coreFrom - b : a > w.coreTo ? a - w.coreTo : 0;
-      };
-      all = all.OrderBy(dist).ThenByDescending((x) => x.ms).Take(most).ToList();
+    int most = records.Count - notes < FULL_RECORDS ? PER_WINDOW : LATE_PER_WINDOW;
+    // A long one that only reaches into the slow frame is inside it too.
+    Func<Rec, double> dist = (x) => x.to < w.coreFrom ? w.coreFrom - x.to : x.from > w.coreTo ? x.from - w.coreTo : 0;
+    var kept = new List<Rec>();
+    double ms = 0;
+    foreach (bool note in new[] { false, true }) {
+      var all = w.got.Where((x) => IsNote(x.r) == note).ToList();
+      int limit = note ? most / 4 : most;
+      if (all.Count > limit) {
+        var ranked = all.OrderBy(dist).ThenByDescending((x) => x.ms).ToList();
+        all = ranked.Take(limit).ToList();
+        ms += ranked.Skip(limit).Where((x) => dist(x) <= CUT_NEAR_MS).Sum((x) => IsWrite(x.r) ? WRITE_CUT_MS : x.ms);
+      }
+      kept.AddRange(all);
     }
-    return all.OrderBy((x) => x.at).ToList();
+    if (ms > 0) cuts.Add("cut\t" + F(w.coreFrom) + "\t" + F(w.coreTo) + "\t" + F(ms));
+    return kept.OrderBy((x) => x.at).ToList();
   }
 
   static void Close(Win w) {
     foreach (var x in Pick(w)) {
       if (x.saved) continue;
       x.saved = true;
-      if (records.Count < MAX_RECORDS) records.Add(x.r); else dropped++;
+      if (records.Count >= MAX_RECORDS) { dropped++; continue; }
+      records.Add(x.r);
+      if (IsNote(x.r)) notes++;
     }
     foreach (var x in w.got) if (--x.held == 0 && !x.saved) trimmed++;
   }
@@ -284,8 +306,10 @@ public static unsafe class DdTrace {
         latest = at;
         while (open.Count > 0 && open.Peek().to < latest - holdMs) Close(open.Dequeue());
       }
-      var x = new Rec { at = at, ms = ms, r = r };
-      foreach (var w in open) if (at >= w.from && at <= w.to) { w.got.Add(x); x.held++; }
+      bool starts = r.StartsWith("cs", StringComparison.Ordinal);
+      var x = new Rec { at = at, ms = ms, r = r, from = starts ? at : at - ms, to = starts ? at + ms : at };
+      // Any part of it in the window: a read of many seconds ends long after the stutter it started.
+      foreach (var w in open) if (x.to >= w.from && x.from <= w.to) { w.got.Add(x); x.held++; }
       recent.Enqueue(x); // a stutter seen later may want it too
       while (recent.Count > 0 && recent.Peek().at < at - holdMs) recent.Dequeue();
       return;
@@ -296,7 +320,7 @@ public static unsafe class DdTrace {
 
   static void KeepWindow(double from, double to, double coreFrom, double coreTo) {
     var w = new Win { from = from, to = to, coreFrom = coreFrom, coreTo = coreTo };
-    foreach (var x in recent) if (x.at >= from && x.at <= to) { w.got.Add(x); x.held++; }
+    foreach (var x in recent) if (x.to >= from && x.from <= to) { w.got.Add(x); x.held++; }
     keeps++;
     open.Enqueue(w);
   }
@@ -375,9 +399,11 @@ public static unsafe class DdTrace {
         } else if (prov == DISKIO && (op == 10 || op == 11) && len >= 48) {
           ulong resp = *(ulong*)(d + 40);
           double lat = resp * 1000.0 / freq;
-          if (lat < 10) return;
+          if (lat < 1) return;
           uint tid = len >= 52 ? *(uint*)(d + 48) : htid;
           uint pid = PidOf(tid);
+          // Too short to be a slow disk by itself; the game's own can add up ("sd").
+          if (lat < 10) { if (target != 0 && pid == target) Keep(Ms(ts - t0), lat, "sd\t" + F(Ms(ts - t0)) + "\t" + F(lat)); return; }
           Keep(Ms(ts - t0), lat, "disk\t" + F(Ms(ts - t0)) + "\t" + F(lat) + "\t" + (pid == uint.MaxValue ? "" : pid.ToString()) + "\t" + *(uint*)(d + 8) + "\t" + (op == 11 ? "w" : "r") + "\t" + *(uint*)d);
         } else if (prov == PAGEFAULT && op == 32 && len >= 40 && target != 0) {
           uint tid = *(uint*)(d + 32);
@@ -390,6 +416,7 @@ public static unsafe class DdTrace {
             int at = ver >= 3 ? 32 : 36;
             string path = Str(d, len, at);
             ulong fo = *(ulong*)(d + (ver >= 3 ? 8 : 16));
+            if (PidOf(htid) == target) opened.Add(fo);
             if (!IsShaderCache(path)) { cacheFiles.Remove(fo); return; } // Windows reuses a closed file's number
             cacheFiles.Add(fo);
             if (PidOf(htid) == target) Keep(Ms(ts - t0), SC_MS, "sc\t" + F(Ms(ts - t0)) + "\topen\t" + path.Substring(Math.Max(0, path.Length - 80)));
@@ -398,7 +425,12 @@ public static unsafe class DdTrace {
           } else if (op == 68 && len >= 40) {
             ulong fo = *(ulong*)(d + (ver >= 3 ? 16 : 24));
             uint tid = ver >= 3 ? *(uint*)(d + 32) : htid;
-            if (cacheFiles.Contains(fo) && PidOf(tid) == target) Keep(Ms(ts - t0), SC_MS, "sc\t" + F(Ms(ts - t0)) + "\twrite\t" + *(uint*)(d + 36));
+            if (PidOf(tid) != target) return;
+            if (!cacheFiles.Contains(fo)) {
+              if (opened.Contains(fo) || (ts - lastUnnamed) * 100 < freq) return;
+              lastUnnamed = ts;
+              Keep(Ms(ts - t0), 0, "fw\t" + F(Ms(ts - t0)));
+            } else Keep(Ms(ts - t0), SC_MS, "sc\t" + F(Ms(ts - t0)) + "\twrite\t" + *(uint*)(d + 36));
           }
         }
       }
@@ -450,6 +482,7 @@ public static unsafe class DdTrace {
       }
       long trimmedNow = trimmed + held.Count - picked.Count;
       foreach (var x in recent) if (x.held == 0 && !x.saved) outp.Add(x.r); // the last seconds, not yet told to keep
+      outp.AddRange(cuts);
       if (holdMs > 0) { outp.Add("stat\tkept windows\t" + keeps); outp.Add("stat\ttrimmed\t" + trimmedNow); }
       if (gapsOn) Gaps(outp);
       if (beating) outp.Add("stat\theartbeats\t" + Interlocked.Read(ref beats));

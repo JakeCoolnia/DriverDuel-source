@@ -86,6 +86,58 @@ test('what the tracer keeps from kernel events', { skip: process.platform !== 'w
   assert.ok(Math.abs(off - Date.now()) < 120000, 'lined up with the app’s clock');
 });
 
+test('a watch: long reads, short reads, and writes to files the game had open already, are all noted', { skip: process.platform !== 'win32' }, async () => {
+  const t = startTracer({ flags: 0, holdMs: 15000 });
+  assert.deepEqual(await t.started, { ok: true, idle: true });
+  const tick = (ms) => Math.round((ms * t.freq) / 1000);
+  const GAME = 4242, GT = 100, OT = 200;
+  t.inject(P.THREAD, 3, 3, { hex: hex(u32(GAME), u32(GT)) });
+  t.inject(P.THREAD, 3, 3, { hex: hex(u32(777), u32(OT)) });
+  t.target(GAME);
+  const disk = (at, lat, tid) => t.inject(P.DISKIO, 10, 3, { ticks: tick(at), hex: hex(u32(1), u32(0), u32(65536), u32(0), u64(0), u64(0), u64(0), u64(tick(lat)), u32(tid), u32(0)) });
+  const write = (at, fo, tid = GT) => t.inject(P.FILEIO, 68, 3, { ticks: tick(at), hex: hex(u64(0), u64(1), u64(fo), u64(0), u32(tid), u32(8192), u32(0)) });
+  disk(1000, 12, GT);
+  const first = await t.dump();
+  const app = (ms) => first.disk[0].at - 1000 + ms;
+  await t.keep(app(9000), app(10620), [app(10000), app(10120)]);
+  disk(10050, 8, GT); disk(10060, 8, GT); // short ones, one after another
+  disk(10070, 8, OT); disk(10080, 0.5, GT); // another program's, and one of no account: left out
+  write(10090, 0xaaa); write(10091, 0xaaa); // open before the trace: once per 10 ms
+  write(10110, 0xaaa, OT); // another program's
+  t.inject(P.FILEIO, 64, 3, { ticks: tick(10200), tid: GT, hex: hex(u64(1), u64(0xbbb), u32(GT), u32(0), u32(0), u32(0), wstr('C:\\Game\\log.txt')) });
+  write(10220, 0xbbb); // opened while traced: known not to be the shader cache
+  disk(16100, 6100, GT); // started during the stutter, ended 6 s later
+  disk(40000, 12, GT); // settles the window
+  const d = await t.dump();
+  await t.stop();
+  const rel = (x) => Math.round(x.at - app(0));
+  assert.deepEqual(d.sd.map((x) => [rel(x), x.ms]), [[10050, 8], [10060, 8]]);
+  assert.deepEqual(d.fw.map(rel), [10090]);
+  assert.deepEqual(d.sc, []);
+  assert.ok(d.disk.some((x) => rel(x) === 16100 && x.ms === 6100), JSON.stringify(d.disk));
+});
+
+test('a game that reads its files all the time: its short reads don’t push out a cause', { skip: process.platform !== 'win32' }, async () => {
+  const t = startTracer({ flags: 0, holdMs: 1000 });
+  assert.deepEqual(await t.started, { ok: true, idle: true });
+  const tick = (ms) => Math.round((ms * t.freq) / 1000);
+  t.inject(P.THREAD, 3, 3, { hex: hex(u32(4242), u32(100)) });
+  t.target(4242);
+  const disk = (at, lat) => t.inject(P.DISKIO, 10, 3, { ticks: tick(at), hex: hex(u32(1), u32(0), u32(65536), u32(0), u64(0), u64(0), u64(0), u64(tick(lat)), u32(100), u32(0)) });
+  disk(1000, 12);
+  const first = await t.dump();
+  const app = (ms) => first.disk[0].at - 1000 + ms;
+  await t.keep(app(9000), app(10800), [app(10000), app(10300)]);
+  t.inject(P.FILEIO, 64, 3, { ticks: tick(10150), tid: 100, hex: hex(u64(1), u64(0xabc), u32(100), u32(0), u32(0), u32(0), wstr('C:\\Users\\x\\AppData\\Local\\NVIDIA\\DXCache\\a.toc')) });
+  for (let i = 0; i < 300; i++) disk(10001 + i, 3);
+  disk(15000, 12);
+  const d = await t.dump();
+  await t.stop();
+  assert.equal(d.sc.length, 1, 'the shader cache use');
+  assert.equal(d.sd.length, 50);
+  assert.equal(Math.round(d.cut[0].ms), 750, 'the other 250 reads');
+});
+
 test('a dump in the app’s clock', () => {
   const d = parseDump(['dpc\t10.5\t1.25\tndis.sys', 'gap\t20\t2', 'disk\t30\t55\t\t4096\tw\t0', 'name\t77\tsteam', 'stat\tdropped\t0'], 1000);
   assert.deepEqual(d.dpc, [{ at: 1010.5, ms: 1.25, module: 'ndis.sys' }]);
@@ -255,4 +307,67 @@ test('the heartbeat wakes about every millisecond while a watch is traced, and o
   const c = await q.dump();
   await q.stop();
   assert.equal(c.stats.heartbeats, undefined);
+});
+
+test('records cut near a stutter are said with the dump', { skip: process.platform !== 'win32' }, async () => {
+  const t = startTracer({ flags: 0, holdMs: 1000 });
+  assert.deepEqual(await t.started, { ok: true, idle: true });
+  const tick = (ms) => Math.round((ms * t.freq) / 1000);
+  t.inject(P.IMAGE, 3, 3, { hex: hex(u64(0xfffff80010000000n), u64(0x200000), u32(0), Buffer.alloc(36), wstr('\\SystemRoot\\System32\\drivers\\Netwtw14.sys')) });
+  const dpc = (at, ms) => t.inject(P.PERFINFO, 68, 2, { ticks: tick(at), hex: hex(u64(tick(at - ms)), u64(0xfffff80010000100n)) });
+  t.inject(P.THREAD, 3, 3, { hex: hex(u32(4242), u32(100)) });
+  t.target(4242);
+  dpc(1000, 0.1);
+  const first = await t.dump();
+  const app = (ms) => first.dpc[0].at - 1000 + ms;
+  // A quiet stutter: nothing cut. Then a 1.2 s freeze full of 0.6 ms interrupts: 200 of 1,200 kept.
+  assert.equal(await t.keep(app(1000), app(2500), [app(2000), app(2040)]), true);
+  for (let i = 0; i < 20; i++) dpc(1990 + i * 3, 0.1);
+  assert.equal(await t.keep(app(9000), app(11700), [app(10000), app(11200)]), true);
+  for (let i = 1; i <= 1200; i++) dpc(10000 + i, 0.6);
+  // One more like it, with a shader cache use just before: cut too, it counts as enough by itself.
+  assert.equal(await t.keep(app(19000), app(21700), [app(20000), app(21200)]), true);
+  t.inject(P.FILEIO, 64, 3, { ticks: tick(19950), tid: 100, hex: hex(u64(1), u64(0xabc), u32(100), u32(0), u32(0), u32(0), wstr('C:\\Users\\x\\AppData\\Local\\NVIDIA\\DXCache\\a.toc')) });
+  for (let i = 1; i <= 1200; i++) dpc(20000 + i, 0.6);
+  dpc(26000, 0.1); // settles them all
+  const d = await t.dump();
+  await t.stop();
+  assert.equal(d.cut.length, 2, JSON.stringify(d.cut));
+  assert.deepEqual(d.sc, []);
+  assert.ok(d.cut[1].ms >= 1e6, `the shader cache’s: ${d.cut[1].ms}`);
+  const [c] = d.cut;
+  assert.deepEqual([Math.round(c.from - app(0)), Math.round(c.to - app(0)), Math.round(c.ms)], [10000, 11200, 600]);
+});
+
+test('keep: asked once the tracer has started, says whether it was told, and a late clock answer isn’t taken for another', async () => {
+  const { EventEmitter } = require('node:events');
+  const steady = require('../main/clock.cjs');
+  const sent = [];
+  const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), pid: 1, kill() {} });
+  child.stdout.setEncoding = () => {};
+  const say = (s) => child.stdout.emit('data', `${s}\n`);
+  let started = false;
+  child.stdin = {
+    on() {},
+    end() { child.emit('exit', 0); },
+    write(s) {
+      const f = s.trim().split('\t');
+      if (f[0] === 'sync') {
+        assert.ok(started, 'asked before it had started');
+        setImmediate(() => { say('sync\tan-old-one\t999999'); say(`sync\t${f[1]}\t${steady.now() - 5000}`); });
+      } else if (f[0] === 'keep') sent.push(f.slice(1).map(Number));
+      else if (f[0] === 'stop') setImmediate(() => say('stopped'));
+    },
+  };
+  const t = startTracer({ flags: FLAGS.full, holdMs: 1000, spawnFn: () => child });
+  const early = t.keep(6000, 7000, [6400, 6500]);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(sent.length, 0);
+  started = true;
+  say('ready\t10000000');
+  say('started');
+  assert.equal(await early, true);
+  assert.deepEqual(sent.map((k) => k.map((v) => Math.round(v / 20) * 20)), [[1000, 2000, 1400, 1500]]);
+  await t.stop();
+  assert.equal(await t.keep(1, 2), false, 'gone');
 });

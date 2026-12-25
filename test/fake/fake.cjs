@@ -56,6 +56,7 @@ async function nvidiaSmi() {
 // --- PresentMon -------------------------------------------------------------
 async function presentMon() {
   const session = arg('--session_name') || 'PresentMon';
+  if (args.includes('--help')) { process.stdout.write('  --qpc_time_ms   Output the CPU start time as a performance counter value converted to milliseconds.\n'); return 1; }
   if (args.includes('--terminate_existing_session')) {
     touch(`term-${session}`);
     return 0;
@@ -70,8 +71,10 @@ async function presentMon() {
   log(`start #${instance} following ${pid} session ${session}`);
   if (scenario === 'slow-start') await sleep(3000);
   // Real PresentMon 2.4.0's columns: its 2.x metrics (as captured on 2026-12-18).
-  process.stdout.write('Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,TimeInMs,MsBetweenSimulationStart,MsBetweenPresents,MsBetweenDisplayChange,MsInPresentAPI,MsRenderPresentLatency,MsUntilDisplayed,CPUStartTimeInMs,MsBetweenAppStart,MsCPUBusy,MsCPUWait,MsGPULatency,MsGPUTime,MsGPUBusy,MsGPUWait,MsAnimationError,AnimationTime,MsFlipDelay,MsAllInputToPhotonLatency,MsClickToPhotonLatency\n');
+  const qpc = args.includes('--qpc_time_ms');
+  process.stdout.write(`Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,${qpc ? 'TimeInQPC' : 'TimeInMs'},MsBetweenSimulationStart,MsBetweenPresents,MsBetweenDisplayChange,MsInPresentAPI,MsRenderPresentLatency,MsUntilDisplayed,CPUStartTimeInMs,MsBetweenAppStart,MsCPUBusy,MsCPUWait,MsGPULatency,MsGPUTime,MsGPUBusy,MsGPUWait,MsAnimationError,AnimationTime,MsFlipDelay,MsAllInputToPhotonLatency,MsClickToPhotonLatency\n`);
   const started = Date.now();
+  const zeroMs = qpc ? Number(process.hrtime.bigint()) / 1e6 : 0;
   // Like real PresentMon, frames are handed over in batches (on 2026-12-12 they
   // came more than half a second apart), each frame with the time it was shown.
   const batchMs = Number(process.env.FAKE_PM_BATCH_MS || 1000);
@@ -167,7 +170,7 @@ async function presentMon() {
       const disp = (next.display ?? next.ft).toFixed(4); // MsBetweenDisplayChange
       // watch-restart: the game starts a new swap chain at 4 s (its graphics settings changed).
       const chain = scenario === 'watch-restart' && shownS < 4 ? '0x1F2A0000' : scenario === 'watch-restart' ? '0x2B3C0000' : '0x1F2A0000';
-      out += `bench.exe,${pid},${chain},DXGI,0,512,${tearing},${mode},${(shownS * 1000).toFixed(4)},NA,${ft},${disp},0.0500,${(busy + 0.2).toFixed(4)},${(busy + 0.4).toFixed(4)},`
+      out += `bench.exe,${pid},${chain},DXGI,0,512,${tearing},${mode},${(zeroMs + shownS * 1000).toFixed(4)},NA,${ft},${disp},0.0500,${(busy + 0.2).toFixed(4)},${(busy + 0.4).toFixed(4)},`
         + `${(startS * 1000).toFixed(4)},${ft},${ft},0.0000,0.1000,${busy.toFixed(4)},${busy.toFixed(4)},${(next.ft - busy).toFixed(4)},0.0000,${(startS * 1000).toFixed(4)},NA,NA,NA\n`;
       next = null;
     }

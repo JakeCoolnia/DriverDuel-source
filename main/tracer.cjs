@@ -30,7 +30,7 @@ const csSource = () => (source ??= fs.readFileSync(path.join(__dirname, 'tracer.
 
 // The trace's records, as shared/deep.cjs reads them. Times in the app's clock (steady.now()).
 function parseDump(lines, offset) {
-  const out = { dpc: [], isr: [], cs: [], disk: [], hf: [], sc: [], gap: [], stats: {}, names: {} };
+  const out = { dpc: [], isr: [], cs: [], disk: [], hf: [], sc: [], gap: [], cut: [], sd: [], fw: [], stats: {}, names: {} };
   const at = (v) => Number(v) + offset;
   for (const l of lines) {
     const f = l.split('\t');
@@ -41,6 +41,9 @@ function parseDump(lines, offset) {
       case 'hf': out.hf.push({ at: at(f[1]), ms: Number(f[2]) }); break;
       case 'sc': out.sc.push({ at: at(f[1]), kind: f[2], detail: f[3] || '' }); break;
       case 'gap': out.gap.push({ at: at(f[1]), ms: Number(f[2]) }); break;
+      case 'cut': out.cut.push({ from: at(f[1]), to: at(f[2]), ms: Number(f[3]) }); break;
+      case 'sd': out.sd.push({ at: at(f[1]), ms: Number(f[2]) }); break;
+      case 'fw': out.fw.push({ at: at(f[1]) }); break;
       case 'stat': out.stats[f[1]] = Number(f[2]); break;
       case 'name': out.names[f[1]] = f[2] || ''; break;
       default:
@@ -103,7 +106,7 @@ function startTracer({ flags = FLAGS.full, flushMs = 1000, bufferKb = 256, holdM
         const e = { ok: false, code, error: code === ACCESS_DENIED ? 'Deep tracing needs DriverDuel to run as admin.' : `Windows wouldn't start the trace: ${f[2] || code}` };
         startedR(e);
         reply('error', e);
-      } else if (f[0] === 'sync') reply('sync', Number(f[2]));
+      } else if (f[0] === 'sync') reply(`sync ${f[1]}`, Number(f[2]));
       else if (f[0] === 'dumpend') reply('dump', pending.splice(0));
       else if (f[0] === 'stopped') reply('stopped', true);
       else pending.push(line);
@@ -130,12 +133,15 @@ function startTracer({ flags = FLAGS.full, flushMs = 1000, bufferKb = 256, holdM
   });
 
   // The trace's clock against the app's: asked twice, the closer answer kept.
+  // Each question has its own number: a late answer to one isn't taken for the next one's.
+  let syncs = 0;
   async function offset() {
     let best = null;
     for (let i = 0; i < 3; i++) {
       const a = steady.now();
-      send(`sync\ts${i}`);
-      const v = await waitFor('sync', 5000);
+      const tag = `s${++syncs}`;
+      send(`sync\t${tag}`);
+      const v = await waitFor(`sync ${tag}`, 5000);
       const b = steady.now();
       if (v == null) continue;
       if (!best || b - a < best.span) best = { span: b - a, offset: (a + b) / 2 - v };
@@ -153,10 +159,14 @@ function startTracer({ flags = FLAGS.full, flushMs = 1000, bufferKb = 256, holdM
     target(pid) { send(`target\t${Number(pid) >>> 0}`); },
     // Keep the records between two times (the app's clock) for good: at most
     // 200 (40 once the trace is filling up), those nearest core ([from, to] of the slow frame itself).
+    // Resolves to whether the tracer was told. A tracer still starting answers late: asked once it has.
     async keep(from, to, core = [from, to]) {
-      if (gone) return;
+      await started;
+      if (gone) return false;
       const off = await (offP ??= offset());
-      if (off != null) send(`keep\t${[from, to, ...core].map((t) => (t - off).toFixed(3)).join('\t')}`);
+      if (off == null) { offP = null; return false; }
+      send(`keep\t${[from, to, ...core].map((t) => (t - off).toFixed(3)).join('\t')}`);
+      return true;
     },
     async dump() {
       if (gone) return null;

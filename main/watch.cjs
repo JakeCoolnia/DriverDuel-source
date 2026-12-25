@@ -76,7 +76,8 @@ function screenFrames(w) {
 
 /**
  * When frame time zero of w (a FrameLog window) was, on the app's clock, for
- * the deep trace. Frames are timed live with frameClock's guess at the time,
+ * the deep trace. Without exact times from PresentMon (hasQpc), frames are
+ * timed live with frameClock's guess at the time,
  * which can be a second or more late at first; zero is timed with its final
  * guess, so slow frames late in a long watch still line up with the records
  * kept around them (a real 22-minute watch, 2026-12-22, found deep causes
@@ -86,6 +87,30 @@ function traceZero(w, clock, firstAt) {
   const off = clock && clock.offset ? clock.offset() : null;
   const shown = w.shown ? w.shown[0] : NaN;
   return (off != null && Number.isFinite(shown) ? shown + off : firstAt) - w.frameTimes[0];
+}
+
+/**
+ * Whether the deep trace kept everything around a slow frame: covered(from, to)
+ * for shared/deep.cjs. kept: [start, end] of each slow frame the tracer was told
+ * about, in the trace's clock; one must be this frame, give or take CLOCK_SLACK_MS
+ * (the records kept are those nearest it). from: when the trace had started. w:
+ * the frames; if their times don't add up to PresentMon's own clock, some are
+ * missing and none can be placed.
+ */
+const CLOCK_SLACK_MS = 100;
+function coverage(w, kept, startedAt) {
+  const { shown, frameTimes } = w;
+  const drift = shown[shown.length - 1] - shown[0] - frameTimes.reduce((a, b) => a + b, 0) + frameTimes[0];
+  if (!(Math.abs(drift) <= CLOCK_SLACK_MS)) return () => false;
+  const spans = [...kept].sort((x, y) => x[0] - y[0]);
+  return (from, to) => {
+    if (from - CLOCK_SLACK_MS < startedAt) return false;
+    let lo = 0;
+    let hi = spans.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (spans[mid][0] < from - CLOCK_SLACK_MS) lo = mid + 1; else hi = mid; }
+    for (let i = lo; i < spans.length && spans[i][0] <= from + CLOCK_SLACK_MS; i++) if (Math.abs(spans[i][1] - to) <= CLOCK_SLACK_MS) return true;
+    return false;
+  };
 }
 
 /**
@@ -155,7 +180,7 @@ class Watcher extends EventEmitter {
     return {
       phase: c.phase, name: c.name,
       elapsedS: c.start ? Math.round((now - c.start) / 1000) : 0,
-      fps: c.frames ? c.frames.fpsAt(now) : null,
+      fps: c.frames ? c.frames.fpsAt(now, 4000) : null,
       stutters: c.live ? c.live.count : 0,
     };
   }
@@ -245,7 +270,10 @@ class Watcher extends EventEmitter {
     c.phase = 'watching';
     c.pid = pid;
     // A trace session left by a crash or an older version makes recordings lose frames.
-    await presentmon.cleanupSessions(tools.presentmon.path);
+    // Asked to time frames by Windows' own counter, as the deep trace is: guessed, the
+    // time was 0.6 s off for the first 9 minutes of a real watch (2026-12-23), so the
+    // trace kept the records nearest the wrong moment.
+    const [qpc] = await Promise.all([presentmon.hasQpc(tools.presentmon.path), presentmon.cleanupSessions(tools.presentmon.path)]);
     const monitor = this.helper();
     c.driver = this.detect().catch(() => null);
     c.sampler = startSampler();
@@ -253,7 +281,7 @@ class Watcher extends EventEmitter {
     if (this.startTracer) {
       c.tracer = this.startTracer({ flags: FLAGS.full, holdMs: TRACE_HOLD_MS });
       c.tracer.target(pid);
-      c.deepStart = c.tracer.started;
+      c.deepStart = c.tracer.started.then((s) => { c.deepFrom = steady.now(); return s; });
     }
     c.own = [c.path || c.exe, tools.presentmon.path, process.execPath, 'nvidia-smi'].filter(Boolean);
     c.busyFrom = monitor.busy ? monitor.busy.length : 0;
@@ -266,13 +294,17 @@ class Watcher extends EventEmitter {
       return;
     }
     c.frames = new FrameLog();
-    c.clock = frameClock();
+    c.clock = frameClock(qpc ? steady.now() - Number(process.hrtime.bigint()) / 1e6 : null); // hrtime reads the same counter
     const tracer = c.tracer;
-    c.live = liveCounter(1000 / (this.refreshHz() || 60), tracer ? (at, ms) => tracer.keep(at - ms - KEEP_BEFORE_MS, at + KEEP_AFTER_MS, [at - ms, at]) : null);
+    c.kept = [];
+    c.live = liveCounter(1000 / (this.refreshHz() || 60), tracer ? async (at, ms) => {
+      // Told in time: the tracer holds records for TRACE_HOLD_MS.
+      if (await tracer.keep(at - ms - KEEP_BEFORE_MS, at + KEEP_AFTER_MS, [at - ms, at]) && steady.now() - at < TRACE_HOLD_MS / 2) c.kept.push([at - ms, at]);
+    } : null);
     c.start = steady.now();
     c.startedAt = Date.now();
     c.pm = presentmon.stream({
-      presentmon: tools.presentmon.path, pid, session: SESSION,
+      presentmon: tools.presentmon.path, pid, session: SESSION, qpc,
       onFrame: (ft, sc, how, shownMs, newestMs, gpuBusy, gpuWait, display) => {
         const at = c.clock(shownMs, steady.now(), newestMs);
         c.frames.push(at, ft, sc, how, gpuBusy, gpuWait, display, shownMs);
@@ -389,7 +421,7 @@ class Watcher extends EventEmitter {
       const zeroAt = traceZero(w, c.clock, c.frames.t[0]);
       const slow = a ? a.slow : [];
       if (this.saveTrace) fs.writeFileSync(this.saveTrace, JSON.stringify({ dump, slow, zeroAt, gamePid: c.pid, vram: slow.map((f) => c.vram(zeroAt + f.atS * 1000 + f.ms)) }));
-      return deepForRun(dump, { slow, zeroAt, gamePid: c.pid, vramAt: (at) => c.vram(at), flags: 'full' });
+      return deepForRun(dump, { slow, zeroAt, gamePid: c.pid, vramAt: (at) => c.vram(at), flags: 'full', covered: c.clock.exact() ? coverage(w, c.kept, c.deepFrom) : null }); // guessed times can be 0.6 s off
     } catch (err) {
       return { ok: false, error: err.message };
     } finally {
@@ -415,4 +447,4 @@ class Watcher extends EventEmitter {
   }
 }
 
-module.exports = { Watcher, liveCounter, frameGenOn, screenFrames, traceZero, SESSION, PAUSE_MS };
+module.exports = { Watcher, liveCounter, frameGenOn, screenFrames, traceZero, coverage, SESSION, PAUSE_MS };

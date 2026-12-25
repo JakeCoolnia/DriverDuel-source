@@ -17,7 +17,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * gpuBusyMs, gpuWaitMs, displayMs) per
  * frame, where `how` is presentKey() of the frame (how it reached the screen)
  * and shownAtMs when it was shown, in ms since the recording started
- * (PresentMon's TimeInMs, or 1.x TimeInSeconds; null without either), and
+ * (PresentMon's TimeInMs, or 1.x TimeInSeconds; null without either; with
+ * qpc, by Windows' performance counter instead: TimeInQPC), and
  * gpuBusyMs / gpuWaitMs NaN when PresentMon doesn't give them (displayMs, the
  * time since the last frame reached the screen, too). PresentMon hands
  * frames over in batches: newestMs is the newest shownAtMs of the batch the
@@ -113,7 +114,7 @@ function csvParser(onFrame) {
         if (col < 0) {
           col = cells.findIndex((h) => /^(msbetweenpresents|frametime)$/i.test(h.trim()));
           scCol = cells.findIndex((h) => /^swapchainaddress$/i.test(h.trim()));
-          timeCol = columnOf(cells, ['timeinms']);
+          timeCol = columnOf(cells, ['timeinms', 'timeinqpc']);
           if (timeCol >= 0) timeScale = 1;
           else timeCol = columnOf(cells, ['timeinseconds']);
           busyCol = columnOf(cells, [GPU_BUSY]);
@@ -144,7 +145,13 @@ function csvParser(onFrame) {
   };
 }
 
-function stream({ presentmon, pid, onFrame, onSpawn, session = `${SESSION}Stress` }) {
+// Whether this PresentMon can time frames by Windows' performance counter (2.x).
+async function hasQpc(presentmon) {
+  const r = await run(presentmon, ['--help'], { timeoutMs: 5000 });
+  return `${r.stdout}${r.stderr}`.includes('--qpc_time_ms');
+}
+
+function stream({ presentmon, pid, onFrame, onSpawn, session = `${SESSION}Stress`, qpc = false }) {
   const child = spawn(presentmon, [
     '--process_id', String(pid),
     '--terminate_on_proc_exit',
@@ -152,6 +159,7 @@ function stream({ presentmon, pid, onFrame, onSpawn, session = `${SESSION}Stress
     '--no_console_stats',
     '--stop_existing_session',
     '--session_name', session,
+    ...(qpc ? ['--qpc_time_ms'] : []),
   ], { windowsHide: true });
   if (onSpawn) onSpawn(child);
   const parser = csvParser(onFrame);
@@ -213,4 +221,4 @@ function cleanupSessions(presentmon) {
   }));
 }
 
-module.exports = { stream, csvParser, endStream, cleanupSessions, summarizePresent, describePresent };
+module.exports = { stream, hasQpc, csvParser, endStream, cleanupSessions, summarizePresent, describePresent };

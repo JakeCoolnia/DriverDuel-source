@@ -158,7 +158,7 @@ function refreshNote(both) {
 }
 
 // C: the likely cause of each driver's stutters, one line per label it has.
-const CAUSE_ORDER = ['scene', 'first-run', 'deep', 'clock', 'gpu', 'game', 'unknown'];
+const CAUSE_ORDER = ['scene', 'first-run', 'deep', 'clock', 'gpu', 'game', 'clear', 'unknown'];
 function causesTable(both, name) {
   let rows = '';
   const notes = [];

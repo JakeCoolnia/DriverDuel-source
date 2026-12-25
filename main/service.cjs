@@ -465,6 +465,8 @@ class Service {
         slow: s.slow.filter((f) => f.size === 'big').map((f) => {
           const out = { t: f.atS, ms: +f.ms.toFixed(1), typicalMs: +f.typicalMs.toFixed(2), label: f.label };
           [out.cause, out.detail] = describeSlow(f, 0, w.frameGen);
+          const row = f.label === 'unknown' && stutters.rows.find((x) => x.label === 'clear' && f.atS >= x.atS - 0.01 && f.atS <= x.endS + 0.01);
+          if (row) Object.assign(out, { label: row.label, cause: row.cause, detail: row.why });
           return deepMark(out, f.atS, data && data.deep);
         }) },
       stutters,

@@ -153,3 +153,38 @@ test('a stutter’s deep cause comes from its big frames, not a small hitch next
   assert.equal(row.label, 'game');
   assert.ok(!/deep trace/.test(row.why), row.why);
 });
+
+test('nothing outside the game: only when all the trace holds, added up, couldn’t explain the stutter', () => {
+  const ok = { 'events lost': 0, 'buffers lost': 0, dropped: 0 };
+  // A 60 ms frame (usually 5 ms) from 10,000 to 10,060 ms.
+  const clear = (records = {}, { stats = ok, covered = () => true, vram = null } = {}) => deepForRun(
+    { dpc: [], isr: [], cs: [], disk: [], hf: [], sc: [], gap: [], cut: [], names: {}, ...records, stats },
+    { slow: [{ atS: 10, ms: 60, typicalMs: 5 }], zeroAt: 0, gamePid: 7, vramAt: () => vram, flags: 'full', covered },
+  ).clear;
+  const six = (fn) => Array.from({ length: 6 }, (_, i) => fn(i));
+  assert.deepEqual(clear(), [10]);
+  // The PC's usual small interrupts, on every core, all the time.
+  assert.deepEqual(clear({ dpc: Array.from({ length: 400 }, (_, i) => ({ at: 9500 + i * 3, ms: 0.07, module: 'dxgkrnl.sys' })) }), [10]);
+  assert.deepEqual(clear({ cs: [{ at: 10000, ms: 40, pid: 7 }] }), [10], 'the game’s own threads');
+  for (const [why, records, more] of [
+    ['many drivers, a little each', { dpc: six((i) => ({ at: 10009 + i * 9, ms: 9, module: `d${i}.sys` })) }],
+    ['many programs, a little each', { cs: six((i) => ({ at: 10000 + i * 9, ms: 9, pid: 100 + i })) }],
+    ['disk reads one after another', { disk: six((i) => ({ at: 10010 + i * 10, ms: 10, pid: 7, bytes: 1 })) }],
+    ['short disk reads that add up', { sd: six((i) => ({ at: 10009 + i * 9, ms: 8 })) }],
+    ['a write to a file open before the trace', { fw: [{ at: 9930 }] }],
+    ['a read that ended long after', { disk: [{ at: 16000, ms: 6000, pid: 7, bytes: 1 }] }],
+    ['a slow disk access by Windows', { disk: [{ at: 10050, ms: 45, pid: 4, bytes: 1 }] }],
+    ['a cause up to 0.1 s off', { dpc: [{ at: 9950, ms: 40, module: 'Netwtw14.sys' }] }],
+    ['shaders just before', { sc: [{ at: 9930, kind: 'open' }] }],
+    ['records cut near it', { cut: [{ from: 10000, to: 10060, ms: 15 }] }],
+    ['video memory full', {}, { vram: { used: 99, total: 100 } }],
+    ['not covered', {}, { covered: () => false }],
+    ['events lost', {}, { stats: { ...ok, 'events lost': 1 } }],
+    ['buffers lost', {}, { stats: { ...ok, 'buffers lost': 1 } }],
+    ['records dropped', {}, { stats: { ...ok, dropped: 1 } }],
+    ['the trace had ended (no lost counts)', {}, { stats: { dropped: 0 } }],
+    ['events it couldn’t read', {}, { stats: { ...ok, 'callback errors: X': 1 } }],
+  ]) assert.deepEqual(clear(records, more), [], why);
+  assert.deepEqual(clear({ cut: [{ from: 12000, to: 12060, ms: 15 }] }), [10], 'cut around another stutter');
+  assert.equal(deepForRun({ dpc: [], stats: ok }, { slow: [{ atS: 1, ms: 60, typicalMs: 5 }], zeroAt: 0 }).clear, undefined, 'a benchmark run’s lighter trace never says so');
+});

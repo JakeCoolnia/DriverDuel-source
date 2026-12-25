@@ -84,9 +84,9 @@ class FrameLog {
 
   // The live FPS number: frames in the last second handed over. PresentMon does
   // that in batches about a second apart, so up to `now` most of them could be
-  // missing still. No frames for 2.5 s: they stopped, and it drops to 0.
-  fpsAt(now) {
-    const end = now - this.lastAt < 2500 ? Math.min(now, this.lastAt) : now;
+  // missing still. No frames for quietMs: they stopped, and it drops to 0.
+  fpsAt(now, quietMs = 2500) {
+    const end = now - this.lastAt < quietMs ? Math.min(now, this.lastAt) : now;
     return this.indexAt(end + 1e-6) - this.indexAt(end - 1000 + 1e-6);
   }
 
@@ -137,15 +137,22 @@ class FrameLog {
  * arrival. Without PresentMon's time (captureMs not a number) the arrival
  * time is used.
  * One clock per recording: call frameClock() again for the next.
+ *
+ * exact: the gap itself, if PresentMon was asked to time frames by Windows'
+ * performance counter (watches). Used if the first batch agrees with it (it
+ * arrived within a minute of being shown); otherwise the gap is guessed as above.
  */
-function frameClock() {
+function frameClock(exact = null) {
   let offset = null;
+  let known = null; // whether exact is right: seen with the first frame
   let last = -Infinity;
   const clock = (captureMs, arrivedAt, newestMs = captureMs) => {
     let t = arrivedAt;
     if (Number.isFinite(captureMs)) {
       const delay = arrivedAt - Math.max(captureMs, Number.isFinite(newestMs) ? newestMs : captureMs);
-      if (offset === null || delay < offset) offset = delay;
+      known ??= exact !== null && delay - exact > -50 && delay - exact < 60000;
+      if (known) offset = exact;
+      else if (offset === null || delay < offset) offset = delay;
       t = captureMs + offset;
     }
     if (t < last) t = last;
@@ -156,6 +163,7 @@ function frameClock() {
   // bigger one, as much as a second or more until a batch came quickly:
   // captureMs + offset() is a frame's time by the best guess.
   clock.offset = () => offset;
+  clock.exact = () => known === true;
   return clock;
 }
 

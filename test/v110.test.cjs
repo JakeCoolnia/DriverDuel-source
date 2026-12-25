@@ -354,6 +354,68 @@ test('watch: says so when deep tracing ran out of room, or didn’t run', () => 
   svc.db.close();
 });
 
+test('watch: a stutter the deep trace saw all of and can’t explain says nothing outside the game was found', () => {
+  const { stutterList } = require('../shared/stutters.cjs');
+  const f = { atS: 10, ms: 40, typicalMs: 2.5, label: 'unknown', size: 'big', side: null };
+  const full = { ok: true, flags: 'full', stats: {}, byAt: [], clear: [10] };
+  const row = (deep, { busy = [], gpu = [], slow = [f] } = {}) => stutterList([{ id: 1, runIndex: 1, name: 'this watch', minutes: 1, slow, small: 0, pacing: [], clues: { windows: [], events: [], busy, gpu }, deep, frameGen: true }]).rows[0];
+  const r = row(full);
+  assert.deepEqual([r.label, r.cause, r.tip], ['clear', 'Nothing outside the game found', null]);
+  assert.match(r.why, /^deep tracing saw no .* most likely the game itself \(it can’t see/);
+  const busy = (proc, label = proc) => ({ busy: [{ atS: 10, pct: 15, proc, label }] });
+  const own = row(full, busy('system'));
+  assert.equal(own.label, 'clear', 'Windows’ own work, which took no CPU from the game');
+  assert.match(own.why, /; Windows itself \(System\) was using 15% of a CPU core$/, 'but still said');
+  assert.equal(row(full, { gpu: ['dwm'] }).label, 'clear', 'the desktop always uses some GPU');
+  const small = { ...f, atS: 10.1, ms: 9, size: 'small' };
+  assert.equal(row(full, { slow: [f, small] }).label, 'clear', 'only its big frames must be covered');
+  // Anything else worth saying, or a trace that can't vouch for it: still unknown.
+  assert.match(row(full, busy('discord', 'Discord')).tip, /Close Discord/);
+  for (const [why, deep, more] of [
+    ['a program to close', full, busy('discord', 'Discord')], ['nearly full memory', full, busy('memory compression')], ['anti-cheat', full, busy('beservice')],
+    ['another program on the GPU', full, { gpu: ['OBS Studio'] }],
+    ['no trace', null], ['it failed', { ok: false, error: 'x' }], ['a watch or run saved without the list', { ...full, clear: undefined }], ['not on the list', { ...full, clear: [11] }],
+    ['a possible cause', { ...full, byAt: [{ atS: 10, causes: [{ kind: 'vram', confidence: 'possible', cause: 'Video memory full', evidence: 'e', tip: 't', ms: 0 }] }] }],
+    ['a cause for a smaller frame of it', { ...full, byAt: [{ atS: 10.1, causes: [{ kind: 'dpc', confidence: 'likely', cause: 'c', evidence: 'e', tip: 't', ms: 9 }] }] }, { slow: [f, small] }],
+    ['only one of its big frames', full, { slow: [f, { ...f, atS: 10.2 }] }],
+  ]) assert.equal(row(deep, more).cause, 'Unknown', why);
+  assert.equal(row(full, { slow: [{ ...f, label: 'clock', clock: 900, usualClock: 2700 }] }).label, 'clock');
+  // One long rough stretch: thousands of slow frames in one stutter, worked out at once.
+  const rough = Array.from({ length: 18000 }, (_, i) => ({ ...f, atS: i / 10 }));
+  const t0 = performance.now();
+  row({ ...full, clear: rough.map((x) => x.atS) }, { slow: rough });
+  assert.ok(performance.now() - t0 < 2000, `took ${Math.round(performance.now() - t0)} ms`);
+});
+
+test('watch: which slow frames the deep trace can vouch for', () => {
+  const { coverage } = require('../main/watch.cjs');
+  const w = { frameTimes: [4, 4, 4], shown: [100, 104, 108] };
+  const kept = [[9000, 9040], [1000, 1040], [5000, 5020]]; // in any order
+  const at = (from, ms, frames = w, start = 0) => coverage(frames, kept, start)(from, from + ms);
+  assert.equal(at(1000, 40), true);
+  assert.equal(at(9080, 40), true, 'timed live a little off');
+  assert.equal(at(1150, 40), false, 'another stutter’s records, not its own');
+  assert.equal(at(5000, 400), false, 'the tracer was told of a shorter one');
+  assert.equal(at(3000, 40), false, 'the tracer was never told');
+  assert.equal(at(1000, 40, w, 950), false, 'the trace had only just started');
+  assert.equal(at(1000, 40, { ...w, shown: [100, 104, 408] }), false, 'frames are missing');
+  assert.equal(at(1000, 40, { ...w, shown: [NaN, NaN, NaN] }), false, 'no times from PresentMon');
+});
+
+test('watch: the graph’s marks and causes table say what the list says', () => {
+  const dir = tmp();
+  const { Service } = require('../main/service.cjs');
+  const svc = new Service({ dataDir: dir, appToolsDir: dir, defaultResolution: { width: 2560, height: 1440, refreshHz: 240 } });
+  const id = svc.db.insertWatch({ startedAt: 1, name: 'G', frameTimes: Array(1000).fill(4), slowFrames: [2.017, 20.123].map((atS) => ({ atS, ms: 40, typicalMs: 4 })), pacing: [], pauses: [], durationS: 60, steadyPct: 95, smoothGpu: false, refreshHz: 240, detectV: 2, frameGen: true,
+    clues: { busy: [{ atS: 20, pct: 40, proc: 'discord', label: 'Discord' }], windows: [], events: [], gpu: [] }, deep: { ok: true, flags: 'full', stats: {}, byAt: [], clear: [2.017, 20.123] } });
+  const g = svc.watchGraph(id);
+  assert.deepEqual(g.stutters.rows.map((r) => r.cause), ['Nothing outside the game found', 'Unknown']);
+  assert.deepEqual(g.smooth.slow.map((x) => [x.label, x.cause]), [['clear', 'Nothing outside the game found'], ['unknown', 'Unknown']]);
+  assert.equal(g.smooth.slow[0].detail, g.stutters.rows[0].why);
+  assert.deepEqual(g.fixes.map((x) => x.stutters), [1]);
+  svc.db.close();
+});
+
 test('watch: its list and tips are said for a game; no benchmark labels', () => {
   const dir = tmp();
   const { Service } = require('../main/service.cjs');
@@ -502,4 +564,51 @@ test('watch: slow frames line up with the deep trace even when PresentMon’s fi
   const fg = screenFrames({ ...w, display: w.display.map((v, i) => (i === 0 ? NaN : v)) });
   assert.equal(fg.shown[0], 8);
   assert.ok(Math.abs(traceZero(fg, clock, log.t[0]) - 10004) < 25);
+});
+
+test('watch: with Windows’ own counter, every frame is timed right from the first; times that don’t agree with it are guessed as before', () => {
+  const { frameClock } = require('../shared/framelog.cjs');
+  // PresentMon's time + 10 s is the app's clock; every batch arrives 600 ms or more late.
+  const late = [1500, 600, 700];
+  const shown = (clock, by = 0) => late.map((ms, i) => clock(1000 * i + by, 10000 + 1000 * i + ms, 1000 * i + by) - 10000);
+  assert.deepEqual(shown(frameClock()), [1500, 1600, 2600], 'guessed: 0.6 s late or more');
+  const exact = frameClock(10000);
+  assert.deepEqual(shown(exact), [0, 1000, 2000]);
+  assert.equal(exact.offset(), 10000);
+  // Not Windows' counter after all (hours off, or from the future).
+  assert.deepEqual(shown(frameClock(10000 - 7.2e6)), [1500, 1600, 2600]);
+  assert.deepEqual(shown(frameClock(10000 + 5000)), [1500, 1600, 2600]);
+});
+
+test('PresentMon’s frame times by Windows’ counter are read from its own column', () => {
+  const { csvParser } = require('../main/presentmon.cjs');
+  const got = [];
+  csvParser((ft, _sc, _how, shownMs, newestMs) => got.push([ft, shownMs, newestMs])).feed('Application,TimeInQPC,MsBetweenPresents\r\ngame.exe,6925168.1234,4.2\r\ngame.exe,6925172.3234,4.2\r\n');
+  assert.deepEqual(got, [[4.2, 6925168.1234, 6925172.3234], [4.2, 6925172.3234, 6925172.3234]]);
+});
+
+test('watch: with guessed frame times the deep trace vouches for nothing', async () => {
+  const { Watcher } = require('../main/watch.cjs');
+  const { frameClock } = require('../shared/framelog.cjs');
+  const dump = { dpc: [], isr: [], cs: [], disk: [], hf: [], sc: [], gap: [], stats: { 'events lost': 0, 'buffers lost': 0, dropped: 0 }, names: {} };
+  const frameTimes = Array.from({ length: 3000 }, (_, i) => (i === 2000 ? 60 : 4));
+  let t = 0;
+  const w = { frameTimes, shown: frameTimes.map((ms) => (t += ms)) };
+  const result = (exact) => {
+    const clock = frameClock(exact);
+    clock(w.shown[0], 10000 + w.shown[0] + 600); // handed over 0.6 s late
+    const from = 8000 + clock.offset();
+    const c = { tracer: { dump: async () => dump, stop: async () => {} }, deepStart: Promise.resolve({ ok: true }), deepFrom: 0, clock, frames: { t: [0] }, kept: [[from, from + 60]], vram: () => null, pid: 7 };
+    return Watcher.prototype.deepResult.call({}, c, { slow: [{ atS: 8, ms: 60, typicalMs: 4 }] }, w);
+  };
+  assert.deepEqual((await result(10000)).clear, [8]);
+  assert.equal((await result(null)).clear, undefined);
+});
+
+test('watch: the live FPS doesn’t drop to 0 between batches timed exactly', () => {
+  const { FrameLog } = require('../shared/framelog.cjs');
+  const log = new FrameLog();
+  for (let ms = 5; ms <= 3000; ms += 5) log.push(ms, 5);
+  assert.equal(log.fpsAt(5700, 4000), 200, 'the newest frame 2.7 s old, the next batch due');
+  assert.equal(log.fpsAt(7100, 4000), 0, 'stopped');
 });

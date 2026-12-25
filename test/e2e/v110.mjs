@@ -164,6 +164,22 @@ export async function v110() {
       }
     });
 
+    await c.check('a stutter with nothing outside the game to explain it says so, in the list and the causes table', async () => {
+      const db = new DatabaseSync(path.join(data, 'results.db'));
+      const { deep: before } = db.prepare('SELECT deep FROM watches').get();
+      const save = (deep) => db.prepare('UPDATE watches SET deep = ?').run(deep);
+      const reopen = () => ev("document.querySelector('.nav[data-page=\"leaderboard\"]').click(); document.querySelector('.nav[data-page=\"stutters\"]').click(); return true;");
+      const said = (table) => `[...${wdrill}.querySelectorAll('table.${table} td')].some((td) => td.textContent === 'Nothing outside the game found')`;
+      const slow = await ev(`return (await window.gdt.watchGraph(Number(${page}.querySelector('tr.watch-row').dataset.watch))).smooth.slow.map((f) => f.t)`);
+      save(JSON.stringify({ ...JSON.parse(before), clear: slow }));
+      await reopen();
+      await until(app.page, `return ${said('stutters')} && ${said('causes')}`, 15000, 'the new wording');
+      save(before);
+      db.close();
+      await reopen();
+      await until(app.page, `return ${wdrill}.querySelector('table.stutters') && !${said('stutters')}`, 15000, 'the old wording');
+    });
+
     await c.check('frame generation: on, not detected or not known, said in the list and on the opened watch', async () => {
       const shown = `return [${page}.querySelector('tr.watch-row').cells[3].textContent, (${wdrill}.querySelector('[data-frame-gen] .badge') || {}).textContent]`;
       assert.deepEqual(await ev(shown), ['Not detected', 'Frame generation: Not detected']);

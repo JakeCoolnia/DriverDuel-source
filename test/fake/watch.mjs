@@ -11,6 +11,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { buildBin, leftovers } from './harness.mjs';
 import { tempDir, removeDir, sweepStale } from '../tmpdir.cjs';
+import steady from '../../main/clock.cjs';
 
 const require = createRequire(import.meta.url);
 sweepStale();
@@ -19,7 +20,15 @@ const bin = buildBin();
 const results = [];
 let failed = 0;
 
-function setup(scenario, gameS) {
+// Stands in for the deep tracer (a real trace needs admin): told is what it was asked to keep;
+// it can't be told anything in its first deafMs.
+const fakeTracer = (told, deafMs = 0) => (_opts, since = Date.now()) => ({
+  pid: 1, target() {}, started: new Promise((r) => setTimeout(() => r({ ok: true }), 1000)), stop: async () => {},
+  keep: async (from, to, core) => { told.push([from, to, ...core]); return Date.now() - since > deafMs; },
+  dump: async () => ({ dpc: [], isr: [], cs: [], disk: [], hf: [], sc: [], gap: [], cut: [], stats: { 'events lost': 0, 'buffers lost': 0, dropped: 0 }, names: {} }),
+});
+
+function setup(scenario, gameS, startTracer) {
   const dir = tempDir(`watch-${scenario}`);
   const state = path.join(dir, 'state');
   mkdirSync(state, { recursive: true });
@@ -29,7 +38,7 @@ function setup(scenario, gameS) {
   const db = new ResultsDb(path.join(dir, 'results.db'));
   const w = new Watcher({
     db, tools: () => ({ presentmon: { path: path.join(bin, 'presentmon.exe') } }), refreshHz: () => 60,
-    readActivity: async () => [], readEvents: async () => [], detect: async () => ({ version: '617.14', gpuName: 'Fake GPU' }),
+    readActivity: async () => [], readEvents: async () => [], detect: async () => ({ version: '617.14', gpuName: 'Fake GPU' }), startTracer,
   });
   const states = [];
   w.on('state', (s) => states.push(s));
@@ -52,7 +61,8 @@ async function check(name, fn) {
 }
 
 await check('waits for the .exe, watches it, ends when it closes', async () => {
-  const { dir, db, w, states, ended } = setup('watch-game', 26);
+  const told = [];
+  const { dir, db, w, states, ended } = setup('watch-game', 26, fakeTracer(told));
   const exe = path.join(bin, 'fakegame.exe');
   const s0 = await w.start({ path: exe });
   assert.equal(s0.phase, 'waiting');
@@ -87,6 +97,9 @@ await check('waits for the .exe, watches it, ends when it closes', async () => {
   assert.equal(sum.smooth.stutters, 3, JSON.stringify(sum.smooth));
   const g = svc.watchGraph(row.id);
   assert.equal(g.smooth.slow.length, 3);
+  // Each was told to the tracer as it happened, so its empty trace can vouch for them.
+  assert.ok(told.length >= 3 && told.every(([from, to, a, b]) => from < a - 900 && to > b + 400 && b > a), JSON.stringify(told));
+  assert.equal(data.deep.clear.filter((s) => g.smooth.slow.some((f) => f.t === s)).length, 3, JSON.stringify([data.deep, g.smooth.slow, told]));
   assert.ok(g.stutters.rows.some((r) => r.label === 'pacing'), `pacing row: ${g.stutters.rows.map((r) => r.label).join(', ')}`);
   assert.equal(g.watch.pauses.length, 1);
   assert.ok(svc.deleteWatch(row.id));
@@ -96,7 +109,7 @@ await check('waits for the .exe, watches it, ends when it closes', async () => {
 });
 
 await check('frame generation: spotted, and judged by when frames reached the screen', async () => {
-  const { dir, db, w, ended } = setup('watch-framegen', 14);
+  const { dir, db, w, ended } = setup('watch-framegen', 14, fakeTracer([], 7000));
   game();
   await w.start({ path: path.join(bin, 'fakegame.exe') });
   const e = await ended;
@@ -111,6 +124,8 @@ await check('frame generation: spotted, and judged by when frames reached the sc
   const svc = new Service({ dataDir: dir, appToolsDir: bin, defaultResolution: { width: 2560, height: 1440, refreshHz: 60 } });
   const [sum] = svc.watchList();
   assert.equal(sum.smooth.stutters, 2, JSON.stringify(sum.smooth));
+  // The tracer couldn't be told about the first (5 s), so it only vouches for the second (9 s).
+  assert.deepEqual(data.deep.clear.map((s) => Math.round(s)), [9], JSON.stringify([data.deep, sum.smooth]));
   assert.equal(sum.smooth.smallPerMin, 0, JSON.stringify(sum.smooth));
   assert.equal(sum.smooth.pacingPerMin, 0, JSON.stringify(sum.smooth));
   assert.ok(sum.smooth.lostMsPerMin < 1000, `time lost ${sum.smooth.lostMsPerMin} ms/min`);
@@ -126,6 +141,8 @@ await check('follows a running game by pid; Stop ends and saves it', async () =>
   assert.equal(w.state().phase, 'watching');
   await assert.rejects(w.start({ pid: g.pid }), /already running/);
   await new Promise((r) => setTimeout(r, 6000));
+  // Frames are timed by Windows' own counter, not by when they were handed over.
+  assert.ok(Math.abs(w.cur.clock.offset() - (steady.now() - Number(process.hrtime.bigint()) / 1e6)) < 1, `frame clock ${w.cur.clock.offset()}`);
   assert.ok(w.stop());
   const e = await ended;
   assert.equal(e.error, null, e.error);

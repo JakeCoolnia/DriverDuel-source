@@ -15,7 +15,8 @@
 //   window    another window became active within 1 s
 //   event     a Windows event within 2 s (Windows Update, a Defender scan, a
 //             driver or hardware report)
-//   then smoothness.cjs's own: first-run, clock, game, gpu, unknown.
+//   then smoothness.cjs's own: first-run, clock, game, gpu, unknown
+//   clear     unknown, but the deep trace (a watch's) saw all of it and found nothing
 
 const { LABEL_TEXT, SLOW_FACTOR, SIZE_RANK, groupSlow, splitBig } = require('./smoothness.cjs');
 
@@ -164,7 +165,7 @@ function busyProgram(b) {
  * One stutter: its label, why (the clue), and a tip (or null). base is
  * smoothness.cjs's label for its slowest frame.
  */
-function explain(g, clues, { otherGpu = [], frameGen = false } = {}) {
+function explain(g, clues, { otherGpu = [], frameGen = false, clear = false } = {}) {
   const w = g.worst;
   const t0 = g.atS;
   const t1 = g.endS;
@@ -200,6 +201,15 @@ function explain(g, clues, { otherGpu = [], frameGen = false } = {}) {
         tip: closable(gpuOthers).length ? `Close ${closable(gpuOthers).join(' and ')} before testing.` : null,
       };
     default:
+      // A program with a tip, or the game's anti-cheat, was busy then, or another one
+      // used the GPU (the trace can't see that): not "nothing".
+      if (clear && !closable(gpuOthers).length && (!busy || (!prog.tip && WINDOWS_OWN[String(busy.proc || '').toLowerCase()]))) {
+        return {
+          label: 'clear',
+          why: ['deep tracing saw no driver interrupts, slow disk, memory, shaders or other program taking the game’s CPU that explain it, so it’s most likely the game itself (it can’t see work on the graphics card, or the game waiting for another program)', busyWhy].filter(Boolean).join('; '),
+          tip: null,
+        };
+      }
       return {
         label: 'unknown',
         why: [w.side === null ? (frameGen ? 'GPU numbers aren’t used with frame generation (generated frames’ GPU numbers say nothing about the game)' : 'PresentMon gave no GPU numbers for this run') : 'the GPU was neither clearly busy nor clearly idle', busyWhy].filter(Boolean).join('; '),
@@ -216,17 +226,21 @@ function explain(g, clues, { otherGpu = [], frameGen = false } = {}) {
 // or not clear); otherwise it's added as more evidence.
 const WEAK = new Set(['unknown', 'game', 'gpu']);
 const RANKS = { likely: 2, possible: 1 };
+const topFrames = (g) => { const top = biggest(g.frames); return g.frames.filter((f) => f.size === top); };
 function deepOf(g, deep) {
   if (!deep || !Array.isArray(deep.byAt)) return null;
   let best = null;
-  const top = SIZE_RANK[biggest(g.frames)];
-  for (const f of g.frames) {
-    if (SIZE_RANK[f.size] < top) continue;
+  for (const f of topFrames(g)) {
     const hit = deep.byAt.find((x) => Math.abs(x.atS - f.atS) <= 0.002);
     const c = hit && hit.causes[0];
     if (c && (!best || RANKS[c.confidence] > RANKS[best.confidence] || (c.confidence === best.confidence && c.ms > best.ms))) best = c;
   }
   return best;
+}
+// Nothing outside the game explains this stutter (deep.cjs nothingOutside): so for
+// each of its biggest frames, and no other frame of it has a cause either.
+function deepClear(g, deep, clear) {
+  return topFrames(g).every((f) => clear.has(f.atS)) && !g.frames.some((f) => deep.byAt.some((x) => Math.abs(x.atS - f.atS) <= 0.002));
 }
 function withDeep(e, g, deep) {
   const d = deepOf(g, deep);
@@ -244,6 +258,7 @@ const WORDS = {
   window: 'Another window',
   event: 'Windows event',
   pacing: 'Uneven pacing',
+  clear: 'Nothing outside the game found',
 };
 const marked = (f) => f.ms >= f.typicalMs * SLOW_FACTOR; // scene matching uses these (smoothness.cjs)
 const biggest = (frames) => frames.reduce((b, f) => (SIZE_RANK[f.size] > SIZE_RANK[b] ? f.size : b), 'small');
@@ -297,9 +312,10 @@ function stutterList(runs, other = null, max = MAX_ROWS) {
   }
   // Everything else: one row per big stutter, and per stretch of uneven pacing, in each run.
   for (const r of runs) {
+    const clear = new Set((r.deep && r.deep.ok && r.deep.clear) || []); // none for benchmark runs
     for (const g of groupFrames(r.slow.filter((f) => f.label !== 'scene')).flatMap((x) => splitBig(x.frames).map(asGroup))) {
       if (!g.frames.some((f) => f.size === 'big')) continue;
-      const e = withDeep(explain(g, r.clues, { frameGen: r.frameGen }), g, r.deep);
+      const e = withDeep(explain(g, r.clues, { frameGen: r.frameGen, clear: clear.size > 0 && deepClear(g, r.deep, clear) }), g, r.deep);
       rows.push({ runId: r.id, runIndex: r.runIndex, run: r.name, atS: g.atS, endS: g.endS, ms: g.worst.ms, typicalMs: g.worst.typicalMs, frames: g.frames.length, size: 'big', ...e });
     }
     for (const p of r.pacing || []) {

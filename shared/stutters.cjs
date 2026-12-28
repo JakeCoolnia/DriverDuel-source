@@ -161,11 +161,24 @@ function busyProgram(b) {
   return { name: b.label || b.proc, tip: `Close ${b.label || b.proc} before testing.` };
 }
 
+// Why the deep trace can't say nothing outside the game was found (deep.cjs heldBy, deepForRun).
+const HELD = {
+  write: 'the game wrote to a file it already had open, which may be the shader cache (shaders being built)',
+  shaders: 'the game used the graphics driver’s shader cache near it (shaders being built), but not close enough to be sure',
+  partly: 'deep tracing saw disk, driver or other programs’ work that could explain part of it, but not enough to name a cause',
+  cut: 'too much was going on around it for deep tracing to keep all of it',
+  uncovered: 'deep tracing didn’t have everything around it',
+  lost: 'deep tracing missed part of what Windows did during this watch',
+  smaller: 'deep tracing only found a cause for a smaller hitch next to it',
+};
+
 /**
  * One stutter: its label, why (the clue), and a tip (or null). base is
- * smoothness.cjs's label for its slowest frame.
+ * smoothness.cjs's label for its slowest frame. trace: what a watch's deep trace
+ * says when it names no cause: { clear, held (a HELD key, or null) }. gpuTip: a tip
+ * for when there's no better one (withDeep).
  */
-function explain(g, clues, { otherGpu = [], frameGen = false, clear = false } = {}) {
+function explain(g, clues, { otherGpu = [], frameGen = false, trace = null } = {}) {
   const w = g.worst;
   const t0 = g.atS;
   const t1 = g.endS;
@@ -200,21 +213,29 @@ function explain(g, clues, { otherGpu = [], frameGen = false, clear = false } = 
         why: [Number.isFinite(w.gpuBusy) ? `the GPU was busy ${w.gpuBusy.toFixed(1)} ms of the ${w.ms.toFixed(1)} ms frame` : 'the GPU was busy for most of the frame', gpuOthers.length ? `${gpuOthers.join(', ')} also used the GPU during this run` : null].filter(Boolean).join('; '),
         tip: closable(gpuOthers).length ? `Close ${closable(gpuOthers).join(' and ')} before testing.` : null,
       };
-    default:
+    default: {
       // A program with a tip, or the game's anti-cheat, was busy then, or another one
       // used the GPU (the trace can't see that): not "nothing".
-      if (clear && !closable(gpuOthers).length && (!busy || (!prog.tip && WINDOWS_OWN[String(busy.proc || '').toLowerCase()]))) {
+      const others = trace ? closable(gpuOthers) : [];
+      if (trace && trace.clear && !others.length && (!busy || (!prog.tip && WINDOWS_OWN[String(busy.proc || '').toLowerCase()]))) {
         return {
           label: 'clear',
           why: ['deep tracing saw no driver interrupts, slow disk, memory, shaders or other program taking the game’s CPU that explain it, so it’s most likely the game itself (it can’t see work on the graphics card, or the game waiting for another program)', busyWhy].filter(Boolean).join('; '),
           tip: null,
         };
       }
+      const both = prog && others.length === 1 && others[0] === prog.name; // said once
+      const inTheWay = trace ? [
+        others.length ? `${both ? `${busyWhy}, and` : `${others.join(' and ')} used`} the graphics card during this watch, which deep tracing can’t rule out` : null,
+        HELD[trace.held], both ? null : busyWhy,
+      ].filter(Boolean) : [];
       return {
         label: 'unknown',
-        why: [w.side === null ? (frameGen ? 'GPU numbers aren’t used with frame generation (generated frames’ GPU numbers say nothing about the game)' : 'PresentMon gave no GPU numbers for this run') : 'the GPU was neither clearly busy nor clearly idle', busyWhy].filter(Boolean).join('; '),
+        why: inTheWay.length ? inTheWay.join('; ') : [w.side === null ? (frameGen ? 'GPU numbers aren’t used with frame generation (generated frames’ GPU numbers say nothing about the game)' : 'PresentMon gave no GPU numbers for this run') : 'the GPU was neither clearly busy nor clearly idle', busyWhy].filter(Boolean).join('; '),
         tip: prog ? prog.tip : null,
+        ...(others.length ? { gpuTip: `Close ${others.join(' and ')} before testing.` } : {}),
       };
+    }
   }
 }
 
@@ -237,19 +258,28 @@ function deepOf(g, deep) {
   }
   return best;
 }
-// Nothing outside the game explains this stutter (deep.cjs nothingOutside): so for
+// Nothing outside the game explains this stutter (deep.cjs heldBy): so for
 // each of its biggest frames, and no other frame of it has a cause either.
 function deepClear(g, deep, clear) {
   return topFrames(g).every((f) => clear.has(f.atS)) && !g.frames.some((f) => deep.byAt.some((x) => Math.abs(x.atS - f.atS) <= 0.002));
 }
-function withDeep(e, g, deep) {
+// For explain(): null unless a watch's deep trace worked. held: each slow frame's reason, by
+// its atS (null: a watch saved before these were).
+function traceOf(g, deep, clear, held) {
+  if (!clear) return null;
+  if (deepClear(g, deep, clear)) return { clear: true, held: null };
+  if (!held || deepOf(g, deep)) return { clear: false, held: null };
+  const frame = topFrames(g).find((f) => !clear.has(f.atS));
+  return { clear: false, held: frame ? held.get(frame.atS) || 'uncovered' : 'smaller' };
+}
+function withDeep({ gpuTip = null, ...e }, g, deep) {
   const d = deepOf(g, deep);
-  if (!d) return e;
+  if (!d) return { ...e, tip: e.tip || gpuTip };
   const said = `deep trace, ${d.confidence}: ${d.evidence}`;
   if (d.confidence === 'likely' && WEAK.has(e.label)) {
-    return { label: 'deep', cause: d.cause, why: said, tip: d.tip || e.tip, deep: { kind: d.kind, confidence: d.confidence } };
+    return { label: 'deep', cause: d.cause, why: said, tip: d.tip, deep: { kind: d.kind, confidence: d.confidence } };
   }
-  return { ...e, why: `${e.why}; ${said}`, tip: e.tip || d.tip, deep: { kind: d.kind, confidence: d.confidence } };
+  return { ...e, why: `${e.why}; ${said}`, tip: e.tip || d.tip || gpuTip, deep: { kind: d.kind, confidence: d.confidence } };
 }
 
 const WORDS = {
@@ -312,10 +342,11 @@ function stutterList(runs, other = null, max = MAX_ROWS) {
   }
   // Everything else: one row per big stutter, and per stretch of uneven pacing, in each run.
   for (const r of runs) {
-    const clear = new Set((r.deep && r.deep.ok && r.deep.clear) || []); // none for benchmark runs
+    const clear = r.deep && r.deep.ok && r.deep.clear ? new Set(r.deep.clear) : null; // null for benchmark runs
+    const held = clear && r.deep.held ? new Map(Object.entries(r.deep.held).flatMap(([why, list]) => list.map((atS) => [atS, why]))) : null;
     for (const g of groupFrames(r.slow.filter((f) => f.label !== 'scene')).flatMap((x) => splitBig(x.frames).map(asGroup))) {
       if (!g.frames.some((f) => f.size === 'big')) continue;
-      const e = withDeep(explain(g, r.clues, { frameGen: r.frameGen, clear: clear.size > 0 && deepClear(g, r.deep, clear) }), g, r.deep);
+      const e = withDeep(explain(g, r.clues, { frameGen: r.frameGen, trace: traceOf(g, r.deep, clear, held) }), g, r.deep);
       rows.push({ runId: r.id, runIndex: r.runIndex, run: r.name, atS: g.atS, endS: g.endS, ms: g.worst.ms, typicalMs: g.worst.typicalMs, frames: g.frames.length, size: 'big', ...e });
     }
     for (const p of r.pacing || []) {

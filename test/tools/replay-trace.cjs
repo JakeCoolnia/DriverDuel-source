@@ -6,9 +6,10 @@
 const fs = require('node:fs');
 const { deepForRun } = require('../../shared/deep.cjs');
 
-const { dump, slow, zeroAt, gamePid, vram } = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-const vramOf = new Map(slow.map((f, i) => [zeroAt + f.atS * 1000 + f.ms, vram[i]]));
-const deep = deepForRun(dump, { slow, zeroAt, gamePid, vramAt: (at) => vramOf.get(at) });
+const { dump, slow, zeroAt, gamePid, vram, starts = slow.map((f) => zeroAt + f.atS * 1000) } = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const startOf = new Map(slow.map((f, i) => [f, starts[i]]));
+const vramOf = new Map(slow.map((f, i) => [starts[i] + f.ms, vram[i]]));
+const deep = deepForRun(dump, { slow, startOf: (f) => startOf.get(f), gamePid, vramAt: (at) => vramOf.get(at) });
 const count = {};
 for (const x of deep.byAt) for (const c of x.causes) { const k = `${c.cause} (${c.confidence})`; count[k] = (count[k] || 0) + 1; }
 console.log(JSON.stringify(dump.stats));

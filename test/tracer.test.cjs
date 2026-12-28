@@ -19,8 +19,12 @@ const P = { PERFINFO: 'ce1dbfb4', THREAD: '3d6fa8d1', PAGEFAULT: '3d6fa8d3', DIS
 test('without admin, a real trace says it needs admin', { skip: process.platform !== 'win32' }, async () => {
   const t = startTracer({ flags: FLAGS.full });
   const s = await t.started;
+  const d = s.ok ? await t.dump({ end: true }) : null;
   await t.stop();
-  if (s.ok) return; // running as admin: nothing to check here
+  if (s.ok) { // running as admin: what was lost is still known once the trace has ended
+    assert.deepEqual([typeof d.stats['events lost'], typeof d.stats['buffers lost']], ['number', 'number']);
+    return;
+  }
   assert.equal(s.code, 5);
   assert.match(s.error, /needs DriverDuel to run as admin/);
 });
@@ -95,7 +99,7 @@ test('a watch: long reads, short reads, and writes to files the game had open al
   t.inject(P.THREAD, 3, 3, { hex: hex(u32(777), u32(OT)) });
   t.target(GAME);
   const disk = (at, lat, tid) => t.inject(P.DISKIO, 10, 3, { ticks: tick(at), hex: hex(u32(1), u32(0), u32(65536), u32(0), u64(0), u64(0), u64(0), u64(tick(lat)), u32(tid), u32(0)) });
-  const write = (at, fo, tid = GT) => t.inject(P.FILEIO, 68, 3, { ticks: tick(at), hex: hex(u64(0), u64(1), u64(fo), u64(0), u32(tid), u32(8192), u32(0)) });
+  const write = (at, fo, tid = GT) => t.inject(P.FILEIO, 68, 3, { ticks: tick(at), hex: hex(u64(0), u64(1), u64(fo), u64(fo + 1), u32(tid), u32(8192), u32(0)) });
   disk(1000, 12, GT);
   const first = await t.dump();
   const app = (ms) => first.disk[0].at - 1000 + ms;
@@ -112,9 +116,141 @@ test('a watch: long reads, short reads, and writes to files the game had open al
   await t.stop();
   const rel = (x) => Math.round(x.at - app(0));
   assert.deepEqual(d.sd.map((x) => [rel(x), x.ms]), [[10050, 8], [10060, 8]]);
-  assert.deepEqual(d.fw.map(rel), [10090]);
+  assert.deepEqual(d.fw.map((x) => [rel(x), x.file]), [[10090, null]]);
   assert.deepEqual(d.sc, []);
   assert.ok(d.disk.some((x) => rel(x) === 16100 && x.ms === 6100), JSON.stringify(d.disk));
+});
+
+test('a watch: files the game had open already get their names from Windows, at the latest when the trace ends', { skip: process.platform !== 'win32' }, async () => {
+  const t = startTracer({ flags: 0, holdMs: 15000 });
+  assert.deepEqual(await t.started, { ok: true, idle: true });
+  const tick = (ms) => Math.round((ms * t.freq) / 1000);
+  t.inject(P.THREAD, 3, 3, { hex: hex(u32(4242), u32(100)) });
+  t.target(4242);
+  const write = (at, key) => t.inject(P.FILEIO, 68, 3, { ticks: tick(at), hex: hex(u64(0), u64(1), u64(0xf00), u64(key), u32(100), u32(8192), u32(0)) });
+  const named = (op, at, key, path) => t.inject(P.FILEIO, op, 2, { ticks: tick(at), hex: hex(u64(key), wstr(path)) });
+  const CACHE = '\\Device\\HarddiskVolume3\\Users\\x\\AppData\\Local\\NVIDIA\\DXCache\\a.toc';
+  write(1000, 0xa1); write(1005, 0xa2); write(1006, 0xa1); // two files at once: once per 10 ms each
+  write(1100, 0xa3); // closed while traced, and its key goes to another file
+  named(35, 1110, 0xa3, CACHE);
+  write(1200, 0xa3);
+  write(1300, 0xa4); // its name was missed: the new file made there isn't it
+  named(32, 1310, 0xa4, CACHE);
+  write(1400, 0xa5); // never named
+  write(1500, 0xa6);
+  write(1600, 0xa7);
+  const before = await t.dump();
+  named(36, 9000, 0xa1, '\\Device\\HarddiskVolume3\\Game\\log.txt');
+  named(36, 9000, 0xa2, CACHE);
+  named(36, 9000, 0xa4, CACHE);
+  named(36, 9000, 0xa6, '\\Device\\HarddiskVolume3\\Users\\x\\AppData\\Local\\D3DSCache\\fe222eae48bda4e1\\6F75932F-7DFC-4FB0-B4B8-12DE1AC415DA_VEN_10DE&DEV_2C02&SUBSYS_89E1&REV_A1.dxcache'); // longer than what's kept of a name
+  named(0, 9000, 0xa7, CACHE);
+  named(36, 9000, 0xa3, '\\Device\\HarddiskVolume3\\Game\\save.dat');
+  const d = await t.dump({ end: true });
+  await t.stop();
+  const zero = before.fw[0].at - 1000;
+  const rel = (x) => Math.round(x.at - zero);
+  assert.deepEqual(before.fw.map((x) => [rel(x), x.file]), [[1000, null], [1005, null], [1200, null], [1300, null], [1400, null], [1500, null], [1600, null]]);
+  assert.deepEqual(d.fw.map((x) => [rel(x), x.file && x.file.split('\\').pop()]), [[1000, 'log.txt'], [1200, 'save.dat'], [1300, null], [1400, null]]);
+  assert.deepEqual(d.sc.map((x) => [rel(x), x.kind]), [[1005, 'write'], [1100, 'write'], [1500, 'write'], [1600, 'write']]);
+});
+
+test('a long freeze: an unnamed file’s write inside it is kept, however much the game reads or logs', { skip: process.platform !== 'win32' }, async () => {
+  const t = startTracer({ flags: 0, holdMs: 1000 });
+  assert.deepEqual(await t.started, { ok: true, idle: true });
+  const tick = (ms) => Math.round((ms * t.freq) / 1000);
+  t.inject(P.THREAD, 3, 3, { hex: hex(u32(4242), u32(100)) });
+  t.target(4242);
+  const disk = (at, lat) => t.inject(P.DISKIO, 10, 3, { ticks: tick(at), hex: hex(u32(1), u32(0), u32(65536), u32(0), u64(0), u64(0), u64(0), u64(tick(lat)), u32(100), u32(0)) });
+  const write = (at, key) => t.inject(P.FILEIO, 68, 3, { ticks: tick(at), hex: hex(u64(0), u64(1), u64(0xf00), u64(key), u32(100), u32(8192), u32(0)) });
+  disk(1000, 12);
+  const first = await t.dump();
+  const app = (ms) => first.disk[0].at - 1000 + ms;
+  await t.keep(app(9000), app(11500), [app(10000), app(11000)]);
+  write(9500, 0xa1); // before the freeze: not needed
+  write(9990, 0xa1);
+  for (let ms = 10000; ms < 11000; ms += 10) write(ms, 0xa2); // a log, all the time
+  write(10700, 0xa1);
+  write(11200, 0xa1);
+  disk(15000, 12); // settles the window
+  t.inject(P.FILEIO, 36, 2, { ticks: tick(16000), hex: hex(u64(0xa1), wstr('C:\\Users\\x\\AppData\\Local\\NVIDIA\\DXCache\\a.toc')) });
+  t.inject(P.FILEIO, 36, 2, { ticks: tick(16000), hex: hex(u64(0xa2), wstr('C:\\Game\\log.txt')) });
+  const d = await t.dump({ end: true });
+  await t.stop();
+  assert.deepEqual(d.sc.map((x) => [Math.round(x.at - app(0)), x.kind]), [[10700, 'write']]);
+  assert.deepEqual(d.fw.map((x) => x.file), ['C:\\Game\\log.txt']);
+  assert.deepEqual(d.cut, [], 'nothing that matters was left out');
+});
+
+test('thinning out a file’s writes hides none of them', { skip: process.platform !== 'win32' }, async () => {
+  // Real windows, random writes: any stretch deep.cjs could ask about has a kept write if it had one at all.
+  let seed = 7;
+  const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const t = startTracer({ flags: 0, holdMs: 1000 });
+  assert.deepEqual(await t.started, { ok: true, idle: true });
+  const tick = (ms) => Math.round((ms * t.freq) / 1000);
+  t.inject(P.THREAD, 3, 3, { hex: hex(u32(4242), u32(100)) });
+  t.target(4242);
+  const disk = (at) => t.inject(P.DISKIO, 10, 3, { ticks: tick(at), hex: hex(u32(1), u32(0), u32(65536), u32(0), u64(0), u64(0), u64(0), u64(tick(12)), u32(100), u32(0)) });
+  disk(1000);
+  const first = await t.dump();
+  const app = (ms) => first.disk[0].at - 1000 + ms;
+  const cases = [];
+  for (let i = 0; i < 60; i++) {
+    const from = 10000 + i * 5000;
+    const to = from + [8, 30, 60, 150, 250, 900][i % 6];
+    await t.keep(app(from - 1000), app(to + 500), [app(from), app(to)]);
+    const writes = [];
+    const gap = [12, 40, 90, 300][i % 4];
+    for (let at = from - 400 + rand() * gap; at < to + 400; at += 10.5 + rand() * 2 * gap) { writes.push(at); t.inject(P.FILEIO, 68, 3, { ticks: tick(at), hex: hex(u64(0), u64(1), u64(0xf00), u64(0xb00 + i), u32(100), u32(8192), u32(0)) }); }
+    cases.push({ from, to, writes });
+  }
+  disk(400000);
+  const d = await t.dump();
+  await t.stop();
+  const kept = d.fw.map((x) => x.at - app(0));
+  let asked = 0;
+  for (const { from, to, writes } of cases) {
+    const mine = kept.filter((at) => at > from - 1000 && at < to + 1000);
+    assert.ok(mine.length <= 26, `${mine.length} kept`);
+    for (let k = 0; k < 400; k++) { // a slow frame up to 100 ms off this one, and what's looked at around it
+      const a = from + rand() * 200 - 100;
+      const b = Math.max(a, to + rand() * 200 - 100);
+      for (const [x, y] of [[a - 100, b + 100], [a - 50, b + 20]]) {
+        const had = writes.some((at) => at >= x + 0.01 && at <= y - 0.01);
+        if (had) { asked++; assert.ok(mine.some((at) => at >= x && at <= y), `${from}-${to}: ${x} to ${y}, wrote ${writes.map(Math.round)}, kept ${mine.map(Math.round)}`); }
+      }
+    }
+  }
+  assert.ok(asked > 20000, String(asked));
+});
+
+test('the trace has stopped once it’s ended for the names, and its numbers are still there', { skip: process.platform !== 'win32' }, async () => {
+  const t = startTracer({ flags: 0, heartbeat: true });
+  await t.started;
+  await new Promise((r) => setTimeout(r, 500));
+  const a = await t.dump({ end: true });
+  await new Promise((r) => setTimeout(r, 500));
+  const b = await t.dump();
+  await t.stop();
+  assert.ok(a.stats.heartbeats > 100, String(a.stats.heartbeats));
+  assert.ok(b.stats.heartbeats - a.stats.heartbeats < 20, `${b.stats.heartbeats - a.stats.heartbeats} more`);
+});
+
+for (const dies of ['sync', 'finish']) test(`a watch that ends as its tracer dies (${dies}) doesn’t wait for it`, async () => {
+  const { EventEmitter } = require('node:events');
+  const child = Object.assign(new EventEmitter(), { stdout: Object.assign(new EventEmitter(), { setEncoding() {} }), stderr: new EventEmitter(), kill() {} });
+  const say = (s) => setImmediate(() => child.stdout.emit('data', `${s}\n`));
+  child.stdin = { on() {}, end() {}, write(s) {
+    if (s.startsWith('sync') && dies !== 'sync') say(`${s.trim()}\t0`);
+    if (s.startsWith(dies)) setImmediate(() => child.emit('exit'));
+    if (s.length > 1000) say('ready\t10000000'); // the source
+  } };
+  const t = startTracer({ flags: 0, spawnFn: () => child });
+  await t.started;
+  const from = Date.now();
+  assert.equal(await t.dump({ end: true }), null);
+  assert.ok(Date.now() - from < 2000, `took ${Date.now() - from} ms`);
 });
 
 test('a game that reads its files all the time: its short reads don’t push out a cause', { skip: process.platform !== 'win32' }, async () => {

@@ -437,6 +437,7 @@ class Service {
     let deepNote = null;
     if (d.deep && !d.deep.ok) deepNote = `No causes from deep tracing: ${d.deep.error}`;
     else if (d.deep && d.deep.stats && d.deep.stats.dropped > 0) deepNote = 'This watch had so many stutters that deep tracing ran out of room, so some of them may be missing their cause.';
+    else if (d.deep && d.deep.guessed) deepNote = 'This PresentMon can’t say exactly when each frame was, so deep tracing can miss causes and can’t rule any out. Version 2.3.1 or newer can.';
     return { ...list, runs: 1, version: w.name, other: null, watch: true, deepNote, lostMsPerMin: s.lostMsPerMin };
   }
 
@@ -450,8 +451,10 @@ class Service {
     const fixes = new Map();
     for (const x of stutters ? stutters.rows : []) {
       if (!x.tip || x.label === 'pacing') continue;
-      if (!fixes.has(x.tip)) fixes.set(x.tip, { tip: x.tip, cause: x.label === 'unknown' ? 'a busy program' : x.cause, stutters: 0 });
-      fixes.get(x.tip).stutters++;
+      if (!fixes.has(x.tip)) fixes.set(x.tip, { tip: x.tip, cause: null, stutters: 0 }); // null: only Unknown ones
+      const f = fixes.get(x.tip);
+      if (x.label !== 'unknown') f.cause ??= x.cause;
+      f.stutters++;
     }
     const ft = data ? data.frameTimes : [];
     return {
@@ -465,7 +468,7 @@ class Service {
         slow: s.slow.filter((f) => f.size === 'big').map((f) => {
           const out = { t: f.atS, ms: +f.ms.toFixed(1), typicalMs: +f.typicalMs.toFixed(2), label: f.label };
           [out.cause, out.detail] = describeSlow(f, 0, w.frameGen);
-          const row = f.label === 'unknown' && stutters.rows.find((x) => x.label === 'clear' && f.atS >= x.atS - 0.01 && f.atS <= x.endS + 0.01);
+          const row = f.label === 'unknown' && stutters.rows.find((x) => (x.label === 'clear' || x.label === 'unknown') && f.atS >= x.atS - 0.01 && f.atS <= x.endS + 0.01);
           if (row) Object.assign(out, { label: row.label, cause: row.cause, detail: row.why });
           return deepMark(out, f.atS, data && data.deep);
         }) },

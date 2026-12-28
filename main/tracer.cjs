@@ -43,7 +43,7 @@ function parseDump(lines, offset) {
       case 'gap': out.gap.push({ at: at(f[1]), ms: Number(f[2]) }); break;
       case 'cut': out.cut.push({ from: at(f[1]), to: at(f[2]), ms: Number(f[3]), near: Number(f[4]) }); break;
       case 'sd': out.sd.push({ at: at(f[1]), ms: Number(f[2]) }); break;
-      case 'fw': out.fw.push({ at: at(f[1]) }); break;
+      case 'fw': out.fw.push({ at: at(f[1]), file: f[2] || null }); break; // null: never named
       case 'stat': out.stats[f[1]] = Number(f[2]); break;
       case 'name': out.names[f[1]] = f[2] || ''; break;
       default:
@@ -83,6 +83,7 @@ function startTracer({ flags = FLAGS.full, flushMs = 1000, bufferKb = 256, holdM
   let startedR;
   const started = new Promise((r) => { startedR = r; });
   const waitFor = (kind, ms = 20000) => new Promise((resolve) => {
+    if (gone) { resolve(null); return; }
     const timer = setTimeout(() => { waiters.get(kind)?.splice(waiters.get(kind).indexOf(done), 1); resolve(null); }, ms);
     const done = (v) => { clearTimeout(timer); resolve(v); };
     if (!waiters.has(kind)) waiters.set(kind, []);
@@ -168,9 +169,11 @@ function startTracer({ flags = FLAGS.full, flushMs = 1000, bufferKb = 256, holdM
       send(`keep\t${[from, to, ...core].map((t) => (t - off).toFixed(3)).join('\t')}`);
       return true;
     },
-    async dump() {
+    // end: stops the trace first, which is when Windows names the files the game had open before it.
+    async dump({ end: last = false } = {}) {
       if (gone) return null;
       const off = await offset();
+      if (last) { send('finish'); await waitFor('stopped', 15000); }
       send('dump\td');
       const lines = await waitFor('dump', 30000);
       return lines && off != null ? parseDump(lines, off) : null;

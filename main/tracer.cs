@@ -10,6 +10,7 @@
 //   sync <tag>              -> "sync <tag> <now ms>" (the trace's clock, to line up with the app's)
 //   dump <tag>              -> what was saved, one record per line, then "dumpend <tag>"
 //   inject <provider> <opcode> <version> <cpu> <tid> <pid> <ticks> <hex>   test hook: one made-up event
+//   finish                  stops the session once every event is read, with the names of the files still open; then dump
 //   stop                    stops the session (also when the app goes away)
 // Output: "ready <ticks per second>", "started", "error <code> <message>", and the replies.
 using System;
@@ -96,10 +97,14 @@ public static unsafe class DdTrace {
   static readonly Dictionary<uint, long> preemptedAt = new Dictionary<uint, long>();
   static readonly Dictionary<uint, uint> preemptedBy = new Dictionary<uint, uint>();
   static readonly HashSet<ulong> cacheFiles = new HashSet<ulong>();
-  // The files the game opened while traced. One it had open before has no name here, so a write
-  // to it could be the shader cache's: noted ("fw", one per 10 ms), never a cause by itself.
+  // The files the game opened while traced. One it had open before is written to without a name:
+  // noted ("fw", one per 10 ms and file). Windows says a file's name when it's let go of, and every
+  // open file's when the session stops (tried 2026-12-28): then it's known if it was the shader cache.
   static readonly HashSet<ulong> opened = new HashSet<ulong>();
-  static long lastUnnamed;
+  class Unnamed { public int id; public long last; }
+  static readonly Dictionary<ulong, Unnamed> unnamed = new Dictionary<ulong, Unnamed>(); // by file key, until named
+  static readonly List<string> fileNames = new List<string>(); // by id; null: no name yet
+  static readonly List<string> lost = new List<string>(); // the lost counts when the session stopped
   static readonly List<string> records = new List<string>();
   static readonly Dictionary<uint, string> names = new Dictionary<uint, string>();
   static readonly Dictionary<string, long> stats = new Dictionary<string, long>();
@@ -175,12 +180,29 @@ public static unsafe class DdTrace {
     try { ControlTraceW(s, null, p, 3); } finally { Marshal.FreeHGlobal(p); }
   }
 
-  public static void Stop() {
+  // Events Windows couldn't hand over (buffers full): if many, the trace missed things.
+  static List<string> Lost() {
+    var l = new List<string>();
+    IntPtr q = Props(0);
+    try {
+      if (ControlTraceW(session, null, q, 0) == 0) {
+        l.Add("stat\tevents lost\t" + Marshal.ReadInt32(q, 88));
+        l.Add("stat\tbuffers lost\t" + Marshal.ReadInt32(q, 100));
+      }
+    } finally { Marshal.FreeHGlobal(q); }
+    return l;
+  }
+
+  // drain: first read all that's left, which ends with the open files' names (0.3 s when tried).
+  public static void Stop(bool drain = false) {
     beating = false;
     if (flusher != null) { flusher.Dispose(); flusher = null; }
+    if (drain && session != 0) lost.AddRange(Lost()); // before the names: one of those lost only leaves a file unnamed
     IntPtr p = Props(0);
-    try { if (session != 0) ControlTraceW(session, null, p, 1); else ControlTraceW(0, SESSION, p, 1); } finally { Marshal.FreeHGlobal(p); }
+    int rc;
+    try { rc = session != 0 ? ControlTraceW(session, null, p, 1) : ControlTraceW(0, SESSION, p, 1); } finally { Marshal.FreeHGlobal(p); }
     session = 0;
+    if (drain && rc == 0 && pump != null) pump.Join(10000);
     if (consumer != -1) { CloseTrace(consumer); consumer = -1; }
     if (pump != null) pump.Join(3000);
     StopGuard();
@@ -250,13 +272,14 @@ public static unsafe class DdTrace {
   // Time cut from within CUT_NEAR_MS of a slow frame: "cut", from, to (the slow frame's own
   // start and end), ms, and how far from the slow frame the nearest one cut was: up to there the
   // window has every record. Said with the dump, so no cause found is never said of a stutter whose
-  // records were cut (shared/deep.cjs nothingOutside).
+  // records were cut (shared/deep.cjs heldBy).
   const double CUT_NEAR_MS = 200;
-  const double WRITE_CUT_MS = 1e6; // a shader cache use (or a write that may be one) explains a stutter of any length
-  static bool IsWrite(string r) { return r.StartsWith("sc", StringComparison.Ordinal) || r.StartsWith("fw", StringComparison.Ordinal); }
-  // Notes ("sd", "fw") are never a cause by themselves: they have places of their own, a
-  // quarter as many, so a game that reads a lot can't push the causes out.
-  static bool IsNote(string r) { return r.StartsWith("sd", StringComparison.Ordinal) || r.StartsWith("fw", StringComparison.Ordinal); }
+  const double WRITE_CUT_MS = 1e6; // a shader cache use explains a stutter of any length
+  // Notes ("sd", "fw") are never a cause by themselves (yet: an unnamed file's name can come later),
+  // so they have places of their own, and a game that reads a lot can't push the causes out:
+  // a quarter as many for short disk accesses, and each unnamed file's writes thinned out (Thin).
+  static bool IsWrite(string r) { return r.StartsWith("fw", StringComparison.Ordinal); }
+  static bool IsNote(string r) { return r.StartsWith("sd", StringComparison.Ordinal) || IsWrite(r); }
   static long notes; // how many of the records are notes
   static readonly List<string> cuts = new List<string>();
   class Win {
@@ -276,19 +299,36 @@ public static unsafe class DdTrace {
     Func<Rec, double> dist = (x) => x.to < w.coreFrom ? w.coreFrom - x.to : x.from > w.coreTo ? x.from - w.coreTo : 0;
     var kept = new List<Rec>();
     double ms = 0, near = CUT_NEAR_MS;
+    kept.AddRange(w.got.Where((x) => IsWrite(x.r)).GroupBy((x) => x.r.Substring(x.r.LastIndexOf('\t'))).SelectMany((g) => Thin(w, g)));
     foreach (bool note in new[] { false, true }) {
-      var all = w.got.Where((x) => IsNote(x.r) == note).ToList();
+      var all = w.got.Where((x) => !IsWrite(x.r) && IsNote(x.r) == note).ToList();
       int limit = note ? most / 4 : most;
       if (all.Count > limit) {
         var ranked = all.OrderBy(dist).ThenByDescending((x) => x.ms).ToList();
         all = ranked.Take(limit).ToList();
-        ms += ranked.Skip(limit).Where((x) => dist(x) <= CUT_NEAR_MS).Sum((x) => IsWrite(x.r) ? WRITE_CUT_MS : x.ms);
+        ms += ranked.Skip(limit).Where((x) => dist(x) <= CUT_NEAR_MS).Sum((x) => x.r.StartsWith("sc", StringComparison.Ordinal) ? WRITE_CUT_MS : x.ms);
         near = Math.Min(near, dist(ranked[limit]));
       }
       kept.AddRange(all);
     }
     if (ms > 0) cuts.Add("cut\t" + F(w.coreFrom) + "\t" + F(w.coreTo) + "\t" + F(ms) + "\t" + F(near));
     return kept.OrderBy((x) => x.at).ToList();
+  }
+
+  // One file's writes near the slow frame, thinned out so any stretch of WRITE_GAP_MS or more that had one
+  // still has one: every question shared/deep.cjs asks is about a longer stretch, up to 100 ms further out than
+  // the slow frame, which can itself be 100 ms off this one (watch.cjs coverage). One well inside a long freeze
+  // is in all of them, so it's enough by itself.
+  const double WRITE_GAP_MS = 50;
+  static IEnumerable<Rec> Thin(Win w, IEnumerable<Rec> writes) {
+    var all = writes.Where((x) => x.at >= w.coreFrom - CUT_NEAR_MS && x.at <= w.coreTo + CUT_NEAR_MS).OrderBy((x) => x.at).ToList();
+    var inside = all.FirstOrDefault((x) => x.at >= w.coreFrom + CUT_NEAR_MS / 2 && x.at <= w.coreTo - CUT_NEAR_MS / 2);
+    if (inside != null) return new List<Rec> { inside };
+    var kept = new List<Rec>();
+    for (int i = 0; i < all.Count; i++) {
+      if (i == 0 || i == all.Count - 1 || all[i + 1].at - kept[kept.Count - 1].at > WRITE_GAP_MS) kept.Add(all[i]);
+    }
+    return kept;
   }
 
   static void Close(Win w) {
@@ -422,16 +462,24 @@ public static unsafe class DdTrace {
             if (!IsShaderCache(path)) { cacheFiles.Remove(fo); return; } // Windows reuses a closed file's number
             cacheFiles.Add(fo);
             if (PidOf(htid) == target) Keep(Ms(ts - t0), SC_MS, "sc\t" + F(Ms(ts - t0)) + "\topen\t" + path.Substring(Math.Max(0, path.Length - 80)));
-          } else if ((op == 0 || op == 32 || op == 36) && len > 8) {
-            if (IsShaderCache(Str(d, len, 8))) cacheFiles.Add(*(ulong*)d);
+          } else if ((op == 0 || op == 32 || op == 35 || op == 36) && len > 8) {
+            // A file's name, by its key: made (32), let go of (35), or open at the end (36).
+            ulong key = *(ulong*)d;
+            Unnamed u;
+            if (!unnamed.TryGetValue(key, out u)) return;
+            if (op != 32) fileNames[u.id] = Str(d, len, 8); // 32: a new file took the key, so the name isn't the old one's
+            unnamed.Remove(key);
           } else if (op == 68 && len >= 40) {
-            ulong fo = *(ulong*)(d + (ver >= 3 ? 16 : 24));
+            ulong fo = *(ulong*)(d + (ver >= 3 ? 16 : 24)), key = *(ulong*)(d + (ver >= 3 ? 24 : 32));
             uint tid = ver >= 3 ? *(uint*)(d + 32) : htid;
             if (PidOf(tid) != target) return;
             if (!cacheFiles.Contains(fo)) {
-              if (opened.Contains(fo) || (ts - lastUnnamed) * 100 < freq) return;
-              lastUnnamed = ts;
-              Keep(Ms(ts - t0), 0, "fw\t" + F(Ms(ts - t0)));
+              if (opened.Contains(fo)) return;
+              Unnamed u;
+              if (!unnamed.TryGetValue(key, out u)) { unnamed[key] = u = new Unnamed { id = fileNames.Count, last = long.MinValue / 200 }; fileNames.Add(null); }
+              if ((ts - u.last) * 100 < freq) return;
+              u.last = ts;
+              Keep(Ms(ts - t0), 0, "fw\t" + F(Ms(ts - t0)) + "\t" + u.id);
             } else Keep(Ms(ts - t0), SC_MS, "sc\t" + F(Ms(ts - t0)) + "\twrite\t" + *(uint*)(d + 36));
           }
         }
@@ -463,16 +511,7 @@ public static unsafe class DdTrace {
 
   public static void Dump(string tag) {
     var outp = new List<string>();
-    // Events Windows couldn't hand over (buffers full): if many, the trace missed things.
-    if (session != 0) {
-      IntPtr q = Props(0);
-      try {
-        if (ControlTraceW(session, null, q, 0) == 0) {
-          outp.Add("stat\tevents lost\t" + Marshal.ReadInt32(q, 88));
-          outp.Add("stat\tbuffers lost\t" + Marshal.ReadInt32(q, 100));
-        }
-      } finally { Marshal.FreeHGlobal(q); }
-    }
+    outp.AddRange(session != 0 ? Lost() : lost);
     lock (gate) {
       outp.Add("stat\tevents\t" + events);
       outp.AddRange(records);
@@ -487,11 +526,19 @@ public static unsafe class DdTrace {
       outp.AddRange(cuts);
       if (holdMs > 0) { outp.Add("stat\tkept windows\t" + keeps); outp.Add("stat\ttrimmed\t" + trimmedNow); }
       if (gapsOn) Gaps(outp);
-      if (beating) outp.Add("stat\theartbeats\t" + Interlocked.Read(ref beats));
+      if (beats > 0) outp.Add("stat\theartbeats\t" + Interlocked.Read(ref beats));
       foreach (var kv in stats) outp.Add("stat\t" + kv.Key + "\t" + kv.Value);
       outp.Add("stat\tdropped\t" + dropped);
       outp.Add("stat\tdrivers\t" + mods.Count);
       outp.Add("stat\tthreads\t" + threadPid.Count);
+      // The writes to files that got their name since: the shader cache's, or the name of another file.
+      for (int i = 0; i < outp.Count; i++) {
+        if (!outp[i].StartsWith("fw\t", StringComparison.Ordinal)) continue;
+        var f = outp[i].Split('\t');
+        string path = fileNames[int.Parse(f[2])];
+        string end = path == null ? "" : path.Substring(Math.Max(0, path.Length - 80));
+        outp[i] = path != null && IsShaderCache(path) ? "sc\t" + f[1] + "\twrite\t" + end : "fw\t" + f[1] + "\t" + end;
+      }
     }
     // Program names for the pids in the records (looked up once each).
     var pids = new HashSet<uint>();
@@ -569,6 +616,7 @@ public static unsafe class DdTrace {
         else if (a[0] == "sync" && a.Length > 1) Say("sync\t" + a[1] + "\t" + F(Ms(Now() - t0)));
         else if (a[0] == "dump" && a.Length > 1) Dump(a[1]);
         else if (a[0] == "inject" && a.Length > 8) Inject(a);
+        else if (a[0] == "finish") { Stop(true); Say("stopped"); }
         else if (a[0] == "stop") { Stop(); Say("stopped"); }
       } catch (Exception ex) { Say("error\t0\t" + ex.Message.Replace('\t', ' ').Replace('\n', ' ')); }
     }

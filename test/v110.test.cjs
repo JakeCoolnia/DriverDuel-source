@@ -349,6 +349,8 @@ test('watch: says so when deep tracing ran out of room, or didn’t run', () => 
   };
   assert.match(note({ ok: true, stats: { dropped: 33946 }, byAt: [] }), /ran out of room, so some of them may be missing their cause/);
   assert.equal(note({ ok: true, stats: { dropped: 0 }, byAt: [] }), null);
+  assert.match(note({ ok: true, stats: { dropped: 5 }, byAt: [], guessed: true }), /ran out of room/);
+  assert.match(note({ ok: true, stats: { dropped: 0 }, byAt: [], guessed: true }), /Version 2\.3\.1 or newer can\.$/);
   assert.equal(note({ ok: false, error: 'Deep tracing stopped early.' }), 'No causes from deep tracing: Deep tracing stopped early.');
   assert.equal(note(null), null);
   svc.db.close();
@@ -379,6 +381,31 @@ test('watch: a stutter the deep trace saw all of and can’t explain says nothin
     ['a cause for a smaller frame of it', { ...full, byAt: [{ atS: 10.1, causes: [{ kind: 'dpc', confidence: 'likely', cause: 'c', evidence: 'e', tip: 't', ms: 9 }] }] }, { slow: [f, small] }],
     ['only one of its big frames', full, { slow: [f, { ...f, atS: 10.2 }] }],
   ]) assert.equal(row(deep, more).cause, 'Unknown', why);
+  // Unknown says what kept it from being sure, and what to try.
+  const why = (deep, more) => { const x = row({ held: {}, ...deep }, more); return [x.why, x.tip]; };
+  const none = { ...full, clear: [] };
+  assert.deepEqual(why(full, { gpu: ['OBS Studio', 'dwm'] }), ['OBS Studio used the graphics card during this watch, which deep tracing can’t rule out', 'Close OBS Studio before testing.']);
+  assert.deepEqual(why(full, { ...busy('ts3client', 'TeamSpeak'), gpu: ['TeamSpeak'] }), ['TeamSpeak was using 15% of a CPU core, and the graphics card during this watch, which deep tracing can’t rule out', 'Close TeamSpeak before testing.']);
+  assert.match(why({ ...none, held: { write: [10] } }, busy('beservice'))[0], /^the game wrote to a file it already had open, .*; BattlEye .* was using 15%/);
+  for (const [k, said] of [['write', /shader cache/], ['shaders', /not close enough/], ['partly', /not enough to name a cause/], ['cut', /too much was going on/], ['lost', /missed part/]]) assert.match(why({ ...none, held: { [k]: [10] } })[0], said, k);
+  assert.match(why(none)[0], /^deep tracing didn’t have everything around it$/);
+  assert.match(why({ ...full, byAt: [{ atS: 10.1, causes: [{ kind: 'dpc', confidence: 'likely', cause: 'c', evidence: 'e', tip: 't', ms: 9 }] }] }, { slow: [f, small] })[0], /only found a cause for a smaller hitch/);
+  assert.match(why({ ...none, byAt: [{ atS: 10, causes: [{ kind: 'vram', confidence: 'possible', cause: 'c', evidence: 'full', tip: 't', ms: 0 }] }] })[0], /^GPU numbers aren’t used .*; deep trace, possible: full$/);
+  assert.match(why(full, { ...busy('ts3client', 'TeamSpeak'), gpu: ['TeamSpeak', 'OBS Studio'] })[0], /^TeamSpeak and OBS Studio used the graphics card/);
+  assert.deepEqual(why(full, { ...busy('ts3client', 'TeamSpeak'), gpu: ['OBS Studio'] }), ['OBS Studio used the graphics card during this watch, which deep tracing can’t rule out; TeamSpeak was using 15% of a CPU core', 'Close TeamSpeak before testing.']);
+  assert.match(why({ ...none, held: { write: [10] } }, { gpu: ['OBS Studio'] })[0], /^OBS Studio used .*; the game wrote to a file/);
+  assert.equal(why(full, { gpu: ['OBS Studio', 'Discord'] })[1], 'Close OBS Studio and Discord before testing.');
+  const both = stutterList([{ id: 1, runIndex: 1, name: 'this watch', minutes: 1, slow: [f, { ...f, atS: 20 }], small: 0, pacing: [], clues: null, deep: { ...none, held: { write: [10, 20] } }, frameGen: true }]).rows;
+  assert.equal(both.filter((x) => /shader cache/.test(x.why)).length, 2, 'every stutter has its own reason');
+  assert.equal(row(null, { gpu: ['OBS Studio'] }).tip, null, 'no deep trace: no such tip');
+  const other = row({ ...none, byAt: [{ atS: 10, causes: [{ kind: 'dpc', confidence: 'likely', cause: 'c', evidence: 'e', tip: null, ms: 30 }] }] }, busy('discord', 'Discord'));
+  assert.deepEqual([other.cause, other.tip], ['c', null], 'a known cause without a tip gets no other program’s');
+  // A cause's own tip, never one about a program that isn't it.
+  const cause = (confidence, tip) => row({ ...none, held: {}, byAt: [{ atS: 10, causes: [{ kind: 'dpc', confidence, cause: 'c', evidence: 'e', tip, ms: 30 }] }] }, { gpu: ['OBS Studio'] }).tip;
+  assert.deepEqual([cause('likely', null), cause('likely', 't'), cause('possible', 't'), cause('possible', null)], [null, 't', 't', 'Close OBS Studio before testing.']);
+  assert.ok(!('gpuTip' in row(full, { gpu: ['OBS Studio'] })));
+  assert.match(row(none).why, /^GPU numbers aren’t used/, 'a watch saved before the reasons were');
+  assert.match(row(null, { gpu: ['OBS Studio'] }).why, /^GPU numbers aren’t used/, 'without a deep trace, as before');
   assert.equal(row(full, { slow: [{ ...f, label: 'clock', clock: 900, usualClock: 2700 }] }).label, 'clock');
   // One long rough stretch: thousands of slow frames in one stutter, worked out at once.
   const rough = Array.from({ length: 18000 }, (_, i) => ({ ...f, atS: i / 10 }));
@@ -387,19 +414,35 @@ test('watch: a stutter the deep trace saw all of and can’t explain says nothin
   assert.ok(performance.now() - t0 < 2000, `took ${Math.round(performance.now() - t0)} ms`);
 });
 
+test('watch: each slow frame is placed in the trace by its own time', () => {
+  const { slowStarts } = require('../main/watch.cjs');
+  const { analyzeRun } = require('../shared/smoothness.cjs');
+  // On the screen every 4 ms, one 60 ms and one 80 ms late; handed over a little unevenly, and 17 ms after the added-up times.
+  const frameTimes = Array.from({ length: 3000 }, (_, i) => (i === 1000 ? 60 : i === 2000 ? 80 : 4 + (i % 3) * 0.01));
+  let t = 0;
+  const shown = frameTimes.map((ms, i) => (t += ms) + 17 + (i % 2));
+  const { slow } = analyzeRun(frameTimes, { pauseMs: 2000 });
+  assert.equal(slow.length, 2);
+  const starts = slowStarts({ frameTimes, shown }, 5000, slow);
+  assert.deepEqual([...starts], [1000, 2000].map((i, k) => [slow[k].atS, shown[i] + 5000 - frameTimes[i]]));
+  // An earlier frame as long, in a slow scene, isn't it.
+  const scene = [...Array(100).fill(40), ...Array(1000).fill(4), 40, ...Array(1000).fill(4)];
+  let sum = 0;
+  assert.deepEqual([...slowStarts({ frameTimes: scene, shown: scene.map((ms) => (sum += ms)) }, 0, [{ atS: 8, ms: 40 }])], [[8, 8000]]);
+  assert.equal(slowStarts({ frameTimes, shown: shown.map(() => NaN) }, 5000, slow).get(slow[0].atS), null, 'no times from PresentMon');
+});
+
 test('watch: which slow frames the deep trace can vouch for', () => {
   const { coverage } = require('../main/watch.cjs');
-  const w = { frameTimes: [4, 4, 4], shown: [100, 104, 108] };
   const kept = [[9000, 9040], [1000, 1040], [5000, 5020]]; // in any order
-  const at = (from, ms, frames = w, start = 0) => coverage(frames, kept, start)(from, from + ms);
+  const at = (from, ms, start = 0) => coverage(kept, start)(from, from + ms);
   assert.equal(at(1000, 40), true);
   assert.equal(at(9080, 40), true, 'timed live a little off');
   assert.equal(at(1150, 40), false, 'another stutter’s records, not its own');
   assert.equal(at(5000, 400), false, 'the tracer was told of a shorter one');
   assert.equal(at(3000, 40), false, 'the tracer was never told');
-  assert.equal(at(1000, 40, w, 950), false, 'the trace had only just started');
-  assert.equal(at(1000, 40, { ...w, shown: [100, 104, 408] }), false, 'frames are missing');
-  assert.equal(at(1000, 40, { ...w, shown: [NaN, NaN, NaN] }), false, 'no times from PresentMon');
+  assert.equal(at(1000, 40, 950), false, 'the trace had only just started');
+  assert.equal(at(NaN, 40), false, 'no time from PresentMon');
 });
 
 test('watch: the graph’s marks and causes table say what the list says', () => {
@@ -411,8 +454,20 @@ test('watch: the graph’s marks and causes table say what the list says', () =>
   const g = svc.watchGraph(id);
   assert.deepEqual(g.stutters.rows.map((r) => r.cause), ['Nothing outside the game found', 'Unknown']);
   assert.deepEqual(g.smooth.slow.map((x) => [x.label, x.cause]), [['clear', 'Nothing outside the game found'], ['unknown', 'Unknown']]);
-  assert.equal(g.smooth.slow[0].detail, g.stutters.rows[0].why);
-  assert.deepEqual(g.fixes.map((x) => x.stutters), [1]);
+  assert.deepEqual(g.smooth.slow.map((x) => x.detail), g.stutters.rows.map((x) => x.why));
+  assert.deepEqual(g.fixes.map((x) => [x.cause, x.stutters]), [[null, 1]], 'the list says Unknown: not called its likely cause');
+  svc.db.close();
+});
+
+test('watch: a fix names its cause as soon as one of its stutters has one', () => {
+  const dir = tmp();
+  const { Service } = require('../main/service.cjs');
+  const svc = new Service({ dataDir: dir, appToolsDir: dir, defaultResolution: { width: 2560, height: 1440, refreshHz: 240 } });
+  const id = svc.db.insertWatch({ startedAt: 1, name: 'G', frameTimes: Array(4000).fill(4), slowFrames: [{ atS: 2, ms: 40, typicalMs: 4, side: null }, { atS: 12, ms: 40, typicalMs: 4, side: 'game', gpuBusy: 1 }], pacing: [], pauses: [], durationS: 16, steadyPct: 95, smoothGpu: true, refreshHz: 240, detectV: 2,
+    clues: { busy: [2, 12].map((atS) => ({ atS, pct: 40, proc: 'discord', label: 'Discord' })), windows: [], events: [], gpu: [] }, deep: null });
+  const g = svc.watchGraph(id);
+  assert.deepEqual(g.fixes.map((x) => [x.cause, x.stutters]), [[g.stutters.rows[1].cause, 2]]);
+  assert.notEqual(g.stutters.rows[1].cause, 'Unknown');
   svc.db.close();
 });
 
@@ -610,15 +665,27 @@ test('watch: with guessed frame times the deep trace vouches for nothing', async
   const frameTimes = Array.from({ length: 3000 }, (_, i) => (i === 2000 ? 60 : 4));
   let t = 0;
   const w = { frameTimes, shown: frameTimes.map((ms) => (t += ms)) };
-  const result = (exact) => {
+  const result = (exact, late = 0, before = Infinity) => {
     const clock = frameClock(exact);
     clock(w.shown[0], 10000 + w.shown[0] + 600); // handed over 0.6 s late
-    const from = 8000 + clock.offset();
-    const c = { tracer: { dump: async () => dump, stop: async () => {} }, deepStart: Promise.resolve({ ok: true }), deepFrom: 0, clock, frames: { t: [0] }, kept: [[from, from + 60]], vram: () => null, pid: 7 };
+    const from = 8000 + late + clock.offset();
+    const c = { tracer: { dump: async (o) => { assert.deepEqual(o, { end: true }, 'ended first, for the open files’ names'); return dump; }, stop: async () => {} }, deepStart: Promise.resolve({ ok: true }), deepFrom: from - before, clock, frames: { t: [0] }, kept: [[from, from + 60]], vram: () => null, pid: 7 };
     return Watcher.prototype.deepResult.call({}, c, { slow: [{ atS: 8, ms: 60, typicalMs: 4 }] }, w);
   };
   assert.deepEqual((await result(10000)).clear, [8]);
-  assert.equal((await result(null)).clear, undefined);
+  assert.equal((await result(10000)).guessed, undefined);
+  // 0.3 s of frames went missing before it: still placed by its own time.
+  for (let i = 1000; i < w.shown.length; i++) w.shown[i] += 300;
+  assert.deepEqual((await result(10000, 300)).clear, [8]);
+  assert.deepEqual((await result(10000, 0)).clear, [], 'the tracer kept another moment');
+  for (let i = 1000; i < w.shown.length; i++) w.shown[i] -= 300;
+  assert.deepEqual((await result(10000, 0, 50)).clear, [], 'the trace had only just started');
+  const own = w.shown[2000];
+  w.shown[2000] = NaN;
+  assert.deepEqual((await result(10000)).clear, [8], 'no time of its own: placed by the added-up ones');
+  w.shown[2000] = own;
+  const guessed = await result(null);
+  assert.deepEqual([guessed.clear, guessed.guessed], [undefined, true]);
   // PresentMon's times weren't Windows' counter: said, not left as stutters without a cause.
   const none = await result(10000 - 7.2e6);
   assert.equal(none.ok, false);

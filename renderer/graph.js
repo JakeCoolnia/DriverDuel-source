@@ -131,7 +131,7 @@ function watchTable(g) {
 // A watch's "What to fix": its tips, most stutters first.
 function watchFixes(fixes) {
   if (!fixes || !fixes.length) return '';
-  return `<h3>What to fix</h3><p class="small faint">Suggestions only: DriverDuel never changes a setting.</p><ul class="fixes">${fixes.map((f) => `<li><div><b>${esc(f.tip)}</b></div><div class="small muted">${esc(plural(f.stutters, 'stutter'))} · likely cause: ${esc(f.cause)}</div></li>`).join('')}</ul>`;
+  return `<h3>What to fix</h3><p class="small faint">Suggestions only: DriverDuel never changes a setting.</p><ul class="fixes">${fixes.map((f) => `<li><div><b>${esc(f.tip)}</b></div><div class="small muted">${esc(plural(f.stutters, 'stutter'))} · likely cause: ${esc(f.cause || 'not certain')}</div></li>`).join('')}</ul>`;
 }
 
 const LOST_TIP = 'Time lost: the extra time stutters and smaller hitches took over the frames around them, in milliseconds per minute (benchmark scene changes left out). Lower is smoother.';

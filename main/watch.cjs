@@ -90,18 +90,30 @@ function traceZero(w, clock, firstAt) {
 }
 
 /**
+ * Each slow frame's own start, on the app's clock (Map by its atS). Added-up frame
+ * times drift from it: with frame generation they're the times between frames on
+ * the screen, which put every slow frame 17 ms early in a real watch (2026-12-28).
+ */
+function slowStarts(w, offset, slow) {
+  const starts = new Map();
+  let t = 0;
+  let k = 0;
+  for (let i = 0; i < w.frameTimes.length && k < slow.length; i++) {
+    const ms = w.frameTimes[i];
+    if (ms === slow[k].ms && Math.abs(t / 1000 - slow[k].atS) < 0.002) starts.set(slow[k++].atS, Number.isFinite(w.shown[i]) ? w.shown[i] + offset - ms : null);
+    t += ms;
+  }
+  return starts;
+}
+
+/**
  * Whether the deep trace kept everything around a slow frame: covered(from, to)
  * for shared/deep.cjs. kept: [start, end] of each slow frame the tracer was told
  * about, in the trace's clock; one must be this frame, give or take CLOCK_SLACK_MS
- * (the records kept are those nearest it). from: when the trace had started. w:
- * the frames; if their times don't add up to PresentMon's own clock, some are
- * missing and none can be placed.
+ * (the records kept are those nearest it). startedAt: when the trace had started.
  */
 const CLOCK_SLACK_MS = 100;
-function coverage(w, kept, startedAt) {
-  const { shown, frameTimes } = w;
-  const drift = shown[shown.length - 1] - shown[0] - frameTimes.reduce((a, b) => a + b, 0) + frameTimes[0];
-  if (!(Math.abs(drift) <= CLOCK_SLACK_MS)) return () => false;
+function coverage(kept, startedAt) {
   const spans = [...kept].sort((x, y) => x[0] - y[0]);
   return (from, to) => {
     if (from - CLOCK_SLACK_MS < startedAt) return false;
@@ -417,13 +429,17 @@ class Watcher extends EventEmitter {
     try {
       const s = await c.deepStart;
       if (!s || !s.ok) return { ok: false, error: (s && s.error) || 'Deep tracing didn’t start.' };
-      const dump = await c.tracer.dump();
+      const dump = await c.tracer.dump({ end: true });
       if (!dump) return { ok: false, error: 'Deep tracing stopped early.' };
       const zeroAt = traceZero(w, c.clock, c.frames.t[0]);
       const slow = a ? a.slow : [];
       if (c.clock.offset() === null) return { ok: false, error: 'PresentMon’s frame times couldn’t be matched to the trace. It needs PresentMon 2.3.1 or newer.' };
-      if (this.saveTrace) fs.writeFileSync(this.saveTrace, JSON.stringify({ dump, slow, zeroAt, gamePid: c.pid, vram: slow.map((f) => c.vram(zeroAt + f.atS * 1000 + f.ms)), kept: c.kept, shown: w.shown, frameTimes: w.frameTimes, offset: c.clock.offset(), exact: c.clock.exact(), deepFrom: c.deepFrom }));
-      return deepForRun(dump, { slow, zeroAt, gamePid: c.pid, vramAt: (at) => c.vram(at), flags: 'full', covered: c.clock.exact() ? coverage(w, c.kept, c.deepFrom) : null }); // guessed times can be 0.6 s off
+      const starts = slowStarts(w, c.clock.offset(), slow);
+      const startOf = (f) => starts.get(f.atS) ?? zeroAt + f.atS * 1000;
+      if (this.saveTrace) fs.writeFileSync(this.saveTrace, JSON.stringify({ dump, slow, zeroAt, starts: slow.map(startOf), gamePid: c.pid, vram: slow.map((f) => c.vram(startOf(f) + f.ms)), kept: c.kept, shown: w.shown, frameTimes: w.frameTimes, offset: c.clock.offset(), exact: c.clock.exact(), deepFrom: c.deepFrom }));
+      const exact = c.clock.exact(); // guessed times can be 0.6 s off
+      const deep = deepForRun(dump, { slow, startOf, gamePid: c.pid, vramAt: (at) => c.vram(at), flags: 'full', covered: exact ? coverage(c.kept, c.deepFrom) : null });
+      return exact ? deep : { ...deep, guessed: true };
     } catch (err) {
       return { ok: false, error: err.message };
     } finally {
@@ -449,4 +465,4 @@ class Watcher extends EventEmitter {
   }
 }
 
-module.exports = { Watcher, liveCounter, frameGenOn, screenFrames, traceZero, coverage, SESSION, PAUSE_MS };
+module.exports = { Watcher, liveCounter, frameGenOn, screenFrames, traceZero, slowStarts, coverage, SESSION, PAUSE_MS };

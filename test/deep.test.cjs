@@ -154,6 +154,32 @@ test('a stutter’s deep cause comes from its big frames, not a small hitch next
   assert.ok(!/deep trace/.test(row.why), row.why);
 });
 
+test('a slow frame without a cause says what kept the trace from ruling everything out', () => {
+  const ok = { 'events lost': 0, 'buffers lost': 0, dropped: 0 };
+  const held = (records = {}, { stats = ok, covered = () => true, more = {} } = {}) => {
+    const r = deepForRun({ dpc: [], disk: [], ...records, stats }, { slow: [{ atS: 10, ms: 60, typicalMs: 5 }], zeroAt: 0, gamePid: 7, covered, ...more });
+    return [r.clear, r.held];
+  };
+  const small = Array.from({ length: 6 }, (_, i) => ({ at: 10009 + i * 9, ms: 9, module: `d${i}.sys` }));
+  assert.deepEqual(held(), [[10], {}]);
+  assert.deepEqual(held({ fw: [{ at: 10010, file: null }] }), [[], { write: [10] }]);
+  assert.deepEqual(held({ dpc: small }), [[], { partly: [10] }]);
+  assert.deepEqual(held({ sc: [{ at: 9920, kind: 'write' }] }), [[], { shaders: [10] }]);
+  assert.deepEqual(held({ cut: [{ from: 10000, to: 10060, ms: 15, near: 0 }] }), [[], { cut: [10] }]);
+  assert.deepEqual(held({ dpc: small, cut: [{ from: 10000, to: 10060, ms: 15, near: 0 }] }), [[], { partly: [10] }], 'what it saw before what it didn’t');
+  assert.deepEqual(held({}, { stats: { ...ok, 'events lost': 1 } }), [[], { lost: [10] }]);
+  assert.deepEqual(held({ dpc: [{ at: 10030, ms: 8, module: 'a.sys' }], cut: [{ from: 10000, to: 10060, ms: 5, near: 0 }] }), [[], { cut: [10] }], 'seen and cut, added up');
+  assert.deepEqual(held({ sc: [{ at: 9920, kind: 'write' }], fw: [{ at: 10010, file: null }] }), [[], { shaders: [10] }], 'the known one first');
+  const two = [10, 20].map((atS) => ({ atS, ms: 60, typicalMs: 5 }));
+  assert.deepEqual(held({ fw: [{ at: 10010, file: null }, { at: 20010, file: null }] }, { more: { slow: two } }), [[], { write: [10, 20] }]);
+  assert.deepEqual(held({}, { covered: () => false }), [[], {}]);
+  // Each slow frame can be placed by its own time: 50 ms of driver work lines up only then.
+  const far = { dpc: [{ at: 10555, ms: 50, module: 'x.sys' }] };
+  const place = (more) => deepForRun({ ...far, stats: ok }, { slow: [{ atS: 10, ms: 60, typicalMs: 5 }], zeroAt: 0, covered: () => true, ...more }).byAt.length;
+  assert.equal(place({}), 0);
+  assert.equal(place({ startOf: () => 10500 }), 1);
+});
+
 test('nothing outside the game: only when all the trace holds, added up, couldn’t explain the stutter', () => {
   const ok = { 'events lost': 0, 'buffers lost': 0, dropped: 0 };
   // A 60 ms frame (usually 5 ms) from 10,000 to 10,060 ms.
@@ -171,11 +197,14 @@ test('nothing outside the game: only when all the trace holds, added up, couldn�
     ['many programs, a little each', { cs: six((i) => ({ at: 10000 + i * 9, ms: 9, pid: 100 + i })) }],
     ['disk reads one after another', { disk: six((i) => ({ at: 10010 + i * 10, ms: 10, pid: 7, bytes: 1 })) }],
     ['short disk reads that add up', { sd: six((i) => ({ at: 10009 + i * 9, ms: 8 })) }],
-    ['a write to a file open before the trace', { fw: [{ at: 9930 }] }],
+    ['a write to a file open before the trace', { fw: [{ at: 9930, file: null }] }],
+    ['and one more, to a file Windows named', { fw: [{ at: 9930, file: 'log.txt' }, { at: 9940, file: null }] }],
     ['a read that ended long after', { disk: [{ at: 16000, ms: 6000, pid: 7, bytes: 1 }] }],
     ['a slow disk access by Windows', { disk: [{ at: 10050, ms: 45, pid: 4, bytes: 1 }] }],
     ['a cause up to 0.1 s off', { dpc: [{ at: 9950, ms: 40, module: 'Netwtw14.sys' }] }],
     ['shaders just before', { sc: [{ at: 9930, kind: 'open' }] }],
+    ['shaders just after', { sc: [{ at: 10130, kind: 'open' }] }],
+    ['an unnamed write just after', { fw: [{ at: 10130, file: null }] }],
     ['records cut near it', { cut: [{ from: 10000, to: 10060, ms: 15, near: 99 }] }],
     ['cut near it, just after', { cut: [{ from: 9990, to: 10050, ms: 15, near: 105 }] }],
     ['cut near it, just before', { cut: [{ from: 10010, to: 10070, ms: 15, near: 105 }] }],
@@ -189,6 +218,7 @@ test('nothing outside the game: only when all the trace holds, added up, couldn�
     ['the trace had ended (no lost counts)', {}, { stats: { dropped: 0 } }],
     ['events it couldn’t read', {}, { stats: { ...ok, 'callback errors: X': 1 } }],
   ]) assert.deepEqual(clear(records, more), [], why);
+  assert.deepEqual(clear({ fw: [{ at: 9930, file: 'log.txt' }] }), [10], 'a file that isn’t the shader cache');
   // A busy game: something is cut beside nearly every slow frame (a real watch, 2026-12-28), but not from what's looked at.
   assert.deepEqual(clear({ cut: [{ from: 10000, to: 10060, ms: 15, near: 101 }, { from: 9950, to: 9970, ms: 15, near: 100 }] }), [10], 'cut further out');
   assert.deepEqual(clear({ cut: [{ from: 12000, to: 12060, ms: 15 }] }), [10], 'cut around another stutter');

@@ -227,18 +227,21 @@ const WIDE_MS = 100;
 const STEP_MS = 2;
 
 /**
- * Whether the trace holds nothing that could explain a stutter, not even in
- * part: with the slow frame slid up to WIDE_MS either way, everything outside
+ * What keeps the trace from saying nothing outside the game explains a stutter
+ * ('shaders', 'write', 'cut' or 'partly', see stutters.cjs HELD), or null if it holds
+ * nothing that could, not even in part: with the slow frame slid up to WIDE_MS either way, everything outside
  * the game inside it, added up (each cause above is judged on its own), with
  * what was cut near it, is always less than a possible cause would need. The
  * game's short disk accesses (sd) count here only, and a write to a file it had
- * open before the trace (fw) could be the shader cache's.
+ * open before the trace (fw) could be the shader cache's, unless Windows named it.
  */
-function nothingOutside(dump, { from, to, extraMs, gamePid = null, vram = null }) {
+function heldBy(dump, { from, to, extraMs, gamePid = null, vram = null }) {
   const a = from - WIDE_MS;
   const b = to + WIDE_MS;
   const ix = indexOf(dump);
-  if ((vram && vram.total > 0 && vram.used / vram.total >= VRAM_FULL) || near(ix.sc, a, b).length || near(ix.fw, a, b).length) return false;
+  if (near(ix.sc, a, b).length) return 'shaders';
+  if (vram && vram.total > 0 && vram.used / vram.total >= VRAM_FULL) return 'partly';
+  if (near(ix.fw, a, b).some((x) => !x.file)) return 'write';
   const spans = [
     ...[ix.irq, ix.disk, ix.sd, ix.hf].flatMap((list) => near(list, a, b).map((x) => [x.at - x.ms, x.at])),
     ...near(ix.cs, a, b).filter((x) => x.pid !== gamePid).map((x) => [x.at, x.at + x.ms]),
@@ -251,10 +254,13 @@ function nothingOutside(dump, { from, to, extraMs, gamePid = null, vram = null }
   const whole = cuts.some((x) => x.near > 0 && x.from - x.near <= a && x.to + x.near >= b);
   const lost = whole ? 0 : cuts.reduce((m, x) => Math.max(m, x.ms), 0);
   const inside = (x, y) => spans.reduce((s, [p, q]) => s + overlap(p, q, x, y), 0);
+  let cut = false;
   for (let by = -WIDE_MS; by <= WIDE_MS; by += STEP_MS) {
-    if (rate(lost + inside(from + by - STEP_MS / 2, to + by + STEP_MS / 2), Math.max(extraMs, 0.5))) return false;
+    const ms = inside(from + by - STEP_MS / 2, to + by + STEP_MS / 2);
+    if (rate(ms, Math.max(extraMs, 0.5))) return 'partly';
+    if (rate(lost + ms, Math.max(extraMs, 0.5))) cut = true;
   }
-  return true;
+  return cut ? 'cut' : null;
 }
 
 // Nothing went missing from the trace as a whole. The lost counts are only
@@ -265,24 +271,31 @@ const complete = (stats) => stats['events lost'] === 0 && stats['buffers lost'] 
 /**
  * Deep results for a run or watch, saved with it: the trace's verdict on each
  * slow frame, by its time. slow: the run's slow frames ({ atS, ms, typicalMs });
- * zeroAt: when frame time zero was, in the trace's clock; vramAt(at) -> { used, total } | null.
+ * zeroAt: when frame time zero was, in the trace's clock (or startOf(f): when
+ * that slow frame itself started); vramAt(at) -> { used, total } | null.
  * covered(from, to): the trace kept everything around that slow frame (a
  * watch's full set only); then `clear` lists the slow frames (their atS)
- * with nothing outside the game to explain them.
+ * with nothing outside the game to explain them, and `held` the others without
+ * a cause, by what kept the trace from saying so ({ reason: [atS] }; one it
+ * didn't have everything around is on neither list: most are too small to be stutters).
  */
-function deepForRun(dump, { slow, zeroAt, gamePid = null, vramAt = () => null, flags = null, covered = null }) {
+function deepForRun(dump, { slow, zeroAt, startOf = (f) => zeroAt + f.atS * 1000, gamePid = null, vramAt = () => null, flags = null, covered = null }) {
   const byAt = [];
   const clear = [];
-  const sound = covered && complete(dump.stats || {});
+  const held = {};
+  const sound = complete(dump.stats || {});
   for (const f of slow) {
-    const from = zeroAt + f.atS * 1000;
+    const from = startOf(f);
     const to = from + f.ms;
     const at = { from, to, extraMs: f.ms - f.typicalMs, gamePid, vram: vramAt(to) };
     const causes = deepCauses(dump, at);
     if (causes.length) byAt.push({ atS: f.atS, causes: causes.slice(0, 3).map(({ ms, ...c }) => ({ ...c, ms: r1(ms) })) });
-    else if (sound && covered(from, to) && nothingOutside(dump, at)) clear.push(f.atS);
+    else if (covered && covered(from, to)) {
+      const why = sound ? heldBy(dump, at) : 'lost';
+      if (why) (held[why] ??= []).push(f.atS); else clear.push(f.atS);
+    }
   }
-  return { ok: true, flags, stats: dump.stats || {}, byAt, ...(covered ? { clear } : {}) };
+  return { ok: true, flags, stats: dump.stats || {}, byAt, ...(covered ? { clear, held } : {}) };
 }
 
 // The deep result for one slow frame (matched by time, as GPU numbers are).

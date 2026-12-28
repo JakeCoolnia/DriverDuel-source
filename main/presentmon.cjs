@@ -18,7 +18,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * frame, where `how` is presentKey() of the frame (how it reached the screen)
  * and shownAtMs when it was shown, in ms since the recording started
  * (PresentMon's TimeInMs, or 1.x TimeInSeconds; null without either; with
- * qpc, by Windows' performance counter instead: TimeInQPC), and
+ * qpcFreq, the ticks per second of Windows' performance counter, in ms by that
+ * counter instead: TimeInQPC), and
  * gpuBusyMs / gpuWaitMs NaN when PresentMon doesn't give them (displayMs, the
  * time since the last frame reached the screen, too). PresentMon hands
  * frames over in batches: newestMs is the newest shownAtMs of the batch the
@@ -88,7 +89,7 @@ function describePresent(p) {
  * onFrame (see stream) per frame, a batch at a time. Columns are found by name
  * in the header, so 1.x and 2.x metrics both work.
  */
-function csvParser(onFrame) {
+function csvParser(onFrame, qpcFreq = null) {
   let buf = '';
   let col = -1;
   let scCol = -1;
@@ -114,8 +115,8 @@ function csvParser(onFrame) {
         if (col < 0) {
           col = cells.findIndex((h) => /^(msbetweenpresents|frametime)$/i.test(h.trim()));
           scCol = cells.findIndex((h) => /^swapchainaddress$/i.test(h.trim()));
-          timeCol = columnOf(cells, ['timeinms', 'timeinqpc']);
-          if (timeCol >= 0) timeScale = 1;
+          timeCol = columnOf(cells, qpcFreq ? ['timeinqpc'] : ['timeinms']);
+          if (timeCol >= 0) timeScale = qpcFreq ? 1000 / qpcFreq : 1;
           else timeCol = columnOf(cells, ['timeinseconds']);
           busyCol = columnOf(cells, [GPU_BUSY]);
           waitCol = columnOf(cells, [GPU_WAIT]);
@@ -145,13 +146,16 @@ function csvParser(onFrame) {
   };
 }
 
-// Whether this PresentMon can time frames by Windows' performance counter (2.x).
+// Whether this PresentMon can time frames by Windows' performance counter (2.3.1 or
+// newer; older 2.x take the option too, but have no such column).
+// Its --qpc_time_ms can't be used: 2.4.0 then gives ms since the recording
+// started, in a column it calls TimeInSeconds (a real watch, 2026-12-28).
 async function hasQpc(presentmon) {
   const r = await run(presentmon, ['--help'], { timeoutMs: 5000 });
-  return `${r.stdout}${r.stderr}`.includes('--qpc_time_ms');
+  return /--qpc_time\b/.test(`${r.stdout}${r.stderr}`);
 }
 
-function stream({ presentmon, pid, onFrame, onSpawn, session = `${SESSION}Stress`, qpc = false }) {
+function stream({ presentmon, pid, onFrame, onSpawn, session = `${SESSION}Stress`, qpcFreq = null }) {
   const child = spawn(presentmon, [
     '--process_id', String(pid),
     '--terminate_on_proc_exit',
@@ -159,10 +163,10 @@ function stream({ presentmon, pid, onFrame, onSpawn, session = `${SESSION}Stress
     '--no_console_stats',
     '--stop_existing_session',
     '--session_name', session,
-    ...(qpc ? ['--qpc_time_ms'] : []),
+    ...(qpcFreq ? ['--qpc_time'] : []),
   ], { windowsHide: true });
   if (onSpawn) onSpawn(child);
-  const parser = csvParser(onFrame);
+  const parser = csvParser(onFrame, qpcFreq);
   let stderr = '';
   child.stdout.on('data', (d) => parser.feed(d));
   child.stderr.on('data', (d) => { stderr += d; });

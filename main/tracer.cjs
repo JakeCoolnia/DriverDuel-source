@@ -41,7 +41,7 @@ function parseDump(lines, offset) {
       case 'hf': out.hf.push({ at: at(f[1]), ms: Number(f[2]) }); break;
       case 'sc': out.sc.push({ at: at(f[1]), kind: f[2], detail: f[3] || '' }); break;
       case 'gap': out.gap.push({ at: at(f[1]), ms: Number(f[2]) }); break;
-      case 'cut': out.cut.push({ from: at(f[1]), to: at(f[2]), ms: Number(f[3]) }); break;
+      case 'cut': out.cut.push({ from: at(f[1]), to: at(f[2]), ms: Number(f[3]), near: Number(f[4]) }); break;
       case 'sd': out.sd.push({ at: at(f[1]), ms: Number(f[2]) }); break;
       case 'fw': out.fw.push({ at: at(f[1]) }); break;
       case 'stat': out.stats[f[1]] = Number(f[2]); break;
@@ -158,7 +158,7 @@ function startTracer({ flags = FLAGS.full, flushMs = 1000, bufferKb = 256, holdM
     pid: child.pid,
     target(pid) { send(`target\t${Number(pid) >>> 0}`); },
     // Keep the records between two times (the app's clock) for good: at most
-    // 200 (40 once the trace is filling up), those nearest core ([from, to] of the slow frame itself).
+    // 250 (40 once the trace is filling up), those nearest core ([from, to] of the slow frame itself).
     // Resolves to whether the tracer was told. A tracer still starting answers late: asked once it has.
     async keep(from, to, core = [from, to]) {
       await started;

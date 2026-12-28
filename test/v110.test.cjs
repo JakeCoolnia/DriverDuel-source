@@ -349,7 +349,7 @@ test('watch: says so when deep tracing ran out of room, or didn’t run', () => 
   };
   assert.match(note({ ok: true, stats: { dropped: 33946 }, byAt: [] }), /ran out of room, so some of them may be missing their cause/);
   assert.equal(note({ ok: true, stats: { dropped: 0 }, byAt: [] }), null);
-  assert.equal(note({ ok: false, error: 'Deep tracing stopped early.' }), 'Deep tracing didn’t run: Deep tracing stopped early.');
+  assert.equal(note({ ok: false, error: 'Deep tracing stopped early.' }), 'No causes from deep tracing: Deep tracing stopped early.');
   assert.equal(note(null), null);
   svc.db.close();
 });
@@ -566,7 +566,7 @@ test('watch: slow frames line up with the deep trace even when PresentMon’s fi
   assert.ok(Math.abs(traceZero(fg, clock, log.t[0]) - 10004) < 25);
 });
 
-test('watch: with Windows’ own counter, every frame is timed right from the first; times that don’t agree with it are guessed as before', () => {
+test('watch: with Windows’ own counter, every frame is timed right from the first; times that don’t agree with it aren’t used', () => {
   const { frameClock } = require('../shared/framelog.cjs');
   // PresentMon's time + 10 s is the app's clock; every batch arrives 600 ms or more late.
   const late = [1500, 600, 700];
@@ -575,16 +575,32 @@ test('watch: with Windows’ own counter, every frame is timed right from the fi
   const exact = frameClock(10000);
   assert.deepEqual(shown(exact), [0, 1000, 2000]);
   assert.equal(exact.offset(), 10000);
-  // Not Windows' counter after all (hours off, or from the future).
-  assert.deepEqual(shown(frameClock(10000 - 7.2e6)), [1500, 1600, 2600]);
-  assert.deepEqual(shown(frameClock(10000 + 5000)), [1500, 1600, 2600]);
+  // Not Windows' counter after all (hours off, or from the future): by arrival, and never a guess from them.
+  for (const wrong of [frameClock(10000 - 7.2e6), frameClock(10000 + 5000)]) {
+    assert.deepEqual(shown(wrong), [1500, 1600, 2700]);
+    assert.equal(wrong.offset(), null);
+    assert.equal(wrong.exact(), false);
+  }
 });
 
 test('PresentMon’s frame times by Windows’ counter are read from its own column', () => {
   const { csvParser } = require('../main/presentmon.cjs');
-  const got = [];
-  csvParser((ft, _sc, _how, shownMs, newestMs) => got.push([ft, shownMs, newestMs])).feed('Application,TimeInQPC,MsBetweenPresents\r\ngame.exe,6925168.1234,4.2\r\ngame.exe,6925172.3234,4.2\r\n');
-  assert.deepEqual(got, [[4.2, 6925168.1234, 6925172.3234], [4.2, 6925172.3234, 6925172.3234]]);
+  // Lines from real PresentMon 2.4.0 captures (2026-12-28), a 10 MHz counter. Windows' desktop: MsBetweenPresents, then the time.
+  const head = (time, cpuStart) => `Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,${time},MsBetweenSimulationStart,MsBetweenPresents,MsBetweenDisplayChange,MsInPresentAPI,MsRenderPresentLatency,MsUntilDisplayed,${cpuStart},MsBetweenAppStart,MsCPUBusy,MsCPUWait,MsGPULatency,MsGPUTime,MsGPUBusy,MsGPUWait,MsAnimationError,AnimationTime,MsFlipDelay,MsAllInputToPhotonLatency,MsClickToPhotonLatency`;
+  const ticks = [head('TimeInQPC', 'CPUStartQPC'),
+    'dwm.exe,2436,0x100000000,Other,-1,0,0,Hardware: Legacy Flip,307766885179,NA,4.17670000000000,4.16750000000000,0.00000000000000,0.18010000000000,7.8719,307766843412,4.1767,4.1767,0.0000,0.0668,4.2900,0.3327,3.9573,NA,10.2740,NA,NA,NA',
+    'dwm.exe,2436,0x100000000,Other,-1,0,0,Hardware: Legacy Flip,307766926634,NA,4.14550000000000,4.17360000000000,0.00000000000000,0.07350000000000,7.9000,307766885179,4.1455,4.1455,0.0000,0.1801,4.0389,0.2297,3.8092,0.0031,14.4507,NA,NA,NA', ''].join('\r\n');
+  const read = (text, freq) => { const got = []; csvParser((ft, _sc, _how, shownMs, newestMs) => got.push([ft, shownMs, newestMs]), freq).feed(text); return got; };
+  assert.deepEqual(read(ticks, 1e7), [[4.1767, 30776688.5179, 30776692.6634], [4.1455, 30776692.6634, 30776692.6634]]);
+  // Another PC's counter: the same ticks are another time.
+  assert.ok(Math.abs(read(ticks, 14318180)[0][1] - (307766885179 / 14318180) * 1000) < 1e-6);
+  // --qpc_time_ms isn't used: under "TimeInSeconds" it gives ms since the recording started.
+  const { frameClock } = require('../shared/framelog.cjs');
+  const ms = [head('TimeInSeconds', 'CPUStartQPCTimeInMs'),
+    'dwm.exe,2436,0x100000000,Other,-1,0,0,Hardware: Legacy Flip,8.9303,NA,4.13100000000000,4.16910000000000,0.00000000000000,0.02110000000000,7.7990,30772588.8885,4.1310,4.1310,0.0000,0.0579,4.0942,0.1856,3.9086,NA,4.7993,NA,NA,NA', ''].join('\r\n');
+  const clock = frameClock(1e12);
+  clock(read(ms, 1e7)[0][1], 1e12 + 30772900);
+  assert.equal(clock.offset(), null, 'never taken for the counter');
 });
 
 test('watch: with guessed frame times the deep trace vouches for nothing', async () => {
@@ -603,6 +619,10 @@ test('watch: with guessed frame times the deep trace vouches for nothing', async
   };
   assert.deepEqual((await result(10000)).clear, [8]);
   assert.equal((await result(null)).clear, undefined);
+  // PresentMon's times weren't Windows' counter: said, not left as stutters without a cause.
+  const none = await result(10000 - 7.2e6);
+  assert.equal(none.ok, false);
+  assert.match(none.error, /couldn’t be matched/);
 });
 
 test('watch: the live FPS doesn’t drop to 0 between batches timed exactly', () => {

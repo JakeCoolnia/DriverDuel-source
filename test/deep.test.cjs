@@ -176,7 +176,11 @@ test('nothing outside the game: only when all the trace holds, added up, couldnâ
     ['a slow disk access by Windows', { disk: [{ at: 10050, ms: 45, pid: 4, bytes: 1 }] }],
     ['a cause up to 0.1 s off', { dpc: [{ at: 9950, ms: 40, module: 'Netwtw14.sys' }] }],
     ['shaders just before', { sc: [{ at: 9930, kind: 'open' }] }],
-    ['records cut near it', { cut: [{ from: 10000, to: 10060, ms: 15 }] }],
+    ['records cut near it', { cut: [{ from: 10000, to: 10060, ms: 15, near: 99 }] }],
+    ['cut near it, just after', { cut: [{ from: 9990, to: 10050, ms: 15, near: 105 }] }],
+    ['cut near it, just before', { cut: [{ from: 10010, to: 10070, ms: 15, near: 105 }] }],
+    ['cut from a long freeze that began well before', { cut: [{ from: 8000, to: 9950, ms: 15, near: 0 }] }],
+    ['cut from inside it, and from inside a longer one around it', { cut: [{ from: 10000, to: 10060, ms: 15, near: 0 }, { from: 9800, to: 10300, ms: 15, near: 0 }] }],
     ['video memory full', {}, { vram: { used: 99, total: 100 } }],
     ['not covered', {}, { covered: () => false }],
     ['events lost', {}, { stats: { ...ok, 'events lost': 1 } }],
@@ -185,6 +189,8 @@ test('nothing outside the game: only when all the trace holds, added up, couldnâ
     ['the trace had ended (no lost counts)', {}, { stats: { dropped: 0 } }],
     ['events it couldnâ€™t read', {}, { stats: { ...ok, 'callback errors: X': 1 } }],
   ]) assert.deepEqual(clear(records, more), [], why);
+  // A busy game: something is cut beside nearly every slow frame (a real watch, 2026-12-28), but not from what's looked at.
+  assert.deepEqual(clear({ cut: [{ from: 10000, to: 10060, ms: 15, near: 101 }, { from: 9950, to: 9970, ms: 15, near: 100 }] }), [10], 'cut further out');
   assert.deepEqual(clear({ cut: [{ from: 12000, to: 12060, ms: 15 }] }), [10], 'cut around another stutter');
   assert.equal(deepForRun({ dpc: [], stats: ok }, { slow: [{ atS: 1, ms: 60, typicalMs: 5 }], zeroAt: 0 }).clear, undefined, 'a benchmark runâ€™s lighter trace never says so');
 });

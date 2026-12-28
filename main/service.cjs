@@ -435,7 +435,7 @@ class Service {
     const list = stutterList(mine, null, Infinity); // all of them: the fixes are counted from it
     for (const r of list.rows) if (r.tip) r.tip = playTip(r.tip);
     let deepNote = null;
-    if (d.deep && !d.deep.ok) deepNote = `Deep tracing didn’t run: ${d.deep.error}`;
+    if (d.deep && !d.deep.ok) deepNote = `No causes from deep tracing: ${d.deep.error}`;
     else if (d.deep && d.deep.stats && d.deep.stats.dropped > 0) deepNote = 'This watch had so many stutters that deep tracing ran out of room, so some of them may be missing their cause.';
     return { ...list, runs: 1, version: w.name, other: null, watch: true, deepNote, lostMsPerMin: s.lostMsPerMin };
   }

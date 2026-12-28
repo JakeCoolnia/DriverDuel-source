@@ -74,6 +74,8 @@ export async function visual({ update = UPDATE } = {}) {
     await page.send('Emulation.setLocaleOverride', { locale: 'en-US' });
     await page.eval("const s = document.createElement('style'); s.textContent = '*{transition:none!important;animation:none!important;caret-color:transparent!important}'; document.head.appendChild(s); return true;");
     await until(page, "return document.querySelector('#page-leaderboard .best')", 20000);
+    // The PC’s own mouse can be over the window: away from the charts, or a pop-up is in the picture.
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
     await shoot('leaderboard');
     await scrollTo('.bench-charts');
     await shoot('by-benchmark');

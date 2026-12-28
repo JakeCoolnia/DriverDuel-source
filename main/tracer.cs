@@ -243,12 +243,13 @@ public static unsafe class DdTrace {
   // Past FULL_RECORDS each keeps LATE_PER_WINDOW: a watch with stutters all the way
   // through ran out of room in 12 minutes (2026-12-25), and its later ones got no cause.
   // On a real watch, 95% of slow frames had 21 records or fewer in them.
-  const int PER_WINDOW = 200, LATE_PER_WINDOW = 40;
+  const int PER_WINDOW = 250, LATE_PER_WINDOW = 40;
   const int FULL_RECORDS = 200000;
   const double SC_MS = 1; // a shader cache use has no length: it goes before the many tiny records
   static long trimmed;
   // Time cut from within CUT_NEAR_MS of a slow frame: "cut", from, to (the slow frame's own
-  // start and end), ms. Said with the dump, so no cause found is never said of a stutter whose
+  // start and end), ms, and how far from the slow frame the nearest one cut was: up to there the
+  // window has every record. Said with the dump, so no cause found is never said of a stutter whose
   // records were cut (shared/deep.cjs nothingOutside).
   const double CUT_NEAR_MS = 200;
   const double WRITE_CUT_MS = 1e6; // a shader cache use (or a write that may be one) explains a stutter of any length
@@ -274,7 +275,7 @@ public static unsafe class DdTrace {
     // A long one that only reaches into the slow frame is inside it too.
     Func<Rec, double> dist = (x) => x.to < w.coreFrom ? w.coreFrom - x.to : x.from > w.coreTo ? x.from - w.coreTo : 0;
     var kept = new List<Rec>();
-    double ms = 0;
+    double ms = 0, near = CUT_NEAR_MS;
     foreach (bool note in new[] { false, true }) {
       var all = w.got.Where((x) => IsNote(x.r) == note).ToList();
       int limit = note ? most / 4 : most;
@@ -282,10 +283,11 @@ public static unsafe class DdTrace {
         var ranked = all.OrderBy(dist).ThenByDescending((x) => x.ms).ToList();
         all = ranked.Take(limit).ToList();
         ms += ranked.Skip(limit).Where((x) => dist(x) <= CUT_NEAR_MS).Sum((x) => IsWrite(x.r) ? WRITE_CUT_MS : x.ms);
+        near = Math.Min(near, dist(ranked[limit]));
       }
       kept.AddRange(all);
     }
-    if (ms > 0) cuts.Add("cut\t" + F(w.coreFrom) + "\t" + F(w.coreTo) + "\t" + F(ms));
+    if (ms > 0) cuts.Add("cut\t" + F(w.coreFrom) + "\t" + F(w.coreTo) + "\t" + F(ms) + "\t" + F(near));
     return kept.OrderBy((x) => x.at).ToList();
   }
 

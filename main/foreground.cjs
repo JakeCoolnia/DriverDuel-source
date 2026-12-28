@@ -348,7 +348,7 @@ public static class GdtMonitor {
     reader.Start();
     // The first read of the GPU counters is slow: do it now, before any benchmark.
     try { gpu = new PerformanceCounterCategory("GPU Engine"); gpu.ReadCategory(); } catch { gpu = null; }
-    Say("ready");
+    Say("ready\t" + Stopwatch.Frequency);
     uint last = uint.MaxValue;
     string target = null;
     for (int i = 0; ; i++) {
@@ -432,6 +432,7 @@ function startMonitor() {
   let n = 0;
   let buf = '';
   let gone = false;
+  let freq = null;
   const finishSnap = (tag, value) => {
     const s = snaps.get(tag);
     if (!s) return;
@@ -445,7 +446,8 @@ function startMonitor() {
     buf = lines.pop();
     for (const line of lines) {
       const f = line.split('\t');
-      if (f[0] === 'cpu') busy.push({ at: steady.now(), pid: Number(f[1]), pct: Number(f[2]), proc: f[3] || '', label: (f[4] || '').trim() || f[3] || '' });
+      if (f[0] === 'ready') freq = Number(f[1]);
+      else if (f[0] === 'cpu') busy.push({ at: steady.now(), pid: Number(f[1]), pct: Number(f[2]), proc: f[3] || '', label: (f[4] || '').trim() || f[3] || '' });
       else if (f[0] === 'fg') timeline.push({ at: steady.now(), pid: Number(f[1]), proc: f[2] || '', label: (f[3] || '').trim() || f[2] || '' });
       else if (f[0] === 'focus') {
         const cb = focusWaiters.get(f[1]);
@@ -505,6 +507,7 @@ function startMonitor() {
   return {
     timeline,
     busy,
+    get freq() { return freq; }, // Windows' performance counter, ticks per second (null until the helper's first answer)
     // The busiest other program each second (into busy), skipping these
     // programs (names or paths); watchCpu(null) stops.
     watchCpu(skip) {

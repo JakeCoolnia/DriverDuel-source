@@ -21,11 +21,11 @@ const results = [];
 let failed = 0;
 
 // Stands in for the deep tracer (a real trace needs admin): told is what it was asked to keep;
-// it can't be told anything in its first deafMs.
-const fakeTracer = (told, deafMs = 0) => (_opts, since = Date.now()) => ({
+// it can't be told anything in its first deafMs. dpc(): driver interrupts it recorded.
+const fakeTracer = (told, deafMs = 0, dpc = () => []) => (_opts, since = Date.now()) => ({
   pid: 1, target() {}, started: new Promise((r) => setTimeout(() => r({ ok: true }), 1000)), stop: async () => {},
   keep: async (from, to, core) => { told.push([from, to, ...core]); return Date.now() - since > deafMs; },
-  dump: async () => ({ dpc: [], isr: [], cs: [], disk: [], hf: [], sc: [], gap: [], cut: [], stats: { 'events lost': 0, 'buffers lost': 0, dropped: 0 }, names: {} }),
+  dump: async () => ({ dpc: dpc(), isr: [], cs: [], disk: [], hf: [], sc: [], gap: [], cut: [], stats: { 'events lost': 0, 'buffers lost': 0, dropped: 0 }, names: {} }),
 });
 
 function setup(scenario, gameS, startTracer) {
@@ -62,7 +62,11 @@ async function check(name, fn) {
 
 await check('waits for the .exe, watches it, ends when it closes', async () => {
   const told = [];
-  const { dir, db, w, states, ended } = setup('watch-game', 26, fakeTracer(told));
+  const { dir, db, w, states, ended } = setup('watch-game', 26, fakeTracer(told, 0, () => {
+    // A driver kept a CPU busy all through the first big one.
+    const [, , a, b] = told.find(([, , from, to]) => to - from > 50);
+    return [{ at: b, ms: b - a, module: 'Netwtw14.sys' }];
+  }));
   const exe = path.join(bin, 'fakegame.exe');
   const s0 = await w.start({ path: exe });
   assert.equal(s0.phase, 'waiting');
@@ -97,9 +101,10 @@ await check('waits for the .exe, watches it, ends when it closes', async () => {
   assert.equal(sum.smooth.stutters, 3, JSON.stringify(sum.smooth));
   const g = svc.watchGraph(row.id);
   assert.equal(g.smooth.slow.length, 3);
-  // Each was told to the tracer as it happened, so its empty trace can vouch for them.
+  // Each was told to the tracer as it happened: the first has its cause, and the trace can vouch for the others.
   assert.ok(told.length >= 3 && told.every(([from, to, a, b]) => from < a - 900 && to > b + 400 && b > a), JSON.stringify(told));
-  assert.equal(data.deep.clear.filter((s) => g.smooth.slow.some((f) => f.t === s)).length, 3, JSON.stringify([data.deep, g.smooth.slow, told]));
+  assert.equal(data.deep.clear.filter((s) => g.smooth.slow.some((f) => f.t === s)).length, 2, JSON.stringify([data.deep, g.smooth.slow, told]));
+  assert.match(data.deep.byAt.find((x) => Math.abs(x.atS - g.smooth.slow[0].t) < 0.002)?.causes[0].cause || '', /Netwtw14/, JSON.stringify([data.deep, g.smooth.slow, told]));
   assert.ok(g.stutters.rows.some((r) => r.label === 'pacing'), `pacing row: ${g.stutters.rows.map((r) => r.label).join(', ')}`);
   assert.equal(g.watch.pauses.length, 1);
   assert.ok(svc.deleteWatch(row.id));

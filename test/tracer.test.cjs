@@ -134,8 +134,8 @@ test('a game that reads its files all the time: its short reads don’t push out
   const d = await t.dump();
   await t.stop();
   assert.equal(d.sc.length, 1, 'the shader cache use');
-  assert.equal(d.sd.length, 50);
-  assert.equal(Math.round(d.cut[0].ms), 750, 'the other 250 reads');
+  assert.equal(d.sd.length, 62);
+  assert.equal(Math.round(d.cut[0].ms), 714, 'the other 238 reads');
 });
 
 test('a dump in the app’s clock', () => {
@@ -169,7 +169,7 @@ test('a long watch: the tracer holds the last seconds, and keeps the records aro
   assert.equal(d.stats['kept windows'], 2);
 });
 
-test('a long watch: each stutter keeps at most 200 records, those nearest its slow frame, so a busy spot can’t use them all up', { skip: process.platform !== 'win32' }, async () => {
+test('a long watch: each stutter keeps at most 250 records, those nearest its slow frame, so a busy spot can’t use them all up', { skip: process.platform !== 'win32' }, async () => {
   const t = startTracer({ flags: 0, holdMs: 1000 });
   assert.deepEqual(await t.started, { ok: true, idle: true });
   const tick = (ms) => Math.round((ms * t.freq) / 1000);
@@ -189,11 +189,11 @@ test('a long watch: each stutter keeps at most 200 records, those nearest its sl
   const kept = (x) => x.dpc.map((r) => Math.round(r.at - app(0))).filter((ms) => ms >= 2000 && ms < 3000);
   for (const x of [open, d]) {
     const ms = kept(x);
-    assert.equal(ms.length, 200, `200 kept of 500: ${ms.length}, ${ms[0]}–${ms[ms.length - 1]}, trimmed ${x.stats.trimmed}, all ${x.dpc.length}`);
+    assert.equal(ms.length, 250, `250 kept of 500: ${ms.length}, ${ms[0]}–${ms[ms.length - 1]}, trimmed ${x.stats.trimmed}, all ${x.dpc.length}`);
     for (let m = 2400; m <= 2500; m += 2) assert.ok(ms.includes(m), `the slow frame’s own records (${m})`);
-    // The other 149, nearest first: about 75 each side, 2 ms apart.
-    assert.ok(Math.min(...ms) >= 2250 && Math.max(...ms) <= 2650, `the rest nearest it: ${Math.min(...ms)}–${Math.max(...ms)}`);
-    assert.equal(x.stats.trimmed, 300);
+    // The other 199, nearest first: about 100 each side, 2 ms apart.
+    assert.ok(Math.min(...ms) >= 2200 && Math.max(...ms) <= 2700, `the rest nearest it: ${Math.min(...ms)}–${Math.max(...ms)}`);
+    assert.equal(x.stats.trimmed, 250);
   }
 });
 
@@ -229,7 +229,7 @@ test('a very stuttery watch: once 200,000 records are kept, each stutter keeps i
   await t.stop();
   const kept = (i) => d.dpc.map((x) => Math.round(x.at - app(i * 2000))).filter((ms) => ms >= 0 && ms < 500);
   assert.equal(d.stats.dropped, 0);
-  assert.equal(kept(1).length, 200);
+  assert.equal(kept(1).length, 250);
   const last = kept(stutters);
   assert.equal(last.length, 40);
   for (let m = 200; m <= 220; m += 2) assert.ok(last.includes(m), `the slow frame’s own records (${m})`);
@@ -262,7 +262,7 @@ test('a long freeze: its longest records are kept, wherever in it they are, and 
   assert.deepEqual(d.disk.map((x) => [Math.round(x.at - app(0)), x.ms]), [[3400, 900]], 'the slow read near its end');
   assert.ok(d.dpc.some((x) => x.ms === 30), 'the long interrupt near its end');
   assert.deepEqual(d.sc.map((x) => x.kind), ['open'], 'the shader cache');
-  assert.equal(d.stats.trimmed, 453); // 653 records, 200 kept
+  assert.equal(d.stats.trimmed, 403); // 653 records, 250 kept
 });
 
 test('two stutters close together: each keeps its own records, though the first one’s time covers the second', { skip: process.platform !== 'win32' }, async () => {
@@ -320,7 +320,7 @@ test('records cut near a stutter are said with the dump', { skip: process.platfo
   dpc(1000, 0.1);
   const first = await t.dump();
   const app = (ms) => first.dpc[0].at - 1000 + ms;
-  // A quiet stutter: nothing cut. Then a 1.2 s freeze full of 0.6 ms interrupts: 200 of 1,200 kept.
+  // A quiet stutter: nothing cut. Then a 1.2 s freeze full of 0.6 ms interrupts: 250 of 1,200 kept.
   assert.equal(await t.keep(app(1000), app(2500), [app(2000), app(2040)]), true);
   for (let i = 0; i < 20; i++) dpc(1990 + i * 3, 0.1);
   assert.equal(await t.keep(app(9000), app(11700), [app(10000), app(11200)]), true);
@@ -336,7 +336,28 @@ test('records cut near a stutter are said with the dump', { skip: process.platfo
   assert.deepEqual(d.sc, []);
   assert.ok(d.cut[1].ms >= 1e6, `the shader cache’s: ${d.cut[1].ms}`);
   const [c] = d.cut;
-  assert.deepEqual([Math.round(c.from - app(0)), Math.round(c.to - app(0)), Math.round(c.ms)], [10000, 11200, 600]);
+  assert.deepEqual([Math.round(c.from - app(0)), Math.round(c.to - app(0)), Math.round(c.ms), c.near], [10000, 11200, 570, 0]);
+});
+
+test('records cut near a stutter: the dump says how far out it has them all', { skip: process.platform !== 'win32' }, async () => {
+  const t = startTracer({ flags: 0, holdMs: 1000 });
+  assert.deepEqual(await t.started, { ok: true, idle: true });
+  const tick = (ms) => Math.round((ms * t.freq) / 1000);
+  t.inject(P.IMAGE, 3, 3, { hex: hex(u64(0xfffff80010000000n), u64(0x200000), u32(0), Buffer.alloc(36), wstr('\\SystemRoot\\System32\\drivers\\Netwtw14.sys')) });
+  const dpc = (at, ms) => t.inject(P.PERFINFO, 68, 2, { ticks: tick(at), hex: hex(u64(tick(at - ms)), u64(0xfffff80010000100n)) });
+  dpc(1000, 0.1);
+  const first = await t.dump();
+  const app = (ms) => first.dpc[0].at - 1000 + ms;
+  // One interrupt a millisecond, as in a real game (2026-12-28): 250 reach 115 ms either side of a 20 ms frame.
+  await t.keep(app(9000), app(10520), [app(10000), app(10020)]);
+  for (let i = 0; i < 1500; i++) dpc(9010 + i, 0.07);
+  dpc(15000, 0.1);
+  const d = await t.dump();
+  await t.stop();
+  const [c] = d.cut;
+  assert.ok(c.near > 110 && c.near < 120, JSON.stringify(c));
+  const has = new Set(d.dpc.map((x) => Math.round(x.at - app(0))));
+  for (let ms = Math.ceil(10000 - c.near) + 1; ms < 10020 + c.near - 1; ms++) assert.ok(has.has(ms), `${ms} ms`);
 });
 
 test('keep: asked once the tracer has started, says whether it was told, and a late clock answer isn’t taken for another', async () => {

@@ -140,7 +140,8 @@ class FrameLog {
  *
  * exact: the gap itself, if PresentMon was asked to time frames by Windows'
  * performance counter (watches). Used if the first batch agrees with it (it
- * arrived within a minute of being shown); otherwise the gap is guessed as above.
+ * arrived within a minute of being shown); if not, its times aren't what was asked
+ * for, and nothing is worked out from them: the arrival time is used.
  */
 function frameClock(exact = null) {
   let offset = null;
@@ -152,14 +153,14 @@ function frameClock(exact = null) {
       const delay = arrivedAt - Math.max(captureMs, Number.isFinite(newestMs) ? newestMs : captureMs);
       known ??= exact !== null && delay - exact > -50 && delay - exact < 60000;
       if (known) offset = exact;
-      else if (offset === null || delay < offset) offset = delay;
-      t = captureMs + offset;
+      else if (exact === null && (offset === null || delay < offset)) offset = delay;
+      if (offset !== null) t = captureMs + offset;
     }
     if (t < last) t = last;
     last = t;
     return t;
   };
-  // The gap as now known (null before any frame). Frames timed earlier used a
+  // The gap as now known (null before any frame, or if it can't be). Frames timed earlier used a
   // bigger one, as much as a second or more until a batch came quickly:
   // captureMs + offset() is a frame's time by the best guess.
   clock.offset = () => offset;

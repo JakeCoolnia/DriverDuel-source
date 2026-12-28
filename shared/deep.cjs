@@ -67,6 +67,8 @@ function indexOf(dump) {
       cs: sorted(dump.cs || [], starting), disk: sorted(dump.disk || [], ending),
       hf: sorted(dump.hf || [], ending), sc: sorted(dump.sc || [], starting), gap: sorted(dump.gap || [], starting),
       sd: sorted(dump.sd || [], ending), fw: sorted(dump.fw || [], starting),
+      // A cut's ms is the time cut, not its length.
+      cut: { ...sorted(dump.cut || [], (x) => x.from), maxLen: (dump.cut || []).reduce((m, x) => Math.max(m, x.to - x.from), 0) },
     };
     indexes.set(dump, ix);
   }
@@ -243,7 +245,11 @@ function nothingOutside(dump, { from, to, extraMs, gamePid = null, vram = null }
     ...near(ix.gap, a, b).filter((x) => x.ms >= GAP_MIN_MS).map((x) => [x.at, x.at + x.ms]),
   ];
   // The stutter's own window counted everything cut near it; a neighbour's may have too.
-  const lost = (dump.cut || []).reduce((m, x) => (x.from <= b && x.to >= a ? Math.max(m, x.ms) : m), 0);
+  // Nothing is missing here if one of them kept every record this far out (near 0: some
+  // were cut from inside its own slow frame, which can be longer than this one).
+  const cuts = near(ix.cut, a, b).filter((x) => x.to >= a);
+  const whole = cuts.some((x) => x.near > 0 && x.from - x.near <= a && x.to + x.near >= b);
+  const lost = whole ? 0 : cuts.reduce((m, x) => Math.max(m, x.ms), 0);
   const inside = (x, y) => spans.reduce((s, [p, q]) => s + overlap(p, q, x, y), 0);
   for (let by = -WIDE_MS; by <= WIDE_MS; by += STEP_MS) {
     if (rate(lost + inside(from + by - STEP_MS / 2, to + by + STEP_MS / 2), Math.max(extraMs, 0.5))) return false;

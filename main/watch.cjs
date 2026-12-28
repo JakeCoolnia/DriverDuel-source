@@ -294,7 +294,8 @@ class Watcher extends EventEmitter {
       return;
     }
     c.frames = new FrameLog();
-    c.clock = frameClock(qpc ? steady.now() - Number(process.hrtime.bigint()) / 1e6 : null); // hrtime reads the same counter
+    const qpcFreq = qpc ? monitor.freq : null;
+    c.clock = frameClock(qpcFreq ? steady.now() - Number(process.hrtime.bigint()) / 1e6 : null); // hrtime reads the same counter
     const tracer = c.tracer;
     c.kept = [];
     c.live = liveCounter(1000 / (this.refreshHz() || 60), tracer ? async (at, ms) => {
@@ -304,7 +305,7 @@ class Watcher extends EventEmitter {
     c.start = steady.now();
     c.startedAt = Date.now();
     c.pm = presentmon.stream({
-      presentmon: tools.presentmon.path, pid, session: SESSION, qpc,
+      presentmon: tools.presentmon.path, pid, session: SESSION, qpcFreq,
       onFrame: (ft, sc, how, shownMs, newestMs, gpuBusy, gpuWait, display) => {
         const at = c.clock(shownMs, steady.now(), newestMs);
         c.frames.push(at, ft, sc, how, gpuBusy, gpuWait, display, shownMs);
@@ -420,7 +421,8 @@ class Watcher extends EventEmitter {
       if (!dump) return { ok: false, error: 'Deep tracing stopped early.' };
       const zeroAt = traceZero(w, c.clock, c.frames.t[0]);
       const slow = a ? a.slow : [];
-      if (this.saveTrace) fs.writeFileSync(this.saveTrace, JSON.stringify({ dump, slow, zeroAt, gamePid: c.pid, vram: slow.map((f) => c.vram(zeroAt + f.atS * 1000 + f.ms)) }));
+      if (c.clock.offset() === null) return { ok: false, error: 'PresentMon’s frame times couldn’t be matched to the trace. It needs PresentMon 2.3.1 or newer.' };
+      if (this.saveTrace) fs.writeFileSync(this.saveTrace, JSON.stringify({ dump, slow, zeroAt, gamePid: c.pid, vram: slow.map((f) => c.vram(zeroAt + f.atS * 1000 + f.ms)), kept: c.kept, shown: w.shown, frameTimes: w.frameTimes, offset: c.clock.offset(), exact: c.clock.exact(), deepFrom: c.deepFrom }));
       return deepForRun(dump, { slow, zeroAt, gamePid: c.pid, vramAt: (at) => c.vram(at), flags: 'full', covered: c.clock.exact() ? coverage(w, c.kept, c.deepFrom) : null }); // guessed times can be 0.6 s off
     } catch (err) {
       return { ok: false, error: err.message };

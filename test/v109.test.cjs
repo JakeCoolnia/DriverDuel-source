@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { stutterList, runClues, classifyActivity, activitySpans, groupFrames, explain, WORDS } = require('../shared/stutters.cjs');
+const { stutterList, runClues, classifyActivity, activitySpans, groupFrames, explain, busyProgram, WORDS } = require('../shared/stutters.cjs');
 const { ResultsDb } = require('../main/db.cjs');
 const { tempDir, removeDir } = require('./tmpdir.cjs');
 
@@ -39,6 +39,49 @@ test('causes are checked in order: window, Windows event, then the 1.0.8 labels'
   assert.equal(one(slow(100, 'game')).tip, null, 'no busy program, no tip');
   assert.match(one(slow(100, 'gpu')).why, /Brave also used the GPU/);
   assert.equal(one(slow(100, 'first-run')).tip, null);
+});
+
+test('parts of Windows are named, never something to close', () => {
+  for (const [proc, label] of [['explorer', 'Windows Explorer'], ['SearchHost', 'SearchHost'], ['ShellHost.exe', 'ShellHost'], ['SearchApp', 'SearchApp'], ['StartMenuExperienceHost', 'Windows Start Experience Host'],
+    ['ShellExperienceHost', 'Windows Shell Experience Host'], ['ApplicationFrameHost', 'Application Frame Host'], ['TextInputHost', 'TextInputHost'], ['LockApp', 'LockApp.exe'], ['Widgets', 'Widgets']]) {
+    const e = explain(groupFrames([slow(5, 'gpu')])[0], { windows: [{ atS: 5, proc, label }] });
+    assert.deepEqual([e.label, e.why, e.lastTip], ['window', `the active window changed to a part of Windows, such as the desktop, taskbar or Start menu (${label})`, 'Don’t click or type anything until the test ends.']);
+    if (proc.endsWith('.exe')) continue;
+    assert.deepEqual(busyProgram({ proc: proc.toLowerCase(), label }), { name: `Windows itself (${label})`, tip: null });
+    assert.equal(explain(groupFrames([slow(5, 'gpu')])[0], { gpu: [label] }).tip, null, `${label} on the GPU`);
+  }
+  assert.equal(explain(groupFrames([slow(5, 'gpu')])[0], { gpu: ['OBS Studio', 'Windows Explorer'] }).tip, 'Close OBS Studio before testing.');
+  // The closest window is the one named.
+  const why = (f, ...w) => explain(groupFrames([f])[0], { windows: w.map(([atS, proc, label]) => ({ atS, proc, label })) }).why;
+  assert.match(why(slow(5, 'gpu'), [4.1, 'explorer', 'Windows Explorer'], [5, 'discord', 'Discord']), /^Discord became/);
+  assert.match(why(slow(5, 'gpu'), [5, 'discord', 'Discord'], [5.9, 'explorer', 'Windows Explorer']), /^Discord became/);
+  // No window was active: not a program, but still said. A program that then took over is named.
+  const idle = { atS: 5, proc: 'Idle', label: 'Idle' };
+  const lost = explain(groupFrames([slow(5, 'gpu')])[0], { windows: [idle] }, { trace: { clear: true, held: null } });
+  assert.deepEqual([lost.label, lost.why, lost.tip], ['window', 'no window was the active one around then', null]);
+  const lostWith = (clues) => explain(groupFrames([slow(5, 'gpu')])[0], { windows: [idle], ...clues });
+  assert.equal(lostWith({ events: [{ atS: 5, kind: 'tdr', severity: 'fail', text: 'driver restarted' }] }).why, 'driver restarted', 'a Windows event says more');
+  assert.deepEqual([lostWith({ busy: [{ atS: 5, pct: 40, proc: 'discord', label: 'Discord' }] })].map((x) => [x.why, x.tip])[0], ['no window was the active one around then; Discord was using 40% of a CPU core', null]);
+  assert.match(explain(groupFrames([slow(5, 'gpu')])[0], { windows: [idle, { atS: 5.3, proc: 'discord', label: 'Discord' }] }).why, /^Discord became the active window/);
+  assert.match(explain(groupFrames([slow(5, 'gpu')])[0], { windows: [{ atS: 5, proc: 'discord', label: 'Discord' }] }).tip, /^Close Discord, or don’t click/);
+});
+
+test('how near a clue must be, which one is used, and what a likely deep cause replaces', () => {
+  const ex = (f, clues) => explain(groupFrames([f])[0], clues);
+  assert.equal(ex(slow(5, 'game'), { busy: [{ atS: 7, pct: 40, proc: 'discord', label: 'Discord' }] }).tip, null);
+  assert.equal(ex(slow(5, 'gpu'), { events: [{ atS: 8, kind: 'update', severity: 'info', text: 'x' }] }).label, 'gpu');
+  assert.match(ex(slow(5, 'gpu'), { events: [{ atS: 5, kind: 'update', severity: 'info', text: 'x' }, { atS: 6, kind: 'nvlddmkm-warn', severity: 'warn', text: 'NVIDIA driver warning' }] }).why, /^NVIDIA driver warning/);
+  assert.equal(ex(slow(5, 'game', { ms: 1000 }), { busy: [{ atS: 5, pct: 40, proc: 'discord', label: 'Discord' }, { atS: 6, pct: 40, proc: 'explorer', label: 'Windows Explorer' }] }).tip, 'Close Discord before testing.');
+  assert.equal(ex(slow(5, 'gpu'), { gpu: ['OBS Studio', 'Docker Desktop'] }).tip, 'Close OBS Studio and Docker Desktop before testing.');
+  const row = (f, clues, confidence) => stutterList([{ ...run(1, 1, [f], clues), deep: { ok: true, stats: {}, byAt: [{ atS: 5, causes: [{ kind: 'dpc', confidence, cause: 'c', evidence: 'e', tip: 't', ms: 30 }] }] } }]).rows[0];
+  assert.equal(row(slow(5, 'gpu'), {}, 'likely').cause, 'c');
+  assert.equal(row(slow(5, 'gpu'), { events: [{ atS: 5, kind: 'nvlddmkm-warn', severity: 'warn', text: 'w' }] }, 'likely').label, 'event');
+  assert.equal(row(slow(5, 'clock', { clock: 900 }), {}, 'likely').label, 'clock');
+  assert.match(row(slow(5, 'gpu'), { windows: [{ atS: 5, proc: 'steamwebhelper', label: 'Steam' }] }, 'possible').tip, /^Close Steam/, 'its own tip first');
+  const rc = (x) => runClues({ start: 1000, end: 61000, exeName: 'g.exe', ...x });
+  assert.equal(rc({ selfNames: ['C:\\x\\DriverDuel.exe'], timeline: [{ at: 5000, proc: 'DriverDuel', label: 'DriverDuel' }] }).windows[0].back, true);
+  assert.equal(rc({ timeline: [{ at: 400, proc: 'discord', label: 'Discord' }] }).windows.length, 1);
+  assert.deepEqual(rc({ gpuUsers: [{ label: 'Brave' }, { label: 'Discord' }] }).gpu, ['Brave', 'Discord']);
 });
 
 test('clock drop tips go by the throttle reason; others get none', () => {
@@ -162,7 +205,6 @@ test('a spot is one spot even when one run\'s slow frames there start earlier (f
 });
 
 test('busy programs that are part of Windows get a plain name, and no "Close" tip (found in the real test)', () => {
-  const { busyProgram } = require('../shared/stutters.cjs');
   assert.deepEqual(busyProgram({ proc: 'system', label: 'system' }), { name: 'Windows itself (System)', tip: null });
   assert.equal(busyProgram({ proc: 'svchost', label: 'Host Process for Windows Services' }).tip, null);
   assert.match(busyProgram({ proc: 'mousocoreworker', label: 'MoUSO Core Worker Process' }).name, /^Windows Update \(MoUSO/);

@@ -157,8 +157,8 @@ function refreshNote(both) {
   return `<p class="small faint">Stutter sizes use your screen’s refresh rate now (${g.smooth.refreshHz} Hz, a guess): ${both.length > 1 ? 'a run here' : 'this run'} is from before DriverDuel saved it with each run.</p>`;
 }
 
-// C: the likely cause of each driver's stutters, one line per label it has.
-const CAUSE_ORDER = ['scene', 'first-run', 'deep', 'clock', 'gpu', 'game', 'clear', 'unknown'];
+// C: each driver's likely causes, one line per label.
+const CAUSE_ORDER = ['scene', 'first-run', 'window', 'event', 'deep', 'clock', 'gpu', 'game', 'clear', 'unknown'];
 function causesTable(both, name) {
   let rows = '';
   const notes = [];
@@ -176,7 +176,7 @@ function causesTable(both, name) {
       let detail;
       if (label === 'scene') detail = 'Not counted. Other runs slow down at these spots too.';
       else {
-        // Up to three examples, each from a different second (the slowest frame in it).
+        // Up to three: the slowest frames of different seconds.
         const bySecond = new Map();
         for (const f of list) {
           const k = clockText(f.t);
@@ -196,7 +196,7 @@ function causesTable(both, name) {
   const note = notes.length
     ? `<p class="small faint">${esc(notes.join(' and '))}: ${why}, so causes go by timing only.</p>`
     : '';
-  return `<h3>Likely causes of slow frames</h3><p class="small faint">Strong clues, not proof. The stutters’ slow frames (the marks on the chart), each with one label, checked in this order: ${w ? '' : 'benchmark scene, first run only, '}${both.some((x) => x.smooth?.slow.some((f) => f.label === 'deep')) ? 'deep trace (likely), ' : ''}clock drop, GPU, game/CPU.</p>
+  return `<h3>Likely causes of slow frames</h3><p class="small faint">Strong clues, not proof. The stutters’ slow frames (the marks on the chart), each with one label, checked in this order: ${w ? 'another window, Windows event' : 'benchmark scene, first run only'}, clock drop, ${both.some((x) => x.smooth?.slow.some((f) => f.label === 'deep')) ? 'deep trace (likely), ' : ''}GPU, game/CPU.</p>
     <table class="compact causes"><thead><tr><th>Driver</th><th>Likely cause</th><th class="num">Slow frames</th><th>Details</th></tr></thead><tbody>${rows}</tbody></table>${note}`;
 }
 

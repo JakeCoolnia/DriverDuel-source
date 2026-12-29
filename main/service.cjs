@@ -72,10 +72,14 @@ const SMOOTH_SLICE_MS = 40;
 const RUN_WHEN = new Intl.DateTimeFormat([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 
 // The benchmark fix tips, said for a game (Watch a game): "Close Discord
-// before testing." → "Close Discord while you play.".
+// before testing." → "Close Discord while you play.". null: one that only fits a test.
 function playTip(tip) {
+  if (tip.startsWith('Don’t click or type')) return null; // switching away from a game is yours to do
   return tip
     .replace(/ before testing\./, ' while you play.')
+    .replace(/ finish before testing,/, ' finish before you play,')
+    .replace(/ \(see the test’s log\)/, '')
+    .replace(/ and test again\./, ' and play again.')
     .replace(/ while testing /, ' while you play ')
     .replace(/, or test when no scan is due\./, ', or play when no scan is due.')
     .replace(/don’t click or type anything until the test ends\./, 'turn off its pop-ups while you play.');
@@ -468,7 +472,7 @@ class Service {
         slow: s.slow.filter((f) => f.size === 'big').map((f) => {
           const out = { t: f.atS, ms: +f.ms.toFixed(1), typicalMs: +f.typicalMs.toFixed(2), label: f.label };
           [out.cause, out.detail] = describeSlow(f, 0, w.frameGen);
-          const row = f.label === 'unknown' && stutters.rows.find((x) => (x.label === 'clear' || x.label === 'unknown') && f.atS >= x.atS - 0.01 && f.atS <= x.endS + 0.01);
+          const row = stutters.rows.find((x) => (x.label === 'window' || x.label === 'event' || (f.label === 'unknown' && (x.label === 'clear' || x.label === 'unknown'))) && f.atS >= x.atS - 0.01 && f.atS <= x.endS + 0.01);
           if (row) Object.assign(out, { label: row.label, cause: row.cause, detail: row.why });
           return deepMark(out, f.atS, data && data.deep);
         }) },

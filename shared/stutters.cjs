@@ -113,7 +113,7 @@ function asGroup(frames) {
 // Clues within pad seconds of a stutter (from t0 to t1); a clue with endS lasts that long.
 const near = (list, t0, t1, pad) => (list || []).filter((x) => x.atS <= t1 + pad && (x.endS ?? x.atS) >= t0 - pad);
 // GPU users are saved by label: leave Windows' own desktop out of "Close …".
-const closable = (labels) => labels.filter((l) => !/^(dwm|Desktop Window Manager)$/i.test(l));
+const closable = (labels) => labels.filter((l) => !/^(dwm|Desktop Window Manager)$/i.test(l) && !SHELL_LABELS.has(l.toLowerCase()));
 const closest = (list, t) => list.reduce((b, x) => (!b || Math.abs(x.atS - t) < Math.abs(b.atS - t) ? x : b), null);
 function clockTip(reasons) {
   const r = String(reasons || '');
@@ -140,7 +140,18 @@ const WINDOWS_OWN = {
   wininit: 'Windows itself (wininit)', services: 'Windows’ service manager', lsass: 'Windows’ sign-in service (lsass)',
   svchost: 'a Windows service (svchost)', dwm: 'Windows’ desktop (Desktop Window Manager)', audiodg: 'Windows audio',
   searchindexer: 'Windows Search indexing', wmiprvse: 'Windows Management Instrumentation',
+  // Busy in real watches (2026-12-29), and their neighbours.
+  taskhostw: 'Windows itself (taskhostw)', softlandingtask: 'Windows itself (softlandingtask)', xboxservice: 'Windows itself (GameInput)',
+  sihost: 'Windows itself (sihost)', runtimebroker: 'Windows itself (RuntimeBroker)', ctfmon: 'Windows itself (ctfmon)',
 };
+// Windows' own desktop, taskbar, Start menu, search and pop-ups: never something to close (a real
+// watch, 2026-12-29, said "Close Windows Explorer"). By process name, with the label it's given
+// where that's another one.
+const WINDOWS_SHELL = new Map([['explorer', 'Windows Explorer'], ['searchhost'], ['searchapp'], ['startmenuexperiencehost', 'Windows Start Experience Host'],
+  ['shellexperiencehost', 'Windows Shell Experience Host'], ['shellhost'], ['applicationframehost', 'Application Frame Host'], ['textinputhost'],
+  ['lockapp', 'LockApp.exe'], ['widgets']]);
+const SHELL_LABELS = new Set([...WINDOWS_SHELL].flat().filter(Boolean).map((l) => l.toLowerCase()));
+const isWindows = (proc) => { const p = String(proc || '').toLowerCase(); return !!WINDOWS_OWN[p] || WINDOWS_SHELL.has(p); };
 const UPDATE_PROCS = new Set(['mousocoreworker', 'tiworker', 'trustedinstaller', 'wuauclt', 'usoclient', 'musnotification']);
 const DEFENDER_PROCS = new Set(['msmpeng', 'mpdefendercoreservice', 'nissrv', 'mpcmdrun']);
 // Games' anti-cheat: the game needs it running, so it gets no tip.
@@ -157,7 +168,9 @@ function busyProgram(b) {
   // Windows compresses memory when it's nearly full (seen in a real watch, 2026-12-21).
   if (proc === 'memcompression' || proc === 'memory compression') return { name: WINDOWS_OWN[proc], tip: 'Windows was squeezing memory because it was nearly full: close programs you don’t need (browsers use a lot), or add RAM.' };
   if (WINDOWS_OWN[proc]) return { name: WINDOWS_OWN[proc], tip: null };
-  if (ANTI_CHEAT[proc]) return { name: `${ANTI_CHEAT[proc]} (the game’s anti-cheat)`, tip: null };
+  if (WINDOWS_SHELL.has(proc)) return { name: `Windows itself (${b.label || b.proc})`, tip: null };
+  const antiCheat = ANTI_CHEAT[proc] || (proc.endsWith('_be') ? 'BattlEye' : null); // BattlEye's own copy of the game's .exe (EscapeFromTarkov_BE)
+  if (antiCheat) return { name: `${antiCheat} (the game’s anti-cheat)`, tip: null };
   return { name: b.label || b.proc, tip: `Close ${b.label || b.proc} before testing.` };
 }
 
@@ -175,16 +188,18 @@ const HELD = {
 /**
  * One stutter: its label, why (the clue), and a tip (or null). base is
  * smoothness.cjs's label for its slowest frame. trace: what a watch's deep trace
- * says when it names no cause: { clear, held (a HELD key, or null) }. gpuTip: a tip
- * for when there's no better one (withDeep).
+ * says when it names no cause: { clear, held (a HELD key, or null) }. The result's
+ * lastTip is a tip for when there's no better one (withDeep).
  */
 function explain(g, clues, { otherGpu = [], frameGen = false, trace = null } = {}) {
   const w = g.worst;
   const t0 = g.atS;
   const t1 = g.endS;
   const switched = near((clues && clues.windows) || [], t0, t1, WINDOW_NEAR_S).filter((x) => !x.back);
-  if (switched.length) {
-    const x = closest(switched, t0);
+  const programs = switched.filter((x) => exeBase(x.proc) !== 'idle'); // idle: no window was active
+  if (programs.length) {
+    const x = closest(programs, t0);
+    if (WINDOWS_SHELL.has(exeBase(x.proc))) return { label: 'window', why: `the active window changed to a part of Windows, such as the desktop, taskbar or Start menu (${x.label})`, tip: null, lastTip: 'Don’t click or type anything until the test ends.' };
     return { label: 'window', why: `${x.label} became the active window`, tip: `Close ${x.label}, or don’t click or type anything until the test ends.` };
   }
   const events = near((clues && clues.events) || [], t0, t1, EVENT_NEAR_S);
@@ -192,9 +207,13 @@ function explain(g, clues, { otherGpu = [], frameGen = false, trace = null } = {
     const e = events.find((x) => x.severity === 'fail' || x.severity === 'warn') || closest(events, t0);
     return { label: 'event', why: e.text, tip: eventTip(e) };
   }
-  const busy = closest(near((clues && clues.busy) || [], t0, t1, BUSY_NEAR_S), t0);
+  const busyNear = near((clues && clues.busy) || [], t0, t1, BUSY_NEAR_S);
+  // Before saying "nothing outside the game": the closest one that isn't just Windows itself.
+  const notWindows = trace && trace.clear ? busyNear.filter((x) => busyProgram(x).tip || !isWindows(x.proc)) : [];
+  const busy = closest(notWindows.length ? notWindows : busyNear, t0);
   const prog = busy ? busyProgram(busy) : null;
   const busyWhy = busy ? `${prog.name} was using ${busy.pct}% of a CPU core` : null;
+  if (switched.length) return { label: 'window', why: ['no window was the active one around then', busyWhy].filter(Boolean).join('; '), tip: null };
   const gpuOthers = [...new Set([...((clues && clues.gpu) || []), ...otherGpu])];
   switch (w.label) {
     case 'first-run':
@@ -217,7 +236,7 @@ function explain(g, clues, { otherGpu = [], frameGen = false, trace = null } = {
       // A program with a tip, or the game's anti-cheat, was busy then, or another one
       // used the GPU (the trace can't see that): not "nothing".
       const others = trace ? closable(gpuOthers) : [];
-      if (trace && trace.clear && !others.length && (!busy || (!prog.tip && WINDOWS_OWN[String(busy.proc || '').toLowerCase()]))) {
+      if (trace && trace.clear && !others.length && !notWindows.length) {
         return {
           label: 'clear',
           why: ['deep tracing saw no driver interrupts, slow disk, memory, shaders or other program taking the game’s CPU that explain it, so it’s most likely the game itself (it can’t see work on the graphics card, or the game waiting for another program)', busyWhy].filter(Boolean).join('; '),
@@ -233,7 +252,7 @@ function explain(g, clues, { otherGpu = [], frameGen = false, trace = null } = {
         label: 'unknown',
         why: inTheWay.length ? inTheWay.join('; ') : [w.side === null ? (frameGen ? 'GPU numbers aren’t used with frame generation (generated frames’ GPU numbers say nothing about the game)' : 'PresentMon gave no GPU numbers for this run') : 'the GPU was neither clearly busy nor clearly idle', busyWhy].filter(Boolean).join('; '),
         tip: prog ? prog.tip : null,
-        ...(others.length ? { gpuTip: `Close ${others.join(' and ')} before testing.` } : {}),
+        ...(others.length ? { lastTip: `Close ${others.join(' and ')} before testing.` } : {}),
       };
     }
   }
@@ -272,14 +291,14 @@ function traceOf(g, deep, clear, held) {
   const frame = topFrames(g).find((f) => !clear.has(f.atS));
   return { clear: false, held: frame ? held.get(frame.atS) || 'uncovered' : 'smaller' };
 }
-function withDeep({ gpuTip = null, ...e }, g, deep) {
+function withDeep({ lastTip = null, ...e }, g, deep) {
   const d = deepOf(g, deep);
-  if (!d) return { ...e, tip: e.tip || gpuTip };
+  if (!d) return { ...e, tip: e.tip || lastTip };
   const said = `deep trace, ${d.confidence}: ${d.evidence}`;
   if (d.confidence === 'likely' && WEAK.has(e.label)) {
     return { label: 'deep', cause: d.cause, why: said, tip: d.tip, deep: { kind: d.kind, confidence: d.confidence } };
   }
-  return { ...e, why: `${e.why}; ${said}`, tip: e.tip || d.tip || gpuTip, deep: { kind: d.kind, confidence: d.confidence } };
+  return { ...e, why: `${e.why}; ${said}`, tip: e.tip || d.tip || lastTip, deep: { kind: d.kind, confidence: d.confidence } };
 }
 
 const WORDS = {

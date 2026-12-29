@@ -367,6 +367,17 @@ test('watch: a stutter the deep trace saw all of and can’t explain says nothin
   const busy = (proc, label = proc) => ({ busy: [{ atS: 10, pct: 15, proc, label }] });
   const own = row(full, busy('system'));
   assert.equal(own.label, 'clear', 'Windows’ own work, which took no CPU from the game');
+  assert.equal(row(full, busy('explorer', 'Windows Explorer')).label, 'clear', 'its desktop too');
+  // Windows was the closest, but a program was busy too: it's the one named (a real watch, 2026-12-29).
+  for (const [proc, label] of [['steamwebhelper', 'Steam'], ['beservice', 'BEService']]) {
+    const two = row(full, { busy: [{ atS: 10, pct: 12, proc: 'system', label: 'System' }, { atS: 10.8, pct: 14, proc, label }] });
+    assert.deepEqual([two.label, two.why.endsWith(' was using 14% of a CPU core')], ['unknown', true], label);
+  }
+  assert.equal(row(full, { gpu: ['Windows Explorer'] }).label, 'clear');
+  // A deep cause's own tip comes before the one for switching away.
+  const switched = (byAt) => { const x = stutterList([{ id: 1, runIndex: 1, name: 'run 1', minutes: 1, slow: [f], small: 0, pacing: [], clues: { windows: [{ atS: 10, proc: 'explorer', label: 'Windows Explorer' }], events: [], busy: [], gpu: [] }, deep: { ok: true, stats: {}, byAt } }]).rows[0]; return [x.label, x.tip]; };
+  assert.deepEqual(switched([]), ['window', 'Don’t click or type anything until the test ends.']);
+  assert.deepEqual(switched([{ atS: 10, causes: [{ kind: 'cpu', confidence: 'likely', cause: 'c', evidence: 'e', tip: 'Close Discord before testing.', ms: 30 }] }]), ['window', 'Close Discord before testing.']);
   assert.match(own.why, /; Windows itself \(System\) was using 15% of a CPU core$/, 'but still said');
   assert.equal(row(full, { gpu: ['dwm'] }).label, 'clear', 'the desktop always uses some GPU');
   const small = { ...f, atS: 10.1, ms: 9, size: 'small' };
@@ -403,7 +414,7 @@ test('watch: a stutter the deep trace saw all of and can’t explain says nothin
   // A cause's own tip, never one about a program that isn't it.
   const cause = (confidence, tip) => row({ ...none, held: {}, byAt: [{ atS: 10, causes: [{ kind: 'dpc', confidence, cause: 'c', evidence: 'e', tip, ms: 30 }] }] }, { gpu: ['OBS Studio'] }).tip;
   assert.deepEqual([cause('likely', null), cause('likely', 't'), cause('possible', 't'), cause('possible', null)], [null, 't', 't', 'Close OBS Studio before testing.']);
-  assert.ok(!('gpuTip' in row(full, { gpu: ['OBS Studio'] })));
+  assert.ok(!('lastTip' in row(full, { gpu: ['OBS Studio'] })));
   assert.match(row(none).why, /^GPU numbers aren’t used/, 'a watch saved before the reasons were');
   assert.match(row(null, { gpu: ['OBS Studio'] }).why, /^GPU numbers aren’t used/, 'without a deep trace, as before');
   assert.equal(row(full, { slow: [{ ...f, label: 'clock', clock: 900, usualClock: 2700 }] }).label, 'clock');
@@ -456,6 +467,42 @@ test('watch: the graph’s marks and causes table say what the list says', () =>
   assert.deepEqual(g.smooth.slow.map((x) => [x.label, x.cause]), [['clear', 'Nothing outside the game found'], ['unknown', 'Unknown']]);
   assert.deepEqual(g.smooth.slow.map((x) => x.detail), g.stutters.rows.map((x) => x.why));
   assert.deepEqual(g.fixes.map((x) => [x.cause, x.stutters]), [[null, 1]], 'the list says Unknown: not called its likely cause');
+  svc.db.close();
+});
+
+test('watch: switching to the desktop or Start menu is said, with nothing to close', () => {
+  const dir = tmp();
+  const { Service } = require('../main/service.cjs');
+  const svc = new Service({ dataDir: dir, appToolsDir: dir, defaultResolution: { width: 2560, height: 1440, refreshHz: 240 } });
+  const id = svc.db.insertWatch({ startedAt: 1, name: 'G', frameTimes: Array(4000).fill(4), slowFrames: [2, 12].map((atS) => ({ atS, ms: 40, typicalMs: 4, side: null })), pacing: [], pauses: [], durationS: 16, steadyPct: 95, smoothGpu: false, refreshHz: 240, detectV: 2,
+    clues: { busy: [], windows: [{ atS: 2, proc: 'SearchHost', label: 'SearchHost' }, { atS: 12, proc: 'steamwebhelper', label: 'Steam' }], events: [], gpu: [] }, deep: null });
+  const g = svc.watchGraph(id);
+  assert.deepEqual(g.stutters.rows.map((r) => [r.cause, r.tip]), [['Another window', null], ['Another window', 'Close Steam, or turn off its pop-ups while you play.']]);
+  assert.match(g.stutters.rows[0].why, /part of Windows, such as the desktop, taskbar or Start menu \(SearchHost\)$/);
+  assert.equal(g.fixes.length, 1);
+  assert.equal(svc.watchList()[0].smooth.withTip, 1);
+  svc.db.close();
+});
+
+test('watch: marks for a window or Windows event say what the list says, and no tip talks about a test', () => {
+  const dir = tmp();
+  const { Service } = require('../main/service.cjs');
+  const svc = new Service({ dataDir: dir, appToolsDir: dir, defaultResolution: { width: 2560, height: 1440, refreshHz: 240 } });
+  const at = [2, 6, 12, 18, 24, 30];
+  const id = svc.db.insertWatch({ startedAt: 1, name: 'G', frameTimes: Array(9000).fill(4), slowFrames: at.map((atS) => ({ atS, ms: 40, typicalMs: 4, side: atS === 2 || atS === 6 ? 'gpu' : null })), pacing: [], pauses: [], durationS: 36, steadyPct: 95, smoothGpu: true, refreshHz: 240, detectV: 2,
+    clues: { gpu: [], windows: [{ atS: 2, proc: 'discord', label: 'Discord' }], busy: [{ atS: 24, pct: 40, proc: 'msmpeng', label: 'Antimalware Service Executable' }],
+      events: [{ atS: 6, kind: 'update', severity: 'info', text: 'Windows Update' }, { atS: 12, kind: 'defender', severity: 'info', text: 'Defender scan' }, { atS: 18, kind: 'nvlddmkm-warn', severity: 'warn', text: 'NVIDIA driver warning' }] },
+    deep: { ok: true, stats: {}, byAt: [{ atS: 30, causes: [{ kind: 'dpc', confidence: 'likely', cause: 'Driver interrupts', evidence: 'e', tip: 'Close them and test again.', ms: 30 }] }] } });
+  const g = svc.watchGraph(id);
+  assert.equal(g.stutters.rows[5].tip, 'Close them and play again.');
+  assert.deepEqual(g.stutters.rows.map((r) => r.label), ['window', 'event', 'event', 'event', 'unknown', 'deep']);
+  assert.deepEqual(g.smooth.slow.map((x) => x.cause), g.stutters.rows.map((r) => r.cause));
+  assert.deepEqual(g.smooth.slow.slice(0, 5).map((x) => x.detail), g.stutters.rows.slice(0, 5).map((r) => r.why));
+  assert.deepEqual(g.stutters.rows.slice(1, 5).map((r) => r.tip), [
+    'Pause Windows Update while you play (Settings → Windows Update → Pause updates).',
+    'Let the scan finish before you play, or play when no scan is due.',
+    'The driver reported a problem then. If it happens again on this driver, it may not be stable.',
+    'Let Microsoft Defender finish before you play, or play when no scan is due.']);
   svc.db.close();
 });
 
@@ -562,6 +609,10 @@ test('watch: busy programs from a real watch named right (memory compression, an
   assert.equal(mc.name, 'Windows’ memory compression');
   assert.match(mc.tip, /nearly full: close programs/);
   assert.deepEqual(busyProgram({ proc: 'beservice', label: 'beservice' }), { name: 'BattlEye (the game’s anti-cheat)', tip: null });
+  for (const proc of ['taskhostw', 'softlandingtask', 'xboxservice', 'sihost', 'runtimebroker', 'ctfmon', 'easyanticheat', 'vgc']) assert.equal(busyProgram({ proc, label: proc }).tip, null, proc);
+  for (const proc of ['adobe', 'app_beta']) assert.equal(busyProgram({ proc, label: 'App' }).tip, 'Close App before testing.', proc);
+  assert.equal(busyProgram({ proc: 'vmmemwsl', label: 'vmmemwsl' }).tip, 'Close WSL before testing.');
+  assert.deepEqual(busyProgram({ proc: 'escapefromtarkov_be', label: 'EscapeFromTarkov_BE' }), { name: 'BattlEye (the game’s anti-cheat)', tip: null });
   assert.equal(busyProgram({ proc: 'easyanticheat_eos', label: 'EasyAntiCheat' }).tip, null);
   // A watch with frame generation has no GPU numbers on purpose.
   const f = { atS: 10, ms: 40, typicalMs: 2.5, label: 'unknown', size: 'big', side: null };

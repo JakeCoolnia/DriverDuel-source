@@ -65,8 +65,15 @@ export async function visual({ update = UPDATE } = {}) {
     writeFileSync(file, await screenshot(page));
     shots.push(name);
   };
-  const go = (p) => page.eval(`document.querySelector('[data-page="${p}"]').click(); document.querySelector('main').scrollTop = 0; return true;`);
-  const scrollTo = (sel) => page.eval(`document.querySelector(${JSON.stringify(sel)}).scrollIntoView({ block: 'start' }); return true;`);
+  const go = (p) => page.eval(`document.querySelector('[data-page="${p}"]').click(); document.querySelector('.page.active').style.marginTop = ''; document.querySelector('main').scrollTop = 0; return true;`);
+  // What's above can be part of a pixel taller on another PC (its tools, admin or not),
+  // which rounds some lines 1 px lower: the part is taken off, so the shot starts on a whole pixel.
+  const scrollTo = (sel) => page.eval(`const e = document.querySelector(${JSON.stringify(sel)}), p = e.closest('.page');
+    p.style.marginTop = '';
+    e.scrollIntoView({ block: 'start' });
+    const top = e.getBoundingClientRect().top;
+    p.style.marginTop = (parseFloat(getComputedStyle(p).marginTop) - (top - Math.round(top))) + 'px';
+    return true;`);
   try {
     await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 840, deviceScaleFactor: 1, mobile: false });
     // Dates and times show in the PC's own time zone and language: the same on every PC here.
@@ -136,12 +143,13 @@ export async function visual({ update = UPDATE } = {}) {
     await go('settings');
     await shoot('settings');
     await scrollTo('#w-p1Low');
-    await page.eval("document.querySelector('main').scrollBy(0, -60); return true;");
+    // The page ends before this field gets to the top: always 208 px down instead.
+    await page.eval("document.querySelector('main').scrollBy(0, Math.round(document.querySelector('#w-p1Low').getBoundingClientRect().top) - 208); return true;");
     await shoot('settings-score');
     // What's new, as after an update (Settings → Updates shows it again).
     await page.eval("document.querySelector('#whatsnew-show').click(); return true;");
     await until(page, "return document.querySelector('#page-leaderboard.active #whatsnew')");
-    await page.eval("document.querySelector('main').scrollTop = 0; return true;");
+    await page.eval("document.querySelector('.page.active').style.marginTop = ''; document.querySelector('main').scrollTop = 0; return true;");
     await shoot('whats-new');
     await page.eval("document.querySelector('#whatsnew-ok').click(); return true;");
     // Full screen on a 2560 × 1440 monitor: pages centred, four charts 2 × 2,

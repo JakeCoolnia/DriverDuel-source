@@ -157,7 +157,7 @@ function refreshNote(both) {
   return `<p class="small faint">Stutter sizes use your screen’s refresh rate now (${g.smooth.refreshHz} Hz, a guess): ${both.length > 1 ? 'a run here' : 'this run'} is from before DriverDuel saved it with each run.</p>`;
 }
 
-// C: each driver's likely causes, one line per label.
+// C: each driver's likely causes, one line each.
 const CAUSE_ORDER = ['scene', 'first-run', 'window', 'event', 'deep', 'clock', 'gpu', 'game', 'clear', 'unknown'];
 function causesTable(both, name) {
   let rows = '';
@@ -170,9 +170,7 @@ function causesTable(both, name) {
       rows += `<tr><td>${key}${esc(name(x))}</td><td colspan="3" class="faint">No stutters</td></tr>`;
       return;
     }
-    for (const label of CAUSE_ORDER) {
-      const list = s.slow.filter((f) => f.label === label);
-      if (!list.length) continue;
+    for (const label of CAUSE_ORDER) for (const [cause, list] of Map.groupBy(s.slow.filter((f) => f.label === label), (f) => f.cause)) {
       let detail;
       if (label === 'scene') detail = 'Not counted. Other runs slow down at these spots too.';
       else {
@@ -186,7 +184,7 @@ function causesTable(both, name) {
         const rest = list.length - shown.length;
         detail = shown.join(' ') + (rest > 0 ? ` And ${plural(rest, 'more slow frame')} (hover the marks on the chart).` : '');
       }
-      rows += `<tr><td>${key}${esc(name(x))}</td><td>${label === 'scene' ? 'Benchmark scene' : esc(list[0].cause)}</td><td class="num">${list.length}</td><td class="small muted">${esc(detail)}</td></tr>`;
+      rows += `<tr><td>${key}${esc(name(x))}</td><td>${label === 'scene' ? 'Benchmark scene' : esc(cause)}</td><td class="num">${list.length}</td><td class="small muted">${esc(detail)}</td></tr>`;
     }
     if (!s.hasGpu) notes.push(name(x));
   });

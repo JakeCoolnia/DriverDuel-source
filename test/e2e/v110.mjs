@@ -180,6 +180,26 @@ export async function v110() {
       await until(app.page, `return ${wdrill}.querySelector('table.stutters') && !${said('stutters')}`, 15000, 'the old wording');
     });
 
+    await c.check('the causes table has a line for each deep tracing cause, with its own count and details', async () => {
+      const db = new DatabaseSync(path.join(data, 'results.db'));
+      const { deep: before } = db.prepare('SELECT deep FROM watches').get();
+      const save = (deep) => db.prepare('UPDATE watches SET deep = ?').run(deep);
+      const reopen = () => ev("document.querySelector('.nav[data-page=\"leaderboard\"]').click(); document.querySelector('.nav[data-page=\"stutters\"]').click(); return true;");
+      const rows = `[...${wdrill}.querySelectorAll('table.causes tbody tr')].map((tr) => [tr.cells[1].textContent, tr.cells[2].textContent, tr.cells[3].textContent])`;
+      const slow = await ev(`return (await window.gdt.watchGraph(Number(${page}.querySelector('tr.watch-row').dataset.watch))).smooth.slow.map((f) => f.t)`);
+      const cause = (atS, name) => ({ atS, causes: [{ kind: 'disk', confidence: 'likely', cause: name, evidence: `saw ${name}`, tip: null, ms: 30 }] });
+      save(JSON.stringify({ ...JSON.parse(before), byAt: [cause(slow[0], 'Slow disk'), cause(slow[1], 'Memory read from disk'), cause(slow[2], 'Slow disk')] }));
+      await reopen();
+      await until(app.page, `return ${rows}.some((r) => r[0] === 'Slow disk')`, 15000, 'the new causes');
+      const got = await ev(`return ${rows}`);
+      assert.deepEqual(got.map((r) => r.slice(0, 2)), [['Slow disk', '2'], ['Memory read from disk', '1'], ['Unknown', String(slow.length - 3)]]);
+      assert.deepEqual(got.slice(0, 2).map((r) => [r[2].split('saw Slow disk').length - 1, r[2].split('saw Memory read from disk').length - 1]), [[2, 0], [0, 1]]);
+      save(before);
+      db.close();
+      await reopen();
+      await until(app.page, `return ${wdrill}.querySelector('table.causes') && !${rows}.some((r) => r[0] === 'Slow disk')`, 15000, 'the old causes');
+    });
+
     await c.check('frame generation: on, not detected or not known, said in the list and on the opened watch', async () => {
       const shown = `return [${page}.querySelector('tr.watch-row').cells[3].textContent, (${wdrill}.querySelector('[data-frame-gen] .badge') || {}).textContent]`;
       assert.deepEqual(await ev(shown), ['Not detected', 'Frame generation: Not detected']);
